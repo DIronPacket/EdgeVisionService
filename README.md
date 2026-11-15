@@ -76,7 +76,10 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 5. **`git push` 之前必须先问用户**（2026-11-14 起）：先报「要推哪几笔 + 哪个分支 + 哪些文件」，得到明确同意才推。
 6. 测试必须留痕（`docs/history/TESTLOG.md`）；修"有原理含量"的 bug 必须写 `docs/history/BUG_CASES.md`。
 
+## 6. 手动拉流测试demo
+1. **ffplay**：ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay -framedrop -x 1280 -y 720 rtsp://192.168.1.101:8550/live/ch0
 ---
 
 最后更新：2026-11-15（补「三进程 / `make run-all` 一键起停 / `evs_upgrade` 升级骨架 / T7 回归」；详细内容分别落在 `docs/`、`src/`、`scripts/`、`config/`、`cmake/` 各目录 README）
 适用分支：`rk3588` · 代码校准点：`017b19d`（升级骨架 `src/upgrade/` + `evs_upgrade` + 三进程 systemd 部署 + `make run-all`，2026-11-15；前一校准点 `422b2c4` = ZLM 日志级别默认 error）· 工作树只剩 `config/2.mp4` 一台本机素材未跟踪
+

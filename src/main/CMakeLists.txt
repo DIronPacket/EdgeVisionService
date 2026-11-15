@@ -65,35 +65,35 @@ message(STATUS
 # ---------- 2. 历史兼容壳：EdgeVisionService ----------
 # 逻辑与 evs_media 完全相同（都调 evs::media::Run），保留旧可执行名是为了
 # `make run` 与既有 TESTLOG 记录继续有效。跟随 media 一起编/不编。
-find_package(FFMPEG REQUIRED)
-find_package(ZLMediaKit REQUIRED)
+# find_package(FFMPEG REQUIRED)
+# find_package(ZLMediaKit REQUIRED)
 
-add_executable(EdgeVisionService
-    main.cpp
-    media/media_service.cpp
-)
-target_include_directories(EdgeVisionService PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/media       # media_service.h
-    ${FFMPEG_INCLUDE_DIRS}
-    ${ZLM_INCLUDE_DIRS}
-)
-target_link_libraries(EdgeVisionService
-PRIVATE
-    common_api
-    comm_api
-    pipeline_api
-    platform_api
-    ${FFMPEG_LIBRARIES}
-    ${ZLM_LIBRARIES}
-)
+# add_executable(EdgeVisionService
+#     main.cpp
+#     media/media_service.cpp
+# )
+# target_include_directories(EdgeVisionService PRIVATE
+#     ${CMAKE_CURRENT_SOURCE_DIR}/media       # media_service.h
+#     ${FFMPEG_INCLUDE_DIRS}
+#     ${ZLM_INCLUDE_DIRS}
+# )
+# target_link_libraries(EdgeVisionService
+# PRIVATE
+#     common_api
+#     comm_api
+#     pipeline_api
+#     platform_api
+#     ${FFMPEG_LIBRARIES}
+#     ${ZLM_LIBRARIES}
+# )
 
-# 崩溃报告里的调用栈要能显示出可执行文件内的函数名（而不只是 +0x偏移），
-# 需要把可执行文件的动态符号表导出：-rdynamic。
-target_link_options(EdgeVisionService PRIVATE -rdynamic)
+# # 崩溃报告里的调用栈要能显示出可执行文件内的函数名（而不只是 +0x偏移），
+# # 需要把可执行文件的动态符号表导出：-rdynamic。
+# target_link_options(EdgeVisionService PRIVATE -rdynamic)
 
-if(NOT EVS_WITH_MEDIA)
-    set_target_properties(EdgeVisionService PROPERTIES EXCLUDE_FROM_ALL TRUE)
-endif()
+# if(NOT EVS_WITH_MEDIA)
+#     set_target_properties(EdgeVisionService PROPERTIES EXCLUDE_FROM_ALL TRUE)
+# endif()
 
 # ---------- 3. 三个进程 ----------
 add_subdirectory(media)
