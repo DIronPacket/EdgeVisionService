@@ -10,7 +10,7 @@
 | `FindFFMPEG.cmake` | `src/platform/capture`(:36) · `src/platform/decoder`(:17) · `src/platform/encoder`(:17) · `src/main`(:1) · `src/main/test`(:1) | **仅** `install/${TARGET_PLATFORM}/include` 与 `lib`（`NO_DEFAULT_PATH`，不认系统路径） | `FFMPEG_INCLUDE_DIRS` `FFMPEG_LIBRARIES` `FFMPEG_LIB_DIR` | `FATAL_ERROR` 并打印搜索路径 |
 | `FindZLMediaKit.cmake` | `src/platform/rtsp`(:8) · `src/main`(:2) | 同上（`NO_DEFAULT_PATH`） | `ZLM_INCLUDE_DIRS` `ZLM_LIBRARIES` `ZLM_LIB_DIR` | `FATAL_ERROR`，提示期望 `libmk_api.so` |
 | `FindMosquitto.cmake` | `src/comm`（`:29`，`comm_api` 目标） | 同上（`NO_DEFAULT_PATH`，找 `mosquitto/mosquitto.h` + `libmosquitto.so`） | `MOSQUITTO_INCLUDE_DIRS` `MOSQUITTO_LIBRARIES` `MOSQUITTO_LIB_DIR` | `FATAL_ERROR`，提示期望 `install/<平台>/lib/libmosquitto.so` |
-| `FindMPP.cmake` | `src/platform/decoder`(:23) · `src/platform/encoder`(:23) · `src/common`(:59)（均在条件分支内） | `install/<平台>/{include,lib}` → `/usr/local` → `/usr` → `/usr/lib/aarch64-linux-gnu`（顺序回退） | `MPP_INCLUDE_DIRS` `MPP_LIBRARIES` | `find_package_handle_standard_args` 报 not found |
+| `FindMPP.cmake` | `src/platform/decoder`(:23) · `src/platform/encoder`(:23) · `src/common`（`frame_pool_api` 段，`MPP_LIBRARIES` 只 **PRIVATE** 给它；`libcommon_api.so` 已不带 MPP） | `install/<平台>/{include,lib}` → `/usr/local` → `/usr` → `/usr/lib/aarch64-linux-gnu`（顺序回退） | `MPP_INCLUDE_DIRS` `MPP_LIBRARIES` | `find_package_handle_standard_args` 报 not found |
 | `FindRGA.cmake` | 预留（当前**无任何引用**） | 同 MPP | `RGA_INCLUDE_DIRS` `RGA_LIBRARIES` | 同上 |
 | `rk3588.toolchain.cmake` | 不自动使用，需 `-DCMAKE_TOOLCHAIN_FILE=` | 只设置编译器路径 | —（设置 `CMAKE_SYSTEM_*` 与编译器） | 路径写死 `/usr/aarch64-linux-gnu`，需按实际改 |
 

@@ -59,7 +59,11 @@ T1/T2/T3/T5 四个脚本都**硬编码历史构建目录 `build/`**（`cmake --b
 - 临时办法：先 `cmake -S . -B build && cmake --build build -j"$(nproc)"` 造出 `build/`，再跑脚本。
 - 正确做法（待办）：脚本内统一成 `BUILD_DIR="${BUILD_DIR:-out}"` 并替换 `build` 字样，属独立小任务，改完需重跑四套并更新 TESTLOG。
 
-**例外**：`run_t6_comm.sh`（2026-11-14 新增）已按新约定写成 `BUILD="${BUILD:-out}"`，不需要造 `build/`。它只构建一个目标（`test_comm`），不做 `-rpath` 注入，而是运行时给 `LD_LIBRARY_PATH="${BUILD}/lib:${ROOT}/install/rk3588/lib"`。
+**例外**：`run_t6_comm.sh`（2026-11-14）与 `run_t7_upgrade.sh` / `run_t8_deps.sh`（2026-11-15/11-30）已按新约定写成 `BUILD="${BUILD:-out}"`，不需要造 `build/`。
+
+**`run_t8_deps.sh`（2026-11-30）**：不编译任何东西，只对 `<BUILD>/lib` / `<BUILD>/bin` 做 `readelf` / `nm -D` / `ldd` 断言（`libcommon_api.so` 不带 MPP、`libframe_pool_api.so` 是唯一带 MPP 的公共库、`evs_comm` / `evs_upgrade` 递归依赖不含 MPP/FFmpeg/ZLM/frame_pool、`evs_media` 必须含）。**跑之前必须先 `make`**，且 `BUILD` 必须指到已经构建过的目录。
+
+> ⚠️ **代号冲突**：这里的 `T8` 指「依赖守卫」；`docs/design/DESIGN_MULTI_PIPELINE.md` 里的 `T8` 指「删除 `config/push.json`」的设计任务号，两者无关。它只构建一个目标（`test_comm`），不做 `-rpath` 注入，而是运行时给 `LD_LIBRARY_PATH="${BUILD}/lib:${ROOT}/install/rk3588/lib"`（T7 同法，跑 `test_upgrade`）。
 
 ## 4. 新增一个验收脚本的模板
 

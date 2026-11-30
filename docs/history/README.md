@@ -51,10 +51,10 @@ L1 一行的格式：
 - 从别的文档引用一个案例：`BUG_CASES.md §2.12（B12）`。
 - 本目录内部引用另一篇：`[BUG_CASES.md](BUG_CASES.md)`（同目录，直接写文件名）。
 
-## 5. 索引快照（截至 2026-11-14）
+## 5. 索引快照（截至 2026-11-30）
 
 | 项 | 规模 |
 | --- | --- |
-| TESTLOG L1 条目 | 20 节（§5.1–§5.20），覆盖 T1/T2/T3/T5/T6/T7/T10a 与崩溃采集 |
-| BUG_CASES 案例 | B1–B13（含 B12 handler 信号屏蔽无 core、B13 符号偏移语义） |
-| 最新一批 | 2026-11-14 崩溃采集补齐（core 命名 / 体检 / 归档 / 启动脚本） |
+| TESTLOG L1 条目 | 34 节（§5.1–§5.34），覆盖 T1/T2/T3/T5/T6/T7/T8/T10a、崩溃采集、录像三格式、broker 与库边界守卫 |
+| BUG_CASES 案例 | B1–B20（含 B12 handler 信号屏蔽无 core、B13 符号偏移语义、B15 FFmpeg 头缺 `extern "C"`、B20 `common_api` 的 MPP `DT_NEEDED`） |
+| 最新一批 | 2026-11-30 拆出 `frame_pool_api` + T8 依赖守卫（TESTLOG §5.34 / BUG_CASES §2.20 / INTERVIEW §4.21） |

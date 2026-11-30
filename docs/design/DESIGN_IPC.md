@@ -30,7 +30,7 @@
 2. `comm_api` 的 MQTT 是 libmosquitto **客户端**，broker 是独立进程（`install/rk3588/sbin/mosquitto`）；`kServer` = 通配订阅端，不是 broker。
 3. MQTT 单条建议 **≤ 4 KB**，大块数据只放路径/句柄（[DESIGN_PROCESS_SPLIT.md](DESIGN_PROCESS_SPLIT.md) §5.2）。
 4. UDP **不重传、不排序、无背压**：回调慢了内核缓冲满就丢（`src/comm/README.md` §9.7）。
-5. 帧内存已经是 **MPP DRM 缓冲**（`src/common/frame_mem.{h,cpp}` 是唯一分配边界，`mpp_buffer_get` + `mmap`）。
+5. 帧内存已经是 **MPP DRM 缓冲**（`src/common/frame_mem.{h,cpp}` 是唯一分配边界，`mpp_buffer_get` + `mmap`；2026-11-30 起编在 `libframe_pool_api.so`，`libcommon_api.so` 不再链 MPP）。
 6. 硬约束：C++14、不引入 `install/` 里没有的第三方库（HANDOFF §2.1/§2.2）。所以协议**不能**用 protobuf / flatbuffers / msgpack。
 
 ## 3. 为什么 MQTT 不能承载高频遥测

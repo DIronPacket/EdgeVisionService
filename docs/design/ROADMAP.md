@@ -3,7 +3,9 @@
 > 本文档描述 EdgeVisionService 的未来扩展计划：H.264 编码推流、RGA 预处理、OSD、录像、Ubuntu 交叉编译、Docker 容器化与 OTA。
 > 当前架构与扩展方式见 [ARCHITECTURE.md](../ARCHITECTURE.md)；模块完成度与已知问题见 [STATUS.md](../STATUS.md)；项目入口见 [README](../../README.md)。本文档侧重目标、方案与排期。
 > **进程形态演进（单进程 → 媒体 / 通信 / 升级 三进程 + 共享通信对象）单独记录在 [DESIGN_PROCESS_SPLIT.md](DESIGN_PROCESS_SPLIT.md)**（当前状态：媒体/通信进程已落地，升级进程骨架已落地，见 [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md)）。
-> 最后更新：2026-11-04；适用分支：`rk3588`。
+> 最后更新：2026-11-04（§3 现状列已于 2026-11-30 校准，见下条）；适用分支：`rk3588`。
+>
+> ⚠️ **现状校准（2026-11-30，代码校准点 `14c00ab`）**：§3「当前事实」列写于 2026-11-04，部分已过期——录像节点（`record`，fmp4/es/nv12）已实现（`4842da3`）、通信层 + 三进程已落地（`0117907` / `017b19d`）、设备侧 MQTT broker 已纳入（`55b7627`）、帧内存池已拆出 `libframe_pool_api.so` 并带 T8 依赖守卫（`14c00ab`）、配置已从 `config/push.json` 迁到 `config/node.json`。**事实以 [STATUS.md](../STATUS.md) 与 [HANDOFF.md](../HANDOFF.md) §0 为准**；本文其余章节（方案、人日、里程碑）保留作排期参考。
 
 ## 1. 背景与目标
 
@@ -32,14 +34,14 @@
 
 | 能力 | 当前事实 | 需要补的内容 |
 | --- | --- | --- |
-| H.264 | `MppEncoder` 已支持 `MPP_VIDEO_CodingAVC`；`config/push.json` 的 `codec` 已可切到 h264（编码器与 ZLM 声明同步，提交 `283bab5`），但未做实机 SPS/PPS 与播放器兼容性验证 | h264 板端出流验证，约 1–2 天 |
+| H.264 | `MppEncoder` 已支持 `MPP_VIDEO_CodingAVC`；`config/node.json` 的 `codec` 已可切到 h264（旧 `config/push.json` 已迁出）（编码器与 ZLM 声明同步，提交 `283bab5`），但未做实机 SPS/PPS 与播放器兼容性验证 | h264 板端出流验证，约 1–2 天 |
 | RGA | `install/rk3588` 已有 `librga.so` 与 `rockchip/im2d*.h`；`FindRGA.cmake` 存在但从未被引用 | 新建 `processor` 模块，扩展 `ProcessorInterface` |
 | OSD | 无 OSD 代码；`install` 中没有 FreeType/OpenCV | 引入 `stb_truetype` 渲染字体，RGA 叠加，先做板端 PoC |
-| 录像 | FFmpeg `libavformat` 已就绪；ZLM 头文件含 `mk_recorder.h`；项目内无录像节点 | 增加 `EncodedPacket` 分发与 MP4 封装节点 |
+| 录像 | ✅ **已实现（2026-11-30 `4842da3`）**：节点 `record`（`src/pipeline/module_record/`）= fmp4（按关键帧切段，`frag_keyframe+empty_moov`）/ es（Annex-B 裸流，段首补 VPS/SPS/PPS）/ nv12（剥 stride + 同名 `.json` sidecar），统一 `.tmp` + `fsync`（文件+目录）+ 原子 `rename`，保留策略 `max_files`/`retention_days`/`min_free_mb` + 内存水位 | 剩余：4 路并发录像实测、`retention_days`/`min_free_mb` 分支实测、**检索索引**（当前按文件名，无数据库/回放定位） |
 | 交叉编译 | 工具链指向不存在的 `/usr/aarch64-linux-gnu/bin/...`；未设置 `CMAKE_SYSROOT` | 修工具链、准备板端 sysroot、补 x86 模拟与 CI |
 | 依赖 ABI | `libavcodec.so` 最高要求 GLIBC_2.35；`libmk_api.so` 依赖 OpenSSL 3 | 确认板端 glibc ≥2.35，运行环境带 `libssl3` |
 | Docker | 仓库无 Dockerfile/compose，本机也未安装 Docker | 多阶段镜像、设备映射、数据卷、健康检查 |
-| OTA | 无升级代理、无签名清单、无回滚机制 | 应用 A/B 或容器镜像 OTA，后续再评估系统 A/B |
+| OTA | **骨架已落地（2026-11-15 `017b19d`）**：`src/upgrade/` → `libupgrade_api.so` + `evs_upgrade`（清单解析/Ed25519 验签/取数/槽位/健康检查；T7 = 146 单元 + 13 CLI 全 PASS）；**仍是桩**：解包、逐文件校验、`systemctl`、ffprobe 帧率、旧版本清理、掉电轮转恢复（`E_NOTIMPL`，不假装成功） | 解包与逐文件校验、`systemctl` 白名单、`boot_count` + 自动回滚、应用 A/B 或容器镜像 OTA，后续再评估系统 A/B |
 
 ## 4. 目标数据流
 

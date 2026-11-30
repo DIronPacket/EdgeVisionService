@@ -265,8 +265,9 @@ unlimited    ← 正常
 | `scripts/coredump/symbolize_report.sh` | 报告里的 `模块(符号+0x偏移)` → `函数 (文件:行号)` | 否 | 已实跑 |
 | `scripts/coredump/collect_core.sh` | 把 core 归档重命名成 `core.<app>.<pid>.<epoch>.sig<N>.<函数>@<文件>:<行>` + `meta.txt` | 否 | 已实跑 |
 | `scripts/coredump/gcore_now.sh` | 活进程现场（`/proc` 快照 + `gcore`），用于卡死 | 否（需 ptrace 权限） | 未实跑 |
-| `scripts/run/out/start.sh` | 启动 `out/bin/EdgeVisionService`（默认构建目录） | 否 | 待实跑 |
-| `scripts/run/build/start.sh` | 启动 `build/bin/EdgeVisionService`（历史构建目录） | 否 | 待实跑 |
+| `scripts/run/out/start.sh` | 启动 `out/bin/EdgeVisionService`（默认构建目录）；⚠️ 该 target 已注释（`45466ae`），全新构建目录下二进制不存在，用 `make run-media` 代替 | 否 | 待实跑 |
+| `scripts/run/build/start.sh` | 启动 `build/bin/EdgeVisionService`（历史构建目录，2026-11-12 产物） | 否 | 待实跑 |
+| `make run-media` / `make run-all` | **推荐**：`evs_media`（或 broker + 三进程）走同一 `crash_handler`，日志里有 `[crash] 崩溃处理已安装` | 否 | 已实跑 |
 
 **典型流程（四条命令）**
 
@@ -282,9 +283,10 @@ scripts/run/out/start.sh                       # 默认 config/node.json
 scripts/run/out/start.sh config/other.json     # 指定配置
 
 # 3) 崩了以后：先看报告（有函数名/行号），再进 core（有变量）
-scripts/coredump/symbolize_report.sh crash/crash_EdgeVisionService_*.log
-scripts/coredump/analyze_core.sh /var/lib/evs/coredump/core.* out/bin/EdgeVisionService
-scripts/coredump/collect_core.sh /var/lib/evs/coredump/core.* out/bin/EdgeVisionService  # 归档成带函数名的目录
+scripts/coredump/symbolize_report.sh crash/crash_*.log
+# 第二个参数 = 崩溃的那个二进制：旧兼容壳 out/bin/EdgeVisionService / 现在 out/bin/evs_media
+scripts/coredump/analyze_core.sh /var/lib/evs/coredump/core.* out/bin/evs_media
+scripts/coredump/collect_core.sh /var/lib/evs/coredump/core.* out/bin/evs_media  # 归档成带函数名的目录
 ```
 
 ## 5. 开机自启

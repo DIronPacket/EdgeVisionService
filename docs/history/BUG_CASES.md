@@ -32,7 +32,7 @@
 | B17 | 磁盘不足时 4 s 刷 **93 行**同样的告警，且每帧一次 `statvfs` + `opendir` | 重试节奏被绑在帧上：`run()` 每帧调 `prepare_segment()`，失败即「一次系统调用 + 一行日志」，帧率多高就重试多快 | 工作树（2026-11-30，`module_record.cpp`） | §2.17 |
 | B18 | `max_files` / 磁盘水位删掉的**不是最旧**的段，甚至删掉刚写好的段 | 比较器只比**秒级** `mtime`，同秒多段的相对顺序由**不稳定**的 `std::sort` 随意决定 → 「最旧」是随机的 | 工作树（2026-11-30，`module_record.cpp`） | §2.18 |
 | B19 | broker 没起时通道**永久**停在 `error`，进程却一直打印「运行中」，MQTTX/命令全不通 | 重连逻辑写在**接收线程**里，而线程只在 `DoStart` 成功后才创建 → 启动期失败 = 场上根本没有重连者；状态机把 `kError` 当终态，没有回到 `kRunning` 的迁移，主循环又不看 state | 工作树（2026-11-30，`main_comm.cpp` + `evs-comm.service`） | §2.19 |
-| B20 | 纯 MQTT 客户端 `evs_comm` / OTA 代理 `evs_upgrade` 一启动就打印 `mpp[..]: mpp_platform: client 12 driver is not ready!` | 帧内存池 `frame_mem.cpp` 编在 `common_api` 里 → `libcommon_api.so` 对 `librockchip_mpp.so` 产生 `DT_NEEDED`；MPP 的 `INIT_ARRAY` 在 `main()` 之前就跑。改 `PUBLIC`→`PRIVATE` **无效**（`NEEDED` 是链接期事实，与传递性无关） | 工作树（2026-11-30，拆 `frame_pool_api` + T8 守卫） | §2.20 |
+| B20 | 纯 MQTT 客户端 `evs_comm` / OTA 代理 `evs_upgrade` 一启动就打印 `mpp[..]: mpp_platform: client 12 driver is not ready!` | 帧内存池 `frame_mem.cpp` 编在 `common_api` 里 → `libcommon_api.so` 对 `librockchip_mpp.so` 产生 `DT_NEEDED`；MPP 的 `INIT_ARRAY` 在 `main()` 之前就跑。改 `PUBLIC`→`PRIVATE` **无效**（`NEEDED` 是链接期事实，与传递性无关） | 已提交（2026-11-30 `14c00ab`：拆 `frame_pool_api` + T8 守卫） | §2.20 |
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 

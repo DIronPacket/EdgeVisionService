@@ -13,7 +13,7 @@ scripts/
 │   └── run-all.sh        三进程一起跑（= make run-all，日志 <build>/logs/*.log）
 ├── coredump/          ← 崩溃现场全链路（体检 → 开 core → 归档 → 解析）
 ├── deploy/            ← 部署产物（三进程 systemd unit + 一键安装脚本）
-└── tests/             ← 可重跑的回归脚本（T1/T2/T3/T5/T6/T7 + fixtures）
+└── tests/             ← 可重跑的回归脚本（T1/T2/T3/T5/T6/T7/T8 + fixtures）
 ```
 
 ## 1. 脚本清单
@@ -29,10 +29,11 @@ scripts/
 | `coredump/analyze_core.sh` | 标准 gdb 序列解析 core（`file` → `solib-search-path` → `core-file`） | 否 | gdb | ✅ 真实 24 线程 core 全解析 |
 | `coredump/symbolize_report.sh` | 把崩溃报告里的地址符号化成「函数@文件:行」 | 否 | addr2line/gdb | ✅ 已用于报告 |
 | `coredump/gcore_now.sh` | 对**活进程**抓快照（不杀进程），随后自动调 `analyze_core.sh` | 否（需 ptrace 权限） | gdb | 未实跑（需目标进程） |
-| `deploy/install.sh` | **三进程开机自启一键安装**：渲染 `@@…@@` → 装 5 个 unit → `daemon-reload` → `enable evs.target` → 启动；子命令 `install` / `status` / `uninstall`，`--dry-run` 只渲染 + `systemd-analyze verify` | 是（`install`/`uninstall`；`--dry-run` 与 `status` 不需要） | systemd 249+ | ✅ `--dry-run` RC=0（0 条项目相关告警）；install/uninstall 未在目标机执行（需 sudo） |
-| `deploy/evs.target` | 三进程聚合入口（`Wants=` media/comm/upgrade），开机只 enable 它 | 是（安装） | systemd | ✅ `systemd-analyze verify` 通过 |
+| `deploy/install.sh` | **三进程开机自启一键安装**：渲染 `@@…@@` → 装 6 个 unit（含 `evs-broker`） → `daemon-reload` → `enable evs.target` → 启动；子命令 `install` / `status` / `uninstall`，`--dry-run` 只渲染 + `systemd-analyze verify` | 是（`install`/`uninstall`；`--dry-run` 与 `status` 不需要） | systemd 249+ | ✅ `--dry-run` RC=0（0 条项目相关告警）；install/uninstall 未在目标机执行（需 sudo） |
+| `deploy/evs.target` | 三进程聚合入口（`Wants=` broker/media/comm/upgrade），开机只 enable 它 | 是（安装） | systemd | ✅ `systemd-analyze verify` 通过 |
 | `deploy/evs-media.service` | `evs_media`：`Restart=on-failure` + `LimitCORE=infinity` + `TimeoutStopSec=20` | 是（安装） | systemd | ✅ verify 通过 |
 | `deploy/evs-comm.service` | `evs_comm`：`Restart=always`（broker 没起也照跑） | 是（安装） | systemd | ✅ verify 通过 |
+| `deploy/evs-broker.service` | 设备侧 MQTT broker（`install/rk3588/sbin/mosquitto -c config/mosquitto.conf`）：`Restart=always` + `Before=evs-media/comm/upgrade` | 是（安装） | systemd | ✅ verify 通过；`status` 含 1883 实听检查 |
 | `deploy/evs-upgrade.service` | `evs_upgrade`：`After=evs-media.service`、`ProtectSystem=full` | 是（安装） | systemd | ✅ verify 通过 |
 | `deploy/evs-rollback.service` | `Type=oneshot` 兜底回滚（`--rollback --reason=start-limit`），无 `[Install]` | 是（安装） | systemd | ✅ verify 通过；骨架期 rollback 是桩，`OnFailure=` 首期注释 |
 | `deploy/evs-edgevision.service` | **历史**单进程 unit（兼容壳 `EdgeVisionService` + `start.sh`），只调试用 | 是（安装） | systemd | ⚠️ 与 `evs.target` 冲突（抢 8550），不要同时 enable |
@@ -40,6 +41,9 @@ scripts/
 | `tests/run_t2_node_config.sh` | T2：配置解析 / 校验（53 断言） | 否 | g++ | ✅ |
 | `tests/run_t3_node_json.sh` | T3：`node.json` 全量校验（104 断言） | 否 | g++ | ✅ |
 | `tests/run_t5_builder.sh` | T5：`NodeFactory` + `PipelineBuilder`（64 断言） | 否 | g++ | ✅ |
+| `tests/run_t6_comm.sh` | T6：通信层（`CommManager` 工厂 / UDP 回环 / MQTT pub-sub） | 否 | g++ +（MQTT 分支需 broker） | ✅ 43 断言 |
+| `tests/run_t7_upgrade.sh` | T7：升级库（清单 / semver / Ed25519 / 槽位 / 取数 / 探活）+ `evs_upgrade` 一次性动作 | 否 | g++ + `openssl` | ✅ 146 单元 + 13 CLI |
+| `tests/run_t8_deps.sh` | T8：**库依赖边界**（`libcommon_api.so` 不带 MPP / `frame_pool_api` 唯一带 / `evs_comm`·`evs_upgrade` 不链 frame_pool / `evs_media` 必须链） | 否 | `readelf`/`nm`/`ldd`（需先 `make`） | ✅ 12 断言 |
 
 ## 2. 三条通用约定
 

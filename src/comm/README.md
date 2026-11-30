@@ -20,6 +20,8 @@ out/bin/test_comm             ← T6 验收程序（源码在 scripts/tests/t6_c
 
 依赖：`Threads`（标准）+ `mosquitto`（`install/<平台>/lib/libmosquitto.so`，2.0.22，`cmake/FindMosquitto.cmake` 查找，缺失即 `FATAL_ERROR`）。
 
+> **库边界**：`libcomm_api.so` **不链** `frame_pool_api` / MPP / FFmpeg / ZLM（通信进程不需要视频栈）。这条由 T8（`scripts/tests/run_t8_deps.sh`）用 `readelf`/`ldd` 断言守住，改依赖后必须重跑。
+
 ## 2. 设计：一个基类 + 五个钩子
 
 `CommBase` 把「生命周期 + 接收线程 + 状态 + 错误串」收敛掉，子类只回答 5 个问题：

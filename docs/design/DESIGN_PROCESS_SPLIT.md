@@ -33,7 +33,7 @@
 ```text
 src/
 ├── CMakeLists.txt              # 只登记子目录
-├── common/                     # 既有公共基础库 → libcommon_api.so（不动）
+├── common/                     # 既有公共基础库 → libcommon_api.so（与硬件无关）+ libframe_pool_api.so（帧内存池，唯一带 MPP；2026-11-30 拆出）
 │   ├── MemManager/  configmgr/  preprocess/  profiler/  frame_mem.*  json.hpp
 │   └── comm/                   # ★新增：通信对象（独立库 libcomm_api.so，三进程共用同一份代码）
 │       ├── comm_events.h       # 事件/命令枚举（三进程共享语义）
@@ -61,7 +61,7 @@ src/
 └── main/                       # 保留：EdgeVisionService 兼容壳（空壳 main.cpp 不动）
 ```
 
-产物：`out/bin/{evs_media, evs_comm, evs_upgrade}`；库 `out/lib/{libcommon_api.so, libcomm_api.so, libpipeline_api.so, platform_api}`。
+产物：`out/bin/{evs_media, evs_comm, evs_upgrade}`（+ 验收程序 `test_comm` / `test_upgrade`）；库 `out/lib/{libcommon_api.so, libframe_pool_api.so, libcomm_api.so, libupgrade_api.so, libpipeline_api.so, libcapture.so, libdecoder.so, libencoder.so, librtsp.so}`（`platform_api` 是 `INTERFACE` 聚合层，不产生二进制）。
 
 > **实际落地（2026-11-14）与上图的不同处**（以上图为准的地方就不用看这段）：
 > - 通信库：`src/common/comm/` → 实际 **`src/comm/`**（顶层独立库 `comm_api`）；内部也不是单一 `MqttClient`，而是 `CommBase` 抽象基类 + `UdpComm`/`MqttComm` 两后端 + 全局 `CommManager`。

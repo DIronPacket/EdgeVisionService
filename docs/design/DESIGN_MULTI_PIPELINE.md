@@ -461,6 +461,8 @@ int main(int argc, char **argv) {
 | **T10a** | **池块数 + 队列深度 + 每路配额可配**（4 路的硬前提，§11.2 / R13 / §11.6，**D9 = 方案 A**）：`MemInit(size)` 的 50（`MemManager.h:21`）与 `MemQueue::InitQueue(name, 20)` 的 20（`MemPool.h:73`）改从 `global.pool.blocks` / `global.pool.queue_depth` 读，默认 64 / 8；新增 `global.pool.quota_per_channel`（每路最多同时占块数，`channel → inflight` 计数，超限**只丢该路**）；输出 `free/total`、每路 `inflight`、`drop_pool_empty` / `drop_quota` 两类计数 | `MemManager.{h,cpp}` + `MemPool.{h,cpp}`（**不改分配逻辑、不按 profile 分组**）+ configmgr | 1.5 | T2 | 4 路跑 10 分钟池不枯竭、丢帧率 < 1%；`blocks` 故意配成 8 能观察到明确丢帧告警；`quota_per_channel` 故意配成 2 时**只有该路丢帧、其他路正常**；`free + Σinflight == total` 恒成立 |
 | T8 | 回归与文档；**删除 `config/push.json` 与 v0 适配代码**（D8），文档全量改指 `node.json` | STATUS/ARCHITECTURE/HANDOFF/README + 删文件 | 0.8 | T1–T7b | 4 路跑 10 分钟无丢块/泄漏；仓库里不再有 `push.json` 引用 |
 
+> ⚠️ **编号冲突提示**：本文的 **T8** = M1 里程碑里的「回归与文档」任务；`scripts/tests/run_t8_deps.sh` 的 **T8** = **库依赖边界守卫**（2026-11-30 `14c00ab`），两者同名不同物。
+
 
 **M1 验收标准（可量化，按 D1 = 4 路 × 30fps）**
 1. `config/node.json`（v1）能启动 4 路：ch0 = `/dev/video0`，ch1~ch3 = 3 个 mp4 循环播放；迁移期 `push.json` 仍可启动（D8 验收后再删）。

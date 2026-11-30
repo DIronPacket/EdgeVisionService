@@ -18,6 +18,7 @@
 | 复盘某个 bug 为什么发生 / 面试怎么讲 | [history/BUG_CASES.md](history/BUG_CASES.md) | `history/` |
 | 看**未来做什么**、三进程拆分、多链路设计、进程通信协议 | [design/ROADMAP.md](design/ROADMAP.md) · [design/DESIGN_MULTI_PIPELINE.md](design/DESIGN_MULTI_PIPELINE.md) · [design/DESIGN_PROCESS_SPLIT.md](design/DESIGN_PROCESS_SPLIT.md) · [design/DESIGN_IPC.md](design/DESIGN_IPC.md) | `design/` |
 | 准备面试（怎么讲、内核问到哪、C 语言落点） | [interview/INTERVIEW.md](interview/INTERVIEW.md) | `interview/` |
+| 想弄清**哪个库带 MPP / 某个进程为什么不该加载视频栈** | [../src/README.md](../src/README.md)（库清单 + 依赖图）· [../scripts/tests/README.md](../scripts/tests/README.md) 的 T8 | 根 / `scripts/tests/` |
 | 想看**代码之外**的目录怎么组织（脚本 / 依赖查找 / 配置 / 源码） | [../scripts/README.md](../scripts/README.md) · [../cmake/README.md](../cmake/README.md) · [../config/README.md](../config/README.md) · [../src/README.md](../src/README.md) | 仓库根各目录 |
 
 ## 2. 目录结构与定位
@@ -49,7 +50,7 @@ docs/
 │
 └── interview/             ← 输出型文档
     ├── README.md
-    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 12 + 内核边界 + C 落点）
+    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 21 + 内核边界 + C 落点）
 ```
 
 **分区判据（新增文档按这个对号入座）**：

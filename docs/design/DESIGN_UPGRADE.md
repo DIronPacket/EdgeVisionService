@@ -623,7 +623,7 @@ target_link_libraries(upgrade_api PUBLIC common_api OpenSSL::Crypto)
 一次性动作走 `ARGS`：`make run-upgrade ARGS="--status"` / `ARGS="--check --dry-run"` /
 `ARGS="--verify=/tmp/manifest.json"`。
 
-### 11.4 systemd unit（草案：两个新文件 + 一个既有文件改动；✅ 实际落地为 5 个，见本节末「已落地差异」）
+### 11.4 systemd unit（草案：两个新文件 + 一个既有文件改动；✅ 实际落地为 6 个（2026-11-30 增 `evs-broker`），见本节末「已落地差异」）
 
 `scripts/deploy/evs-upgrade.service`：
 
@@ -676,6 +676,7 @@ LimitCORE=infinity
 > 5. `OnFailure=evs-rollback.service` **已写但注释**：骨架期 `--rollback` 一定以 `E_NOTIMPL` 失败，P4 打开；`evs-rollback.service` 刻意不写 `[Install]`（防开机自动回滚）；
 > 6. `ExecStartPost=… --on-media-started` **未落**（`evs_upgrade` 已自带该子命令，接线放 P4 与 `boot_count` 一起做）；
 > 7. 占位符 `@@EVS_ROOT@@` / `@@EVS_DATA@@` / `@@EVS_USER@@` / `@@EVS_PLATFORM@@` 由 `scripts/deploy/install.sh` 渲染（`Environment=LD_LIBRARY_PATH=$ROOT/...` 在 unit 里**不展开** `$ROOT`，必须渲染成绝对路径）。
+> 8. **2026-11-30 增第 6 个 unit `evs-broker.service`**（设备侧 mosquitto：`install/rk3588/sbin/mosquitto -c config/mosquitto.conf`、`Restart=always`、`Before=evs-media/comm/upgrade`）：`evs.target` 的 `Wants=` 必须把 broker 拉进**同一事务**（否则 `Before=` 不生效）；`evs-comm.service` 加 `After=/Wants=evs-broker`（**软依赖**，broker 挂了不连坐，`evs_comm` 指数退避重连）。`install.sh status` 增加 1883 实听检查（TESTLOG §5.33）。
 
 ## 12. 实施计划（P0–P5，合计 13 人日）
 

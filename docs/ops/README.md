@@ -34,7 +34,8 @@
 
 ```text
 ①  scripts/coredump/check_coredump_env.sh      # 13 项体检：先确认"这个环境能不能抓到"
-②  scripts/run/out/start.sh                    # 用带 ulimit / env 的方式启动（不要裸跑）
+②  make run-media                              # 用带 ulimit / env 的方式启动（不要裸跑）
+#    ⚠️ 老的 scripts/run/out/start.sh 启动的是兼容壳 EdgeVisionService —— 该 target 已在 45466ae 注释，全新构建目录下没有产物
 ③  复现崩溃 / kill -QUIT <pid>                 # 卡死也能取现场（SIGQUIT 已被 handler 接管）
 ④  scripts/coredump/symbolize_report.sh <报告> # 先看人类可读报告（有业务 tag、信号、栈）
 ⑤  scripts/coredump/collect_core.sh <core>     # 归档并自动带上「函数@文件:行」
@@ -47,4 +48,4 @@
 
 1. **不要用 `rc.local` / `crontab @reboot` 开机自启**：拿不到 `LimitCORE`，core 永远抓不到；cwd 不可控。用 systemd（`COMMANDS.md §12`）。
 2. **`/etc/security/limits.d` 对 systemd 服务无效**：服务的 hard limit 继承 PID1（通常 0），`setrlimit` 抬不上去 —— 只有 unit 里的 `LimitCORE=infinity` 有效。
-3. **抓现场要用 `out/` 版**：`build/` 是 2026-11-12 的旧产物，不含崩溃采集代码（启动日志里没有 `[crash]` 行）。
+3. **抓现场要用 `out/` 版**：`build/` 是 2026-11-12 的旧产物，不含崩溃采集代码（启动日志里没有 `[crash]` 行）；现在跑 `make run-media` / `make run-all`，日志里同样有 `[crash] 崩溃处理已安装…`。

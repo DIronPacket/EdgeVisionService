@@ -2,7 +2,7 @@
 
 > 记录当前代码“做到哪、哪里会坏、先修什么”，不描述未来计划。
 > 架构与扩展方式见 [ARCHITECTURE.md](ARCHITECTURE.md)；未来排期见 [ROADMAP.md](design/ROADMAP.md)；项目入口见 [README](../README.md)。
-> 最后更新：2026-11-14（§1 新增「进程入口 / 构建选择」行；其余章节仍为 2026-11-08 快照，明细见 [HANDOFF.md](HANDOFF.md) §0）；适用分支：`rk3588`。
+> 最后更新：2026-11-30（§1 内存池 / 测试 / 主程序 / 库边界行、§4.2 第 1 条、§6 测试现状按现状更新；明细以 [HANDOFF.md](HANDOFF.md) §0 / §1.2 为准）；适用分支：`rk3588`（代码校准点 `14c00ab`）。
 
 ## 1. 模块完成度总览
 
@@ -11,7 +11,7 @@
 | 模块 | 主要文件 | 完成度 | 说明 |
 | --- | --- | --- | --- |
 | 构建/平台探测 | 顶层 `CMakeLists.txt`、`cmake/Find*.cmake` | 🟡 60% | 平台探测与查找模块齐全；x86 缺依赖即失败；RTSP 未接入构建；工具链路径待确认 |
-| 内存池 | `common/MemManager/*` + `common/frame_mem.*` | 🟡 70% | `MemPool`/`MemBlock`/`MemQueue` 可跑通单消费者链路；2026-11-11 起块内像素内存由 `frame_mem.{h,cpp}` 统一分配（rk3588 = MPP DRM 缓冲，其他平台退回 `new[]`），编码前整帧 `memcpy` 仍在；仍存在无锁读取、类型不安全等问题 |
+| 内存池 | `common/MemManager/*` + `common/frame_mem.*`（**编在 `frame_pool_api`**） | 🟡 70% | `MemPool`/`MemBlock`/`MemQueue` 可跑通单消费者链路；块内像素内存由 `frame_mem.{h,cpp}` 统一分配（rk3588 = MPP DRM 缓冲，其他平台退回 `new[]`），编码前整帧 `memcpy` 仍在；仍存在无锁读取、类型不安全等问题。**2026-11-30 起这两部分编在 `libframe_pool_api.so`（唯一带 MPP 的公共库），`libcommon_api.so` 不再链 MPP** |
 | 平台接口 | `platform/include/*` | 🟢 85% | 采集/编码/解码/预处理接口定义清晰；x86 编解码实现未对齐接口 |
 | FFmpeg 采集 | `capture/ffmpeg_source/*` | 🟡 75% | 支持本地文件/摄像头/RTSP 输入，软解后 `sws_scale` 转 NV12 写入池；`AVDictionary` 构造后未实际传入 |
 | V4L2 采集 | `capture/v4l2_source/*` | 🟡 65% | RK 专用；固定 YUYV 输入、缩放输出尺寸可由 `set_output_size()` 配置（默认 1920×1080）；无 `poll`、无缓冲区校验、失败路径未清理 |
@@ -21,13 +21,14 @@
 | FFmpeg 解码 | `decoder/ffmpeg_decoder.*` | 🔴 15% | 使用已删除的 `avcodec_register_all()`；引用不存在的 `FrameBuffer::linesize/pixel_fmt`；未编译 |
 | RTSP 推流封装 | `platform/rtsp/zlm_push_server.*` | 🟡 65% | 一键起服务/建流、送 H.264/H.265、停止释放；存在停止 key 不匹配、空指针解引用等问题 |
 | 流水线节点 | `pipeline/pipeline_node.*`、`module_vi`、`module_push`、`module_print`、`node_factory.*`、`pipeline_builder.*` | 🟡 80% | Vi→Push→Print 单链路可演示；推流分辨率/编码/协议/fps/码率已由配置驱动；各节点耗时已可采集并周期打印；**T5 新增 `NodeFactory`（type→节点）与 `PipelineBuilder`（拓扑校验 + 装配 + 连线 + 批量启停）**，装配不再靠手写（TESTLOG §5.8）；**T6 接入真实入口** —— `main_node.cpp` 只做「配置 → 进程资源 → builder → SIGINT 优雅退出」，`config/node.json` 单独决定跑几条链，SIGINT 后正序 `stop_all` + `FreeMem` + 退出码 0 已实测（TESTLOG §5.9）；**T7 采集源已配置化** —— `ViNode` 按 `vi.src` 前缀选 V4L2/FFmpeg，`config/node.json` 四路（1 摄像头 + 3 mp4）同时出帧实测 29.96 / 23.96 / 23.93 / 23.94fps（TESTLOG §5.10）；编码 QP 未配置化、错误路径丢块、无多分支引用计数 |
-| 主程序 | `main/main.cpp` | 🔴 5% | 仅打印；真实入口在 `main/test/main_node.cpp`（T6 后已是 builder 驱动的配置编排：正序停止、退出码 0、无 `while(1)`） |
+| 主程序 / 编排 | `src/main/media/media_service.cpp`（真源）· `main_media.cpp` / `main_comm.cpp` / `main_upgrade.cpp`（薄壳） | 🟡 70% | 编排真源 `media_service.cpp`：崩溃 handler → 配置 → `MemInit` → `build_all` → 信号 → 有序停止 → `FreeMem`；`src/main/main.cpp` 只剩兼容壳（target 已在 `45466ae` 注释）；`main/test/main_node.cpp` 当前不参与构建 |
 | 节点配置管理 | `common/configmgr/*` | 🟢 90% | v1 `node.json` 解析 + 字段级校验（错误带字段路径）+ `${global.*}` 引用展开 + 默认值合并 + v0 `push.json` 单链路适配；`PipelineBuilder`（T5）与真实入口 `main_node.cpp`（T6）已能消费，**入口不再手写装配**（TESTLOG §5.8 / §5.9），`global.pool.blocks/queue_depth/quota_per_channel` 仍未被内存池读取（T10a）。`config/node.json` 已按 4 路定稿（ch0 摄像头 1080p@30 + ch1~ch3 三个 mp4 实测 1024×576@24），T3 验收 `passes=104`（TESTLOG §5.7），**4 路同时出帧已实测（TESTLOG §5.10，T7）**，mp4 播完不重播待 T7b |
 | 通信层（T6，2026-11-14） | `src/comm/{comm_types,comm_base,udp_comm,mqtt_comm,comm_manager}.{h,cpp}` | 🟡 60% | 抽象基类 `CommBase`（模板方法 + 接收线程 + 状态机 + `last_error()`）+ `UdpComm`（POSIX socket/poll，**零第三方依赖**；server 记住最近对端，client connect）+ `MqttComm`（libmosquitto C API + pimpl，`NO_CONN`/`CONN_LOST` 重连并重订阅，通配订阅时发布主题落到 `evs/v1/comm/evt/*`）+ 全局单例 `CommManager`（工厂/注册表/统一回调）。★ MQTT 的 `kServer` 是**订阅端角色**，broker 是独立进程（libmosquitto 只有客户端 API）。验收 `scripts/tests/run_t6_comm.sh` → 43 项 PASS（MQTT 分支真起 broker 跑通 pub/sub）。**未接主链路、无 TLS、无协议分帧**，见 `src/comm/README.md` §9 |
 | 算法 / 流媒体扩展 | 注释中的 `algorithm/streamer` | ⚪ 0% | 仅目录规划 |
-| 测试 | `main/test/*` | 🟡 30% | 有编码/推流/节点/内存池手工测试；`scripts/tests/` 已有 T1/T2/T3/T5 四套可重跑验收脚本（`test_builder` 64 断言覆盖工厂/拓扑/装配/失败隔离）；`main_testpool.cpp` 已与当前代码脱节；无 CTest/单测框架 |
-| 文档/配置/脚本 | `README.md`、`docs/*`、`config/`、`scripts/` | 🟡 40% | README/ARCHITECTURE/STATUS/ROADMAP 已建立；`config/push.json`（v0，在用）与 `config/node.json`（v1，4 路定稿）并存；`scripts/tests/` 已有 T1/T2/T3/T5 四套可重跑验收脚本（共 239 项断言），无 CI |
-| 进程入口 / 构建选择（2026-11-14） | `src/main/media/`（`evs_media`）· `src/main/comm/`（`evs_comm`）· `src/main/main.cpp`（兼容壳 `EdgeVisionService`）· `src/main/CMakeLists.txt`（`EVS_PROCESS`）· 顶层 `Makefile` | 🟡 50% | 媒体与通信已拆成两个独立可执行，均支持选择性编译（`-DEVS_PROCESS=media\|comm`、`make media`/`comm`/`proc`），媒体行为与拆分前一致（4 路 `实测=23.82fps`）。**但两进程之间还没有消息总线通信**：`evs_media` 不建通道、`evs_comm` 不拉起/守护 broker、无命令路由与心跳判定；`evs_upgrade` 未创建 |
+| 测试 | `scripts/tests/*` + `main/test/*` | 🟡 70% | 七套可重跑验收脚本 T1/T2/T3/T5/T6/T7/T8（共 453 项断言：18+53+104+64+43+146 单元+13 CLI+12 条库边界）；T8 用 `readelf`/`nm -D`/`ldd` 守库边界（负向实验 6 条 FAIL 证明能抓回退）；`main_testpool.cpp` 已与当前代码脱节；仍无 CTest/CI |
+| 文档/配置/脚本 | `README.md`、`docs/*`、`config/`、`scripts/` | 🟢 80% | HANDOFF / ARCHITECTURE / STATUS + `docs/{ops,design,history,interview}/` 已成体系；`config/` 有 node/push/comm/upgrade/mosquitto 五份；`scripts/{tests,coredump,deploy,run}/` 四类，T1–T8 共 453 项断言；仍无 CI |
+| 进程入口 / 构建选择（2026-11-14） | `src/main/media/`（`evs_media`）· `src/main/comm/`（`evs_comm`）· `src/main/main.cpp`（兼容壳 `EdgeVisionService`）· `src/main/CMakeLists.txt`（`EVS_PROCESS`）· 顶层 `Makefile` | 🟡 50% | 媒体与通信已拆成两个独立可执行，均支持选择性编译（`-DEVS_PROCESS=media\|comm\|upgrade`、`make media`/`comm`/`upgrade`/`proc`），媒体行为与拆分前一致（4 路 `实测=23.82fps`）。**但业务面还未互联**：`evs_media` 不建通道、无命令路由与心跳判定（协议设计见 DESIGN_IPC）；设备侧 broker（`config/mosquitto.conf` + `evs-broker.service` + `make run-broker`）与 `evs_upgrade` 骨架已落地 |
+| 库依赖边界（2026-11-30） | `src/common/CMakeLists.txt`（`common_api` / `frame_pool_api` 两目标）· `scripts/tests/run_t8_deps.sh` | 🟢 95% | `common_api` = crash / configmgr / preprocess，**不带 MPP**；`frame_pool_api` = MemManager + frame_mem，**唯一带 MPP 的公共库**；`pipeline_api` PUBLIC、`evs_media` / `decoder` PRIVATE 链它；`evs_comm` / `evs_upgrade` 递归依赖不含 MPP/FFmpeg/ZLM/frame_pool（12 条 T8 断言 + 负向实验） |
 
 ## 2. 已实现的主链路能力
 
@@ -35,7 +36,7 @@
    - `FfmpegCapture`：按 `src` 前缀区分 `/dev/video*`、`rtsp/rtmp/http`、本地文件；解码后统一转 `AV_PIX_FMT_NV12`，按 `((w+127)/128)*128` 行宽写入 `FrameBuffer`。
    - `V4l2Capture`：解析 `设备:宽:高:格式:fps`（如 `/dev/video0:640:480:NV12:30`），`VIDIOC_S_FMT` 强制 YUYV，MMAP 4 个缓冲，`sws_scale` 转 NV12。
 2. **内存池**
-   - `MemManager::MemInit(50)` 预建 50 个 `MemBlock`，每个块挂一个 1920×1080 NV12 `FrameBuffer`，由 `MemPool` 单例统一管理 `free_list_`。
+   - `MemManager::MemInit(50)` 预建 50 个 `MemBlock`，每个块挂一个 1920×1080 NV12 `FrameBuffer`，由 `MemPool` 单例统一管理 `free_list_`（这套实现编在 `libframe_pool_api.so`，2026-11-30 起与 `common_api` 分离，见 §1「库依赖边界」）。
    - 块内像素内存由 `FrameBuffer::Allocate()` → `pool::FrameMemAlloc()` 分配：**rk3588 上是 MPP DRM 缓冲**（`mpp_buffer_group_get_internal(MPP_BUFFER_TYPE_DRM)` + `mpp_buffer_get` + `mpp_buffer_get_ptr`，句柄存在 `FrameBuffer::native`），其他平台退回 `new[]`；`Release()` 对称走 `pool::FrameMemFree()`，`MemManager::FreeMem()` 末尾调 `FrameMemDeinit()` 释放整个缓冲组（`mpp_buffer_put` 只回组的 unused 链表，不还系统）。非 rk3588 构建因此不引入 MPP 依赖。
    - 源头节点通过 `MemQueue(OWNER)` 取块；下游节点通过 `MemQueue(USER)` 收块；队列深度 20，满则丢弃最老帧。
 3. **编码**
@@ -55,10 +56,10 @@
 ## 3. 占位与未完成
 
 - `ProcessorInterface` / RGA 预处理没有实现文件（**RGA 的可行性已于 2026-11-11 实测通过，实现要点与落地顺序见 §5.2「RGA 预处理」，实测证据见 [TESTLOG §5.17](history/TESTLOG.md)**）。
-- `main.cpp` 未组装任何流水线，也没有命令行参数、配置文件加载、信号处理。
-- `config/push.json` 已驱动推流分辨率/编码/协议/端口/fps/码率；`scripts/` 为空，采集源路径与编码 QP 仍写在代码里；`docs/` 已建立架构/现状/路线图文档。
+- ~~`main.cpp` 未组装任何流水线~~ —— 已过时：真源是 `src/main/media/media_service.cpp`（配置加载 / builder 装配 / 信号 / 有序停止），`src/main/main.cpp` 只剩兼容壳（target 已在 `45466ae` 注释）。
+- ~~`scripts/` 为空~~ —— 已过时：`scripts/{tests,coredump,deploy,run}/` 四类齐全；采集源路径已由 `vi.src` 前缀配置化，**编码 QP 仍未配置化**。
 - 没有统一日志（`printf`/`std::cout` 混用）、没有指标、没有健康检查。
-- 通信层（`src/comm/`，T6，2026-11-14）**已可用但未接入主链路**：`main.cpp` 不创建任何通道，也没有「通信进程」；UDP/MQTT 均无 TLS、无消息协议（`Send` 是裸字节）。
+- 通信层（`src/comm/`，T6，2026-11-14）**已可用但业务面未接入**：`evs_media` 不创建通道、无命令路由与心跳判定；UDP/MQTT 均无 TLS、无消息协议（`Send` 是裸字节）；设备侧 broker 已随项目托管（`config/mosquitto.conf` + `evs-broker.service`）。
 - 没有 CTest/GoogleTest 单测；测试程序均为 `main()` 手工验证。
 - `main_testpool.cpp` 仍是旧 API（`GlobalMemManager`、`FrameBuffer*`、`link_to(shared_ptr)`），与当前头文件不匹配，未参与编译。
 
@@ -87,7 +88,7 @@
 
 | # | 问题 | 位置 | 建议 |
 | --- | --- | --- | --- |
-| 1 | `pipeline_api` 未链接 `rtsp` / `common_api`，`zlm_rtsp_*` 符号无提供者 | `pipeline/CMakeLists.txt:26-29`、`module_push.h:6` | 显式 `target_link_libraries(pipeline_api PUBLIC common_api rtsp)` |
+| 1 | ✅ 已修复：`pipeline_api` 曾未链接 `rtsp` / `common_api`，`zlm_rtsp_*` 符号无提供者 | `pipeline/CMakeLists.txt`、`module_push.h` | 现为 `PUBLIC platform_api common_api frame_pool_api`（`zlm_rtsp_*` 由 `rtsp` 子库提供）；库边界另由 T8 断言（2026-11-30） |
 | 2 | ✅ 已修复（2026-11-12，随「默认构建目录改 `out/`」）：`option(BUILD_RTSP_MODULE "..." ON)` 已补，新构建目录也会编 `rtsp`。历史上它靠 `build/CMakeCache.txt` 手工值掩盖，关掉时 `pipeline` 因缺 `avformat.h` / `zlm_push_server.h` 编译失败 | `platform/CMakeLists.txt:34` | — （验证见 TESTLOG §5.18） |
 | 3 | V4L2 非阻塞 `DQBUF` 未用 `poll/select`，失败仅 `usleep(2ms)` | `v4l2_capture.cpp:163-169` | 使用 `poll()` + 超时，避免忙等与固定延迟 |
 | 4 | V4L2 输入固定 YUYV，输出宽高固定 1920×1080，忽略池块实际容量 | `v4l2_capture.cpp:67-90`、`183-192` | 用 `VIDIOC_S_FMT` 返回的实际宽高；输出前校验 `capacity/data_size` |
@@ -114,7 +115,7 @@
 
 ### 4.3 P2：工程质量
 
-- `config/`、`scripts/` 为空；`docs/` 已有架构/现状/路线图三份文档，但缺少独立的构建与排错文档。
+- ~~`config/`、`scripts/` 为空~~ —— 已过时：`config/` 有 node / push / comm / upgrade / mosquitto 五份配置，`scripts/` 分 tests / coredump / deploy / run 四类；`docs/` 已拆成 HANDOFF / ARCHITECTURE / STATUS + `ops/`（命令与崩溃）/ `design/` / `history/` / `interview/`。
 - 日志混用 `printf`、`std::cout`、`std::cerr`，无时间戳/级别/模块名，难以定位板端问题。
 - 无单元测试与 CI；`out/`（默认构建）与历史 `build/` 产物与源码同仓（均被 `.gitignore` 忽略，但本地残留旧缓存/旧产物易误用，见 HANDOFF §1.5）。
 - 命名：节点目录已统一为 `module_*`（2026-11-30 全仓改名）；仍有 `ZlmServerStreamHandle` / `MppEncoder` 风格混用。
@@ -129,7 +130,7 @@
    - 池容量与水位可观测，避免所有通道争抢同一个全局 `free_list_`；
    - 类型化 slot 统一计算图像/结构体大小，新增格式只需注册。
 2. **统一 include guard。** 所有头文件加模块前缀（如 `EVS_MEM_BLOCK_H`），目录名与命名空间统一（`evs::core`）。
-3. **明确模块边界。** `platform` 只依赖抽象接口，不依赖 `pipeline`；`pipeline` 依赖 `platform_api + common_api`；`main` 只做装配。用 `target_link_libraries(... PUBLIC/PRIVATE)` 表达真实依赖，禁止依赖可执行文件层“补链”。
+3. **明确模块边界。** `platform` 只依赖抽象接口，不依赖 `pipeline`；`pipeline` 依赖 `platform_api + common_api + frame_pool_api`；`main` 只做装配。用 `target_link_libraries(... PUBLIC/PRIVATE)` 表达真实依赖，禁止依赖可执行文件层“补链”。（**2026-11-30 已落地**：MPP 从 `common_api` 剥离到 `frame_pool_api`，`evs_comm` / `evs_upgrade` 不再加载 MPP，边界由 T8 断言。）
 4. **统一 cmake 配置入口。** 提供 `cmake/options.cmake`，集中定义 `BUILD_PLATFORM_*`、`BUILD_RTSP`、`BUILD_TESTS`、`ENABLE_ASAN` 等开关；为 x86 提供 `install/x86_64` 或允许 `pkg-config` fallback。
 
 ### 5.2 内存与零拷贝
@@ -193,9 +194,10 @@
 
 ## 6. 测试与验证现状
 
-- 现有测试均为 `main()` 手工验证：编码、推流、节点、内存池各有独立测试程序。
-- 没有 CTest/GoogleTest，也没有 CI；`main_testpool.cpp` 仍使用旧 API，未参与编译。
-- x86 侧当前会在 CMake 配置阶段失败，主要缺 `install/x86_64` 依赖；RK 侧 `testnode` 可演示 Vi→Push 单链路，但需先修 P0。
-- 建议顺序：先修构建与 P0，再补内存池/队列/RTSP key 单测，最后接 ASan/UBSan 与 4 路压测；具体排期见 [ROADMAP.md](design/ROADMAP.md)。
+- **可重跑验收（`scripts/tests/`）**：T1 RTSP key（18）· T2 配置解析（53）· T3 `node.json` 全量（104）· T5 builder（64）· T6 通信（43，MQTT 分支需 broker）· T7 升级（146 单元 + 13 CLI）· T8 库依赖边界（12），共 **453 项**；`make test` 按 `run_t*.sh` glob 串联。
+- **冒烟 / 长跑**：`make run-media`（4 路出帧，SIGINT → `FreeMem` → rc 0）、`make run-all`（broker + 三进程）、`make run-comm` / `make run-upgrade ARGS="--status"`；崩溃采集链路见 TESTLOG §5.19 / §5.23。
+- 仍没有 CTest/GoogleTest 与 CI；`main_testpool.cpp` 使用旧 API，未参与编译；`run_t1/t2/t3/t5` 仍硬编码历史构建目录 `build/`（`run_t6/t7/t8` 用 `out/`，见 `scripts/tests/README.md` §3）。
+- x86 侧仍会在 CMake 配置阶段失败（P0-1，缺 `install/x86_64`）；RK 侧主链路已实测。
+- 建议顺序：补齐 x86 依赖 / 修 `main_testpool`，再引入 CTest + ASan/UBSan 与 4 路压测；排期见 [ROADMAP.md](design/ROADMAP.md)。
 
 [返回 README](../README.md)

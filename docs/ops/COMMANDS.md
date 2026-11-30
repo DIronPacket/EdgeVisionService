@@ -440,8 +440,9 @@ RUN_RC=0
 ### 4.3 需要实现文件的探针：`-L out/lib -l<库>`
 
 ```bash
+# 内存池已拆到 frame_pool_api（2026-11-30）：探针只链它（MPP 由它 PRIVATE 带进来）
 g++ -std=c++14 -g -I src/common -I src/common/MemManager \
-    /tmp/mem_probe.cpp -o /tmp/probe_mem -L out/lib -lcommon_api
+    /tmp/mem_probe.cpp -o /tmp/probe_mem -L out/lib -lframe_pool_api
 echo "CC_RC=$?"
 LD_LIBRARY_PATH="$PWD/out/lib:$PWD/install/rk3588/lib" /tmp/probe_mem 2 3; echo "RUN_RC=$?"
 ```
@@ -455,7 +456,7 @@ RUN_RC=0
 ```
 
 **三条要点**：
-1. `-L out/lib -lcommon_api` 是**编译期**找库；`LD_LIBRARY_PATH` 是**运行期**找 `.so` —— 只做前者会 `error while loading shared libraries: libcommon_api.so`。
+1. `-L out/lib -lframe_pool_api` 是**编译期**找库；`LD_LIBRARY_PATH` 是**运行期**找 `.so` —— 只做前者会 `error while loading shared libraries: libframe_pool_api.so`（`MemManager` 已不在 `libcommon_api.so` 里）。
 2. 链接顺序：源文件在前、`-l` 在后（`--as-needed` 下反了会 `undefined reference`）。
 3. 用 `$PWD` 拼绝对路径，避免 `LD_LIBRARY_PATH` 里的相对路径被解释成相对 `out/`。
 

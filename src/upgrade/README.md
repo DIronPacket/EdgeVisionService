@@ -17,6 +17,8 @@ src/upgrade/                      → out/lib/libupgrade_api.so
 
 进程入口在 [`../main/upgrade/`](../main/upgrade/)（`evs_upgrade`）。
 
+> **库边界**：`libupgrade_api.so` 链 `common_api` + `OpenSSL::Crypto`，**不链** `frame_pool_api` / MPP / FFmpeg / ZLM；T8（`scripts/tests/run_t8_deps.sh`）断言守住。
+
 | 能力 | 状态 |
 | --- | --- |
 | 状态机 / 事件上报 / 命令分发 / `boot_count` / 审计日志 | ✅ `src/main/upgrade/upgrade_service.cpp` |

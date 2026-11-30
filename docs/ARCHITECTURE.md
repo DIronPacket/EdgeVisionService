@@ -2,62 +2,62 @@
 
 > 描述当前代码的分层、目录、数据流、内存/线程模型、平台接口与扩展方式。
 > 当前现状与已知问题见 [STATUS.md](STATUS.md)；未来计划见 [ROADMAP.md](design/ROADMAP.md)；项目入口见 [README](../README.md)。
-> 最后更新：2026-11-05；适用分支：`rk3588`。
+> 最后更新：2026-11-30；适用分支：`rk3588`（代码校准点 `14c00ab`）。
+> ★ **校准说明**：§1 目录图、§2.1 依赖、§3 构建现状已按 2026-11-30 现状重写（帧内存池拆出 `frame_pool_api`、
+> 三进程、录像节点、设备侧 broker）；§2.2 的 fps 实测表与 §4.2 的配置草案保留 2026-11-05 的原始数据
+> （那是当时的实测证据，不回改）。事实快照以 [HANDOFF.md](HANDOFF.md) §0 / §1.2 为准。
 
 ## 1. 目录结构
 
 ```text
 EdgeVisionService/
 ├── CMakeLists.txt              # 平台识别、库类型、全局输出目录
-├── cmake/
-│   ├── FindFFMPEG.cmake        # 从 install/<platform> 查找 FFmpeg
-│   ├── FindMPP.cmake           # 查找 Rockchip MPP
-│   ├── FindZLMediaKit.cmake    # 查找 libmk_api.so
-│   ├── FindRGA.cmake           # 查找 librga（尚未被引用）
-│   └── rk3588.toolchain.cmake  # aarch64 交叉编译工具链
-├── config/                     # 运行配置（push.json：推流分辨率/编码/协议/端口/fps/码率）
-├── docs/                       # 设计文档
-│   ├── ARCHITECTURE.md         # 当前架构与扩展方式
-│   ├── STATUS.md               # 当前现状与已知问题
-│   ├── ROADMAP.md              # 未来扩展计划
-│   └── HANDOFF.md              # 接手工作流（现状快照 + 规定 + 操作规程）
-├── scripts/                    # 预留：部署/启动脚本（当前为空）
-├── install/rk3588/             # 已放置 FFmpeg、MPP、ZLMediaKit、RGA 的头与库
+├── cmake/                      # FindFFMPEG / FindMPP / FindZLMediaKit / FindMosquitto / FindRGA + toolchain
+├── config/                     # node.json（v1 多链路）/ push.json（v0）/ comm.json / upgrade.json / mosquitto.conf
+├── docs/                       # 总索引 README.md；HANDOFF / ARCHITECTURE / STATUS 在根，
+│                               # design/ ops/ history/ interview/ 四类子目录
+├── scripts/
+│   ├── tests/                  # T1/T2/T3/T5/T6/T7/T8 可重跑验收（不需要硬件）
+│   ├── coredump/               # 崩溃现场：体检 / 开 core / 符号化 / 解析 / 归档 / gcore
+│   ├── deploy/                 # systemd：evs.target + broker/media/comm/upgrade/rollback + install.sh
+│   └── run/                    # out/ 与 build/ 的 start.sh + 三进程 run-all.sh
+├── install/rk3588/             # FFmpeg、MPP、ZLMediaKit、RGA、mosquitto、OpenSSL 的头与库
 ├── src/
-│   ├── CMakeLists.txt          # 聚合 common / pipeline / platform / main
-│   ├── common/
-│   │   ├── frame_buffer.h      # 多平面 FrameBuffer（data[3] + stride[3] + owned_mem/Release；析构即归还，拷贝已删）
+│   ├── CMakeLists.txt          # 聚合 common / pipeline / platform / comm / upgrade / main
+│   ├── common/                 # → libcommon_api.so（与硬件无关）+ libframe_pool_api.so（帧内存池，唯一带 MPP）
+│   │   ├── frame_buffer.h      # 多平面 FrameBuffer（data[3] + stride[3] + owned_mem/native；析构即归还，拷贝已删）
+│   │   ├── frame_mem.{h,cpp}   # 帧内存唯一分配边界：rk3588 = MPP DRM 缓冲，其他平台 new[]（编在 frame_pool_api）
 │   │   ├── json.hpp            # nlohmann/json 单头库
-│   │   ├── profiler/           # 耗时统计（header-only）
-│   │   │   ├── node_profiler.h # NodeProfiler：节点名 + 开始/结束时间戳、报表
-│   │   │   └── block_profiler.h# get_profiler(block) 取用 + NodeCostScope（RAII）
-│   │   ├── MemManager/         # 内存池实现（正在使用）
-│   │   │   ├── MemMeta.h       # MemMeta + MemSlot<T>
-│   │   │   ├── MemPool.h/.cpp  # MemBlock / MemQueue / MemPool 单例
-│   │   │   └── MemManager.h/.cpp
-│   │   └── preprocess/         # 预处理模块（框架，细节见其 README.md）
-│   │       ├── image_preprocessor.h/.cpp  # 门面：process(src,dst) = 转码 + 叠加
-│   │       ├── frame_converter.h/.cpp     # NV12 / YUV422P / YUV420P / BGR888 互转
-│   │       ├── frame_drawer.h/.cpp        # 画框 / 贴图 / 截图（24bit BMP）
-│   │       ├── osd_renderer.h/.cpp        # OSD 字符叠加（UTF-8、换行、底条）
-│   │       └── glyph_source.h/.cpp + freetype_glyph_source.h/.cpp # 点阵 / FreeType 字形
+│   │   ├── configmgr/          # node.json 解析 / 校验 / ${global.*} 展开（编在 common_api）
+│   │   ├── profiler/           # 耗时统计（header-only，不产生 .so 符号）
+│   │   ├── MemManager/         # MemMeta / MemPool / MemQueue / MemManager（编在 frame_pool_api）
+│   │   ├── preprocess/         # 预处理框架（门面 + 转码 + 画框 + OSD，细节见其 README.md）
+│   │   ├── crash/              # 崩溃现场采集：信号 handler → 报告 → 解除屏蔽重抛 → core
+│   │   └── media_define.h      # 图像 / 编码公共枚举
+│   ├── comm/                   # → libcomm_api.so：CommBase + UdpComm / MqttComm + CommManager
+│   ├── upgrade/                # → libupgrade_api.so：manifest / verifier / fetcher / slot_manager / health_check
 │   ├── platform/
 │   │   ├── include/            # 抽象接口：capture / decoder / encoder / processor
 │   │   ├── capture/            # FfmpegCapture + V4l2Capture + 工厂
 │   │   ├── encoder/            # MppEncoder（RK）、FfmpegEncoder（x86，未完成）
 │   │   ├── decoder/            # MppDecoder（RK，草稿）、FfmpegDecoder（x86，未完成）
 │   │   └── rtsp/               # ZLMediaKit C API 封装（RTSP 服务 + 推流）
-│   ├── pipeline/
-│   │   ├── pipeline_node.h/.cpp# PipelineNode（裸指针、MemQueue）
-│   │   ├── module_vi/          # 采集源节点 ViNode
-│   │   ├── module_push/        # 编码推流节点 PushNode
-│   │   ├── module_vpss/        # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
-│   │   └── module_print/       # 耗时打印节点 PrintNode（流水线终点）
-│   └── main/                   # 进程入口（2026-11-14 拆分）
-│       ├── CMakeLists.txt      # EVS_PROCESS=all|media|comm|media,comm（未选中的 target 仍存在）
+│   ├── pipeline/               # → libpipeline_api.so
+│   │   ├── pipeline_node.{h,cpp}     # PipelineNode（MemQueue、wants_encoded_packet）
+│   │   ├── node_factory.{h,cpp}      # T5：type → 节点（内置 vi/vpss/push/print/record）
+│   │   ├── pipeline_builder.{h,cpp}  # T5：拓扑校验 + 装配 + 批量启停
+│   │   ├── encoded_packet.h          # EncodedPacket / AnnexBHasIdr（录像节点的码流载体）
+│   │   ├── module_vi/                # 采集源节点 ViNode
+│   │   ├── module_vpss/              # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
+│   │   ├── module_push/              # 编码推流节点 PushNode（并向 MemMeta 发布 "encoded"）
+│   │   ├── module_record/            # 录像节点 RecordNode + Mp4Muxer（fmp4 / es / nv12）
+│   │   └── module_print/             # 耗时打印节点 PrintNode（流水线终点）
+│   └── main/                   # 进程入口（2026-11-14 拆分，2026-11-15 增 upgrade）
+│       ├── CMakeLists.txt      # EVS_PROCESS=all|media|comm|upgrade（可逗号组合）
 │       ├── media/              # evs_media：main_media.cpp（入口）+ media_service.cpp（编排真源）
-│       ├── comm/               # evs_comm：main_comm.cpp（读 config/comm.json → CommManager → 信号退出）
-│       ├── main.cpp            # 历史兼容壳 EdgeVisionService（调同一个 evs::media::Run()）
+│       ├── comm/               # evs_comm：main_comm.cpp（config/comm.json → CommManager → 信号退出）
+│       ├── upgrade/            # evs_upgrade：main_upgrade.cpp + upgrade_service.cpp（状态机真源）
+│       ├── main.cpp            # 历史兼容壳 EdgeVisionService（调同一个 evs::media::Run()；target 已注释）
 │       └── test/               # testnode / testpool / 旧测试（部分未编译）
 └── out/                        # 构建产物（默认，不入库）；build/ 为历史构建目录（可删）
 ```
@@ -66,36 +66,31 @@ EdgeVisionService/
 
 ### 2.1 分层与 CMake 依赖
 
-```text
-┌──────────────────────────────────────────────┐
-│ main 可执行文件                               │
-│   evs_media（媒体进程）/ evs_comm（通信进程）  │
-│   EdgeVisionService（兼容壳，= evs_media 逻辑）│
-│   testnode（当前未参与构建）                   │
-└───────────────┬──────────────────────────────┘
-                │
-┌───────────────▼──────────────────────────────┐
-│ pipeline_api（业务节点）                       │
-│   PipelineNode / ViNode / PushNode / PrintNode │
-└───────────────┬──────────────────────────────┘
-                │ PUBLIC platform_api
-┌───────────────▼──────────────────────────────┐
-│ platform_api（INTERFACE 聚合层）                │
-│   capture / decoder / encoder / rtsp          │
-└───────┬───────────────┬──────────────┬────────┘
-        │               │              │
-   FFmpeg/V4L2       MPP            ZLMediaKit
-        │
-┌───────▼──────────────────────────────────────┐
-│ common_api（内存池 MemPool/MemManager）        │
-│   pipeline 与 testnode 各自链接                 │
-└──────────────────────────────────────────────┘
-```
+| 库 / 目标 | 内容 | 依赖（PUBLIC / PRIVATE） |
+| --- | --- | --- |
+| `common_api` | crash / configmgr / preprocess（`json.hpp`、`profiler/` 头文件也在其 include 路径下） | 无第三方；**不带 MPP**（2026-11-30 起，T8 断言） |
+| `frame_pool_api` | `MemManager/{MemPool,MemManager}.cpp` + `frame_mem.cpp` | `librockchip_mpp`（rk3588，**PRIVATE**）；不反向依赖 `common_api` |
+| `pipeline_api` | `pipeline_node` / `node_factory` / `pipeline_builder` / `module_*` | PUBLIC `platform_api` + `common_api` + `frame_pool_api`；PRIVATE FFmpeg（`module_record/mp4_muxer.cpp`） |
+| `comm_api` | `comm_base` + `udp_comm` / `mqtt_comm` + `comm_manager` | `libmosquitto`；**不链** frame_pool / MPP / FFmpeg / ZLM（T8 断言） |
+| `upgrade_api` | `manifest` / `verifier` / `fetcher` / `slot_manager` / `health_check` | PUBLIC `common_api` + `OpenSSL::Crypto`；**不链** frame_pool（T8 断言） |
+| `platform_api` | `INTERFACE` 聚合层：capture / decoder / encoder / rtsp | 子库各自链 FFmpeg / MPP / ZLM；`decoder` 额外 PRIVATE 链 `frame_pool_api`（栈上 `FrameBuffer` 析构要 `FrameMemFree`） |
 
-实际依赖关系有两点需要注意：
+可执行文件（`src/main/`）：
+
+| 可执行 | 链的库 |
+| --- | --- |
+| `evs_media` | `pipeline_api` + `platform_api` + `common_api` + `frame_pool_api` + `comm_api`（预留）+ FFmpeg / ZLM |
+| `evs_comm` | `common_api` + `comm_api`（**不链** frame_pool / pipeline） |
+| `evs_upgrade` | `common_api` + `comm_api` + `upgrade_api`（**不链** frame_pool） |
+| `EdgeVisionService` | 同 `evs_media`；**该 target 已在 `45466ae` 注释掉**，`out/bin/EdgeVisionService` 为旧产物 |
+
+三条要点：
 
 1. `platform_api` 是 `INTERFACE` 库，本身不产生二进制，只聚合子模块与头文件路径。
-2. `pipeline_api` 只链接 `platform_api`，**没有链接 `common_api`**；`common_api` 是在可执行文件层（如 `testnode`）补链的。这会让 `libpipeline_api.so` 自身缺少对 `MemPool` 的 `DT_NEEDED`，属于隐式依赖，建议改为显式链接。
+2. **"谁带 MPP" 是链接期事实**：`frame_pool_api` 里调 `mpp_buffer_get`，所以只有它（以及链它的 `pipeline_api` / `evs_media` / `decoder`）会 `DT_NEEDED librockchip_mpp`。早期 `frame_mem.cpp` 编在 `common_api` 里，导致纯 MQTT 的 `evs_comm`、纯 OTA 的 `evs_upgrade` 也在 `main()` 之前跑 MPP 的 `INIT_ARRAY`（启动打印 `mpp_platform: client 12 driver is not ready!`）；把 `PUBLIC` 改 `PRIVATE` 不管用，只能搬文件（[BUG_CASES §2.20](history/BUG_CASES.md)）。
+3. 这条边界由 `scripts/tests/run_t8_deps.sh` 的 12 条 `readelf` / `nm -D` / `ldd` 断言守住（`make test` 自动纳入）；改库依赖必须重跑。
+
+> 历史结论（已修正）：早期本文写「`pipeline_api` 只链 `platform_api`，`common_api` 在可执行文件层补链」——该问题（P1-1）随后已用显式 `PUBLIC` 链接修复，现状见上表。
 
 ### 2.2 运行时数据流（当前主链路）
 
@@ -154,7 +149,7 @@ PrintNode（独立线程）    getBlock → 取 profiler → 按 print.interval 
 | 生命周期 | 队列名 + `user_cnt` 增减 |
 | 节点接口 | `create(int, name)`、`set_data(const char*)`、裸指针 `link_to` |
 | 节点耗时 | 每块一个 `profile::NodeProfiler`（`MemMeta` slot `"profiler"`），节点 `begin/end` 写入；块回收时清空 |
-| 构建接入 | ✅ 被 `src/common/CMakeLists.txt` 和 `pipeline` 使用 |
+| 构建接入 | ✅ `MemManager/*.cpp` + `frame_mem.cpp` 编在 `frame_pool_api`（唯一带 MPP 的公共库）；`pipeline_api` PUBLIC、`evs_media` / `decoder` PRIVATE 链接 |
 
 已知短板：~~块没有独立的引用计数，多下游分支时会出现"一个分支归还后块被复用，另一个分支仍在读"~~ —— **该结论已于 2026-11-10 核实为过期**（`MemBlock` 的 `user_cnt` 增减链路完整，见 §2.4「引用计数」）；真短板是**扇出拓扑不可达**：`PipelineBuilder` 只连 `i→i+1`，多分支路径从未被真实触发，详见 [STATUS.md](STATUS.md) §4.2 第 24 条。
 
@@ -179,10 +174,12 @@ PrintNode（独立线程）    getBlock → 取 profiler → 按 print.interval 
 
 ## 3. 构建系统现状
 
-- `BUILD_RTSP_MODULE` 在 `src/platform/CMakeLists.txt` 中被使用，但**从未用 `option()` 定义**，因此 `rtsp` 子目录不会被加入构建。
-- `common_api` 固定为 `SHARED`，未遵循顶层 `BUILD_SHARED_MODULE` 开关。
-- `pipeline_api` 使用 `zlm_push_server.h`，但其 include 路径未加入 `src/platform/rtsp`，也未链接 `rtsp` 目标；`testnode` 只链接了 `libmk_api.so`，而 `zlm_rtsp_*` 符号由 `zlm_push_server.cpp` 提供，链接时会出现未定义符号（除非手动补链）。
-- `main` 只链接 `platform_api`，未链接 `pipeline_api` / `common_api`，因此无法承载真实业务。
+- 顶层 `CMakeLists.txt` 判定 `TARGET_PLATFORM`（板端 aarch64 本机编译 = `rk3588`），第三方依赖只从 `install/<平台>` 查找（查找策略见 [../cmake/README.md](../cmake/README.md)）。
+- **进程可选编**：`EVS_PROCESS=all|media|comm|upgrade`（可逗号组合），对应 `make media|comm|upgrade|proc`；未选中的 target 用 `EXCLUDE_FROM_ALL` 排除而不是不 `add_subdirectory`（否则 `make X` 失效）。
+- `BUILD_RTSP_MODULE` 已由 `option()` 定义（默认 ON）—— 早期「从未定义导致 rtsp 不进构建」的 P1-2 已修（TESTLOG §5.18）。
+- `common_api` / `frame_pool_api` 固定为 `SHARED`，未遵循顶层 `BUILD_SHARED_MODULE` 开关（历史例外，不要扩散；见 HANDOFF §2.5 第 2 条）。
+- `pipeline_api` 已显式 `PUBLIC` 链 `platform_api` + `common_api` + `frame_pool_api`，`zlm_rtsp_*` 符号由 `rtsp` 子库提供（P1-1 已修）。
+- 可执行不再只有 `main`：媒体 / 通信 / 升级三个进程各链自己需要的库（见 §2.1）；**`evs_comm` / `evs_upgrade` 不带 MPP**，由 `scripts/tests/run_t8_deps.sh` 断言。
 - `BUILD_FREETYPE_OSD`（顶层 `option()`，默认 **OFF**）：控制 `src/common/preprocess` 的 OSD 是否使用
   FreeType 矢量字体。关闭时只用内置点阵字体（`.evsfont`），`freetype_glyph_source.cpp` 的
   `EVS_ENABLE_FREETYPE` 分支不参与编译；开启时由 `find_package(Freetype)` 找依赖（`install/` 里目前没有 freetype）。
@@ -237,9 +234,9 @@ PrintNode（独立线程）    getBlock → 取 profiler → 按 print.interval 
 
 ### 4.3 命名与目录规范
 
-- 目录统一小写复数：`modules/`、`pipelines/`、`platform/`；修正 `module` → `module`。
-- 头文件 guard 使用 `EVS_<MODULE>_<FILE>_H`，避免跨目录冲突。
-- 公共类型放 `common/`，平台相关实现放 `platform/<backend>/`，业务节点放 `pipeline/nodes/<name>/`。
+- 目录小写；节点目录统一 `module_<type>/`（源文件与目录同名 `module_<type>.{h,cpp}`），**不要再引入早期错拼的 `moudle_*`**（2026-11-30 已全仓改名）。
+- 头文件 guard 使用 `MODULE_<TYPE>_H` / `EVS_<MODULE>_<FILE>_H`，避免跨目录冲突。
+- 公共类型放 `common/`，平台相关实现放 `platform/<backend>/`，业务节点放 `pipeline/module_<type>/`；**库边界（谁带 MPP）由 T8 断言**，不要靠调 `PUBLIC`/`PRIVATE` 试图改变 `DT_NEEDED`。
 - 对外接口不暴露第三方类型（FFmpeg/MPP 结构体），统一转换为内部 `FrameBuffer`。
 
 ### 4.4 提交与质量门禁

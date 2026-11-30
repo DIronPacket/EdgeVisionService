@@ -10,11 +10,12 @@
 | `node.json` | ✅ | **主配置（v1）**：`global` 进程级资源 + `pipelines[]` 多链路（当前 ch0 摄像头 + ch1~ch3 三个 mp4） |
 | `push.json` | ✅ | **兼容配置（v0）**：单链路 `vi → push(rtsp) → print`，`node.json` 不存在或被显式指定时才用 |
 | `comm.json` | ✅ | **通信进程（`evs_comm`）的通道配置**：`channels[]`（`type` udp/mqtt · `role` server/client · `host`/`port`/`topic` …）。媒体进程不读它（见 §11） |
+| `mosquitto.conf` | ✅ | **设备侧 MQTT broker 配置**（`make run-broker` / `evs-broker.service` 用）：`listener 1883 0.0.0.0`、首期匿名、`persistence false`、`max_packet_size 1 MiB`；不带 `-c` 时 mosquitto 2.x 只监听 127.0.0.1（见 §12） |
 | `upgrade.json` | ✅ | **升级进程（`evs_upgrade`）的配置**：`install_root`/`data_root` · `release.*` · `source.*`（file/http） · `verify.public_key` · `target.hw/abi` · `health.*` · `rollback.boot_count_max` · `services.media` · `comm.*`（`protocol=mqtt/none`）。字段语义见 `docs/design/DESIGN_UPGRADE.md` §10.2 |
-| `2.mp4` (33 MB) | ❌ 未跟踪 | 本地测试素材（推流/解码验证用），**不入库** |
-| `test.nv12` (556 MB) | ❌ 未跟踪 | 本地 NV12 裸帧素材，**不入库** |
+| `2.mp4` (32.6 MB) | ✅ 已入库（`45466ae`） | 测试素材（推流/解码验证用）；体积大，只作冒烟，不要新增同类文件 |
+| `test.nv12` | — | 本机 NV12 裸帧素材，**已从工作树删除**、不入库 |
 
-两个大文件只是本机素材：`git status` 里会一直显示为 `??`，**提交时不要 `git add -A`**（会把 GB 级文件塞进仓库）。
+`2.mp4` 已随 `45466ae` 入库（32.6 MB，本机素材例外获批）；**新增素材仍不要 `git add -A`**（GB 级文件塞进仓库后很难移除）。
 
 ## 2. 生效顺序（`load_with_fallback()`）
 
@@ -76,7 +77,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `type` | string | `vi` / `vpss` / `push` / `print`；未知 type → 该链构建失败（其余链继续跑） |
+| `type` | string | `vi` / `vpss` / `push` / `record` / `print`；未知 type → 该链构建失败（其余链继续跑） |
 | `name` | string | 节点名，缺省 = `type`；同一链路内应唯一 |
 | `config` | object | 该节点的参数（下表），解析后包成 `{"<type>":{...}}` 交给节点的 `set_data()` |
 
@@ -117,6 +118,24 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `enable` | bool | `false` 不打印，但**仍负责把 block 回收进池** |
+### 5.5 `record`（录像，可选）
+
+当前 ch0 配了该节点（默认 `enable: false`）。三种落盘格式由 `format` 选，语义与边界见 `src/pipeline/module_record/` 与 TESTLOG §5.28 / §5.30。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `enable` | bool | `false` 时节点只透传不落盘（默认 false） |
+| `format` | string | `fmp4`（默认，可播分段）/ `es`（Annex-B 裸流 `.h264/.h265`）/ `nv12`（原始帧 + `.json` sidecar）；非法值只告警并保留默认 |
+| `dir` | string | 输出目录（相对启动 cwd；`make run-media` 下为 `out/recordings`） |
+| `stream` | string | 文件名前缀（与 `push.stream` 对齐即可，不强制） |
+| `segment_seconds` | int | 分段长度**下限**：fmp4/es 实际段长 = 不小于它的整数个 GOP（`push.gop` 未接线时 1080p30 约 5 s/段）；nv12 到点按帧切 |
+| `max_files` | int | 本节点保留的最大段数，0 = 不限；超了删**本节点最旧**段（nv12 连带 `.json`） |
+| `retention_days` | int | 超过天数的段删除 |
+| `min_free_mb` | int | 磁盘水位：低于该值先删本节点最旧段，再决定是否开新段 |
+| `min_free_mem_percent` / `min_free_mem_mb` | int | 内存水位（`/proc/meminfo`，1 s 缓存）：低于阈值跳过写入，避免拖垮整机 |
+
+> 写盘统一 `.tmp` + `fsync`（文件与目录）+ 原子 `rename`：掉电最多丢当前分片，不会留半个可播文件。三种格式都只由 `module_record.cpp` 碰，`libav*` 只在 `mp4_muxer.cpp`（FFmpeg 头必须 `extern "C"`，见 BUG_CASES B15）。
+
 ## 6. `push.json`（v0 兼容配置）
 
 只有 `node.json` 不存在时才用；它会被**合成为一条单链路** `vi → push(name=rtsp) → print`。
@@ -212,3 +231,12 @@ scripts/run/out/start.sh
 - 单个通道 `Create`/`Start` 失败 → 只告警，其余通道照跑（与流水线「单链失败只告警」同一策略）。
 - 找不到配置文件 / 一个通道都没有 → **不退出**，打印试过的路径并等信号（systemd 下不会因 broker 没起来反复重启）。
 - 改完怎么验：`make run-comm` → 期望 `[comm] 通道就绪 …` → `[comm] 1 个通道已启动` → `[comm] 运行中`；另一侧用 `mosquitto_pub` 或 `out/bin/test_comm` 发消息，能看到 `[comm] 收包 通道=… topic=… peer=… size=… body="…"`。
+
+## 12. `mosquitto.conf`（设备侧 broker）
+
+`make run-broker` 与 `scripts/deploy/evs-broker.service` 都用它启动 `install/rk3588/sbin/mosquitto -c config/mosquitto.conf`。
+
+- `listener 1883 0.0.0.0`：**必须带 `-c` 且显式写 listener**，否则 mosquitto 2.x 默认只监听 `127.0.0.1`，外部 MQTTX 连不上。
+- 首期匿名 + `persistence false` + `log_dest stderr` + `max_packet_size 1 MiB`；`sys_interval 10` 供状态查询。
+- 上线前必须补 `password_file` / `acl_file` / TLS（文件里只有注释模板）；上行 bridge（设备 → 平台 EMQX）同样是注释模板。
+- 验证：`make run-broker` 后 `ss -ltn | grep 1883`；`scripts/deploy/install.sh status` 也会实听 1883。
