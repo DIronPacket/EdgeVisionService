@@ -81,5 +81,5 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 ---
 
 最后更新：2026-11-30（接受现状回写，对齐 `45466ae`；三进程 / `make run-all` 一键起停 / `evs_upgrade` 升级骨架 / T7 回归见各目录 README）
-适用分支：`rk3588` · 代码校准点：`45466ae`（`flush`：注释掉 `EdgeVisionService` 兼容壳 target + 提交 `config/2.mp4`（32.6 MB）+ 根 README 增 ffplay demo；比 `origin/rk3588`（`4144dfb`）领先 1 笔、待推送；前一校准点 `017b19d` = 升级骨架 + 三进程 systemd + `make run-all`）· 工作树干净（`config/2.mp4` 已入库）
+适用分支：`rk3588` · 代码校准点：`45466ae`（`flush`：注释掉 `EdgeVisionService` 兼容壳 target + 提交 `config/2.mp4`（32.6 MB）+ 根 README 增 ffplay demo；推送状态以 `git log --oneline origin/rk3588..HEAD` 为准（本轮已推送、应为空）；前一校准点 `017b19d` = 升级骨架 + 三进程 systemd + `make run-all`）· 工作树干净（`config/2.mp4` 已入库）
 
