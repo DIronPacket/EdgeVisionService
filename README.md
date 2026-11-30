@@ -81,5 +81,5 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 ---
 
 最后更新：2026-11-30（对齐 `14c00ab`：帧内存池拆库 `frame_pool_api` + T8 依赖守卫；三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
-适用分支：`rk3588` · 代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30；其上为 `docs:` 回写（HEAD 用 `git log -1` 查）· 远端 `origin/rk3588` = `4842da3`（`feat(record)`，已推送）· 再前校准点 `45466ae` = 注释掉兼容壳 target + `config/2.mp4` 入库
+适用分支：`rk3588` · 代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30；其上为 `docs:` 回写（HEAD 用 `git log -1` 查）· 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· 再前校准点 `45466ae` = 注释掉兼容壳 target + `config/2.mp4` 入库
 
