@@ -14,7 +14,7 @@
 - [1. 项目速览（答任何问题前先在脑里过这张图）](#1-项目速览答任何问题前先在脑里过这张图)
 - [2. 高频问题（20 题 · 一定会被问）](#2-高频问题20-题--一定会被问)
 - [3. 核心问题（15 题 · 考的是"你真的想过为什么"）](#3-核心问题15-题--考的是你真的想过为什么)
-- [4. 深入问题（19 题 · 决定你是"用过"还是"做过"）](#4-深入问题19-题--决定你是用过还是做过)
+- [4. 深入问题（20 题 · 决定你是"用过"还是"做过"）](#4-深入问题20-题--决定你是用过还是做过)
 - [5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）](#5-这个项目到底碰没碰内核面试最容易被追问的一块)
   - [5.1 一句话结论](#51-一句话结论)
   - [5.2 直接碰内核：V4L2 的完整时序（能背下来就赢一半）](#52-直接碰内核v4l2-的完整时序能背下来就赢一半)
@@ -271,7 +271,7 @@ if (user_queue.size() <= 0) return nullptr;   // 被 _stopped 唤醒
 
 ---
 
-## 4. 深入问题（19 题 · 决定你是"用过"还是"做过"）
+## 4. 深入问题（20 题 · 决定你是"用过"还是"做过"）
 
 ### 4.1 为什么"下半屏绿"只在四路并发时出现？
 
@@ -406,6 +406,29 @@ sidecar（同名 `.json`）给的是 `width/height/frames/bytes/duration_seconds
 4. **构造负向场景去证伪**：不只测"能录"，还要测"不该录时是否真的没录"（磁盘不足 / 内存不足 / 没有编码包）和"不该依赖的没依赖"（`vi → record(nv12)` 不起 push）。7 个场景全 PASS 的矩阵在 TESTLOG §5.31。
 
 一句话总结答法：**先证明"我以为的机制"真的成立（读代码 + 定位到行），再去构造"它不成立"的场景（负向测试）；两者都对上了，才算验证过。**
+
+---
+
+### 4.20 broker 没起时 `evs_comm` 报「运行中」却永久 `error` —— 重连为什么一次都没发生？
+
+**现象**：先起 `evs_comm` 再起 broker（或 broker 被单独重启），日志只有一行
+`部分通道启动失败: 连接 broker 127.0.0.1:1883 失败: Connection refused`，紧接着
+`运行中（Ctrl+C 退出）`，然后**永远**是 `状态 通道=cmd → error`；broker 起来 3 s / 30 s / 10 min 都不会自己连上，只有重启进程才恢复。反方向（broker 先起）完全正常。
+
+**根因原理**（到函数级）：`evs_comm` 的两段自愈路径互相不接。
+- `CommBase::Start()`（`src/comm/comm_base.cpp:61-96`）：`DoStart()` 失败 → `SetLastError` + `SetState(kError)` + `return false`，**`rx_thread_` 从未创建**；
+- 唯一的断线重连在 `MqttComm::ReceiveLoop()`（`src/comm/mqtt_comm.cpp:258-294`）里那段 `MOSQ_ERR_NO_CONN → mosquitto_reconnect`，**跑在接收线程里**。
+
+于是「启动期连接失败」这条路径上没有任何执行者 —— 重连代码不是写错，是**没机会被执行**（自举依赖：只有连上之后才存在的线程，承载着「连不上时该怎么办」）。第二层原因：`kError` 在库里是**终态**，回到 `kRunning` 只能靠调用方再 `Start()`，而 `main_comm.cpp` 主循环原本只做 `nanosleep` + 等信号，没人看 `state()`。systemd 的 `Restart=always` 也无效——进程没退出。
+
+**解决措施**（策略放进程层，库契约不动）：
+1. `main_comm.cpp` 主循环每 200 ms 扫 `mgr.names()`，对 `state()==kError && !running()` 的通道按 `reconnect_delay_ms` 起步做**指数退避** `Start()`（1→2→4→…→30 s 封顶），成功即删记录、退避复位，日志带「第 N 次 / 多久后 / 上次错误」。**不改 `Start()` 的失败语义**，T6 的 43 项断言照旧（实测全 PASS）。
+2. 先起 broker：新增 `evs-broker.service`（`Restart=always` + `Before=` 三个业务 unit），`evs.target` 用 `Wants=` 拉进同一事务；`evs-comm.service` 加 `After=/Wants=evs-broker.service`（**软依赖**，broker 停掉不连坐；绝不能 `Requires=`）。
+3. 开发态 `make run-broker` / `run-all` 第一步起 broker + 端口就绪轮询。
+4. **运行期**掉线重连也统一成指数退避（`MqttComm::ReceiveLoop`，原来是固定 1 s）：×2 增长、封顶 `min(max(base×8, 5 s), 30 s)`，成功后重订阅 + `ClearLastError()`，失败原因写进 `last_error()`。注意 `mosquitto_reconnect_delay_set()` 只对 libmosquitto 的 `loop_forever/loop_start` 生效，对这里手写的 `mosquitto_reconnect()` 无效。
+5. 先用探针确认「上次连接失败后 `mosquitto_connect()` 可以再调」（实测 `rc=14` → 起 broker 后同一句柄 `rc=0`），才敢用「重试 = 再 `Start()`」这个最省事的方案。
+
+**面试怎么讲**：「这是个**自举依赖**缺陷：重连逻辑写在接收线程里，而接收线程只在连接成功后才创建 —— 失败期没人干活。定位时我先看 `Start()` 的失败分支（确认线程没起），再看重连代码在哪（确认在 `ReceiveLoop`），两句话就能把『为什么一次都没重连』讲死。修法分两层：进程层做指数退避重试（库保持 `Start()` 返回 false 的契约，不污染语义），编排层用 `Wants=` + `Before=` 表达『broker 先起』，而**不用 `Requires=`**（否则 broker 一重启就把通信进程连坐停掉）。另外补一句工程教训：`Restart=always` 只治『退出』，不治『活着但僵死』，这类状态要靠状态机 + 重试去兜。」
 
 ---
 

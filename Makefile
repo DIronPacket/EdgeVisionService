@@ -17,10 +17,11 @@
 #   make upgrade         # 只编升级进程 evs_upgrade
 #   make proc PROC=media # 改「默认构建哪些进程」（all | media | comm | upgrade | 组合）
 #   make run             # 起 EdgeVisionService（历史兼容壳，= 媒体进程逻辑）
+#   make run-broker      # 起设备侧 MQTT 服务端（install/<平台>/sbin/mosquitto）
 #   make run-media       # 起 evs_media（真实媒体主链路）
 #   make run-comm        # 起 evs_comm（通信进程骨架）
 #   make run-upgrade     # 起 evs_upgrade（ARGS="--status" / "--check" 等一次性动作）
-#   make run-all         # ★ 三个进程一起跑（开发态；日志 out/logs/*.log，Ctrl+C 一次全收）
+#   make run-all         # ★ broker + 三个进程一起跑（开发态；日志 out/logs/*.log，Ctrl+C 一次全收）
 #   make logs            # tail -f out/logs/*.log（配合 run-all）
 #   make delete-record   # 删掉 out/recordings 下的录像产物（分段 + .json + 残留 .tmp）
 #   make run-node        # 起 testnode（历史调试入口，需先打开 add_subdirectory(test)）
@@ -49,6 +50,9 @@ UPGRADE     ?= evs_upgrade
 CFG         ?= ../config/node.json
 COMM_CFG    ?= ../config/comm.json
 UPGRADE_CFG ?= ../config/upgrade.json
+# 设备侧 MQTT 服务端（broker）：二进制随 install/<平台> 入库，配置在 config/
+BROKER_BIN  ?= install/$(PLATFORM)/sbin/mosquitto
+BROKER_CONF ?= config/mosquitto.conf
 PROC        ?= all
 ARGS        ?=
 FORCE       ?= 0
@@ -69,7 +73,7 @@ RUN_ENV = LD_LIBRARY_PATH="$(abspath $(BUILD)/lib):$(abspath install/$(PLATFORM)
 
 .DEFAULT_GOAL := all
 .PHONY: all build configure reconfigure rebuild clean distclean delete-record \
-        media comm upgrade proc run run-app run-media run-comm run-upgrade run-all logs run-node run-sh \
+        media comm upgrade proc run run-app run-broker run-media run-comm run-upgrade run-all logs run-node run-sh \
         test test-t5 info help
 
 # ------------------------------------------------------------------ 构建
@@ -180,6 +184,19 @@ run-node: build
 		exit 1; }; \
 	cd $(BUILD) && $(RUN_ENV) exec ./bin/$(NODE) $(CFG)
 
+# 单独起设备侧 MQTT 服务端（broker）——前台运行，Ctrl+C 停（mosquitto 是 MQTT 的"服务端"，
+# 只有它会监听 1883；evs_comm 是客户端，连不上 broker 时会按退避间隔重试）。
+#   make run-broker
+#   make run-broker BROKER_CONF=/abs/xx.conf
+# 不想跟终端绑死：后台起 `make run-broker &`，或用 systemd（scripts/deploy/evs-broker.service）。
+run-broker:
+	@test -x $(BROKER_BIN) || { \
+		echo "run-broker: 缺 $(BROKER_BIN)（broker 二进制应随 install/$(PLATFORM) 入库）"; exit 1; }
+	@test -f $(BROKER_CONF) || { \
+		echo "run-broker: 缺配置 $(BROKER_CONF)"; exit 1; }
+	@echo "run-broker: $(BROKER_BIN) -c $(BROKER_CONF)（Ctrl+C 停止）"
+	@exec $(BROKER_BIN) -c $(BROKER_CONF)
+
 run-media: media
 	@cd $(BUILD) && $(RUN_ENV) exec ./bin/$(MEDIA) $(CFG)
 
@@ -193,12 +210,14 @@ run-comm: comm
 run-upgrade: upgrade
 	@cd $(BUILD) && $(RUN_ENV) exec ./bin/$(UPGRADE) $(UPGRADE_CFG) $(ARGS)
 
-# 三个进程一起跑（开发态：不用 sudo、不装 systemd）—— 脚本在 scripts/run/run-all.sh
-#   顺序与 systemd 一致：media 先起（upgrade 要等链路跑起来才有意义），停时 media 先停
-#   （有序 stop_all → FreeMem，最多等 25 s），comm / upgrade 后停
-#   日志分文件写 $(BUILD)/logs/{media,comm,upgrade}.log；Ctrl+C 一次全收
-#   某个进程崩了 → 打印它的 rc，然后整体收尾（退出码非 0）
-#   单独跑某一个仍然用 make run-media / run-comm / run-upgrade
+# 全栈一起跑（开发态：不用 sudo、不装 systemd）—— 脚本在 scripts/run/run-all.sh
+#   顺序与 systemd 一致：broker 先起（evs-broker 的 Before=）→ media 再起
+#   （upgrade 要等链路跑起来才有意义），停时 media 先停（有序 stop_all → FreeMem，
+#   最多等 25 s），comm / upgrade 后停，broker 最后停
+#   日志分文件写 $(BUILD)/logs/{broker,media,comm,upgrade}.log；Ctrl+C 一次全收
+#   某个进程崩了 → 打印它的 rc，然后整体收尾（退出码非 0）；broker 挂在中间只告警
+#   1883 已有进程在听时复用现有 broker（不接管、退出不停）；EVS_BROKER=0 可完全跳过
+#   单独跑某一个仍然用 make run-broker / run-media / run-comm / run-upgrade
 run-all: build
 	@bash scripts/run/run-all.sh $(BUILD)
 
@@ -244,6 +263,8 @@ info:
 		grep '^EVS_PROCESS:' $(BUILD)/CMakeCache.txt | cut -d= -f2; \
 	else echo "(未 configure，默认 all)"; fi
 	@echo "CFG         = $(CFG)"
+	@printf "BROKER      = %s -c %s" "$(BROKER_BIN)" "$(BROKER_CONF)"; \
+		if [ -x "$(BROKER_BIN)" ]; then echo "（可执行）"; else echo "（不存在！）"; fi
 	@printf "REC_DIR     = %s" "$(REC_DIR)"; \
 		if [ -d "$(REC_DIR)" ]; then \
 			echo "（$$(find "$(REC_DIR)" -type f 2>/dev/null | wc -l) 个文件，$$(du -sh "$(REC_DIR)" 2>/dev/null | cut -f1)）"; \
@@ -274,10 +295,11 @@ help:
 	@echo "    make comm            只编 $(COMM)"
 	@echo "    make upgrade         只编 $(UPGRADE)"
 	@echo "    make proc PROC=media 改默认进程集（all | media | comm | upgrade | 组合）"
+	@echo "    make run-broker      起设备侧 MQTT 服务端（$(BROKER_BIN) -c $(BROKER_CONF)）"
 	@echo "    make run-media       起 $(MEDIA)（CFG=$(CFG)）"
 	@echo "    make run-comm        起 $(COMM)（COMM_CFG=$(COMM_CFG)）"
 	@echo "    make run-upgrade     起 $(UPGRADE)（UPGRADE_CFG=$(UPGRADE_CFG)，ARGS=\"--status\"/\"--check\"）"
-	@echo "    make run-all         ★ 三个进程一起跑（日志 $(BUILD)/logs/*.log，Ctrl+C 一次全收）"
+	@echo "    make run-all         ★ broker + 三进程一起跑（日志 $(BUILD)/logs/*.log，Ctrl+C 一次全收）"
 	@echo "    make logs            tail -f $(BUILD)/logs/*.log"
 	@echo ""
 	@echo "  录像产物（record 节点，落盘目录 $(REC_DIR)）"

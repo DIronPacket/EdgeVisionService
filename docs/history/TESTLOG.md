@@ -1116,7 +1116,43 @@
 - 结论：✅ 通过（`Makefile` 仅新增目标/变量/help/info 文案，`src/` 与 CMake 未动；`make` 行为不变）。
 - 未做 / 限制：① 只清 `REC_DIR`（`rm -rf` 整个目录），不区分保留哪些段——要按 `retention_days` 精细清得靠节点自己的保留策略；② 没做 `--dry-run`（要预览用 `make info | grep REC_DIR` 或 `ls out/recordings`）；③ 删除前不二次确认（这是本目标的目的；误删风险由「只认 `REC_DIR`」+ 非法值守卫控制）；④ 若同时有 `evs_media` 在录，删目录会让当前段写失败（`prepare_segment` 会 `EnsureDir` 重建，但正在写的 fd 指向已 unlink 的 inode）——**先停进程再清**。
 
+### 5.33 L2 · 设备侧 MQTT 服务端（broker）纳入项目 + `evs_comm` 启动期退避重试（2026-11-30）
+- 代码基线：`rk3588 @ 4842da3`（`feat(record)`）+ 本轮工作树。
+- 起因（用户的真实故障）：MQTTX 从另一台主机连板子 `1883` 连不上；查下去发现两件事 —— ① **没有 broker 在跑**（`evs_comm` 是 MQTT **客户端**，`config/comm.json` 的 `role: server` 只是业务角色：订阅 `evs/v1/#`）；② 反向实测「先起 `evs_comm`、后起 broker」时，通道永久停在 `error`，进程却一直打印「运行中」——**静默永久故障**（原理档案见 BUG_CASES §2.19）。
+- 结论（工业界口径）：MQTT 的服务端就是 broker；设备侧用仓库自带的 `install/rk3588/sbin/mosquitto`（2.0.22，实测常驻 RSS **636 KB / VSZ 8.6 MB**，支持 3.1/3.1.1/5.0 + TLS + bridge + `$SYS`），由**独立 unit** 托管，`evs_comm` 永远只当客户端；EMQX 那类重型 broker 放平台侧（BSL 许可 + Erlang 运行时 150–300 MB，且不在 `install/` 内，违反红线 2）。
+- 改动清单：
+  | 文件 | 内容 |
+  | --- | --- |
+  | `config/mosquitto.conf`（新） | `listener 1883 0.0.0.0` / `allow_anonymous true`（首期）/ `persistence false` / `log_dest stderr` / `sys_interval 10` / `max_packet_size 1 MiB` / 注释掉的 bridge 模板 |
+  | `scripts/deploy/evs-broker.service`（新） | `ExecStart=install/<平台>/sbin/mosquitto -c config/mosquitto.conf`、`Restart=always`、**`Before=evs-media/comm/upgrade.service`**、`WantedBy=evs.target` |
+  | `scripts/deploy/evs.target` | `Wants=/After=` 增加 `evs-broker.service`（`Before=` 只有在同一事务里才生效） |
+  | `scripts/deploy/evs-comm.service` | `After=/Wants=evs-broker.service`（软依赖：broker 停掉不连坐）；删掉「broker 未起只告警并继续，所以不需要依赖」的错误注释 |
+  | `scripts/deploy/install.sh` | 第 6 个 unit 的渲染/安装/`verify`/`--only broker`；`check_artifacts` 校验 broker 二进制与配置；`status` 增加端口 1883 实听检查；`uninstall`/`restart` 顺序 broker 最先起、最后停 |
+  | `Makefile` | `run-broker`（前台，`BROKER_BIN`/`BROKER_CONF` 可覆盖）+ `info` 的 `BROKER` 行 + help/头部注释 |
+  | `scripts/run/run-all.sh` | broker 成为**第一步**（端口就绪轮询 ≤5 s，已有 broker 则复用不接管，`EVS_BROKER=0` 可跳过）；收尾逆序 broker 最后停；broker 中途挂了只告警不收尾；`stdbuf -oL -eL` 让 `broker.log` 实时 |
+  | `src/main/comm/main_comm.cpp` | 主循环对 `state()==kError && !running()` 的通道做**指数退避重试**（`reconnect_delay_ms` 起步 1→2→4→…→30 s 封顶，成功即删记录），库契约不变 |
+  | `src/comm/mqtt_comm.cpp` | **运行期**掉线重连由「固定 `reconnect_delay_ms`」改成**指数退避**（×2 增长，封顶 `min(max(base×8, 5 s), 30 s)`，成功后重订阅并 `ClearLastError()`）；失败时把「X ms 后重试 / 退避上限」写进 `last_error()`。原因：`mosquitto_reconnect_delay_set()` 只对 libmosquitto 自己的 `loop_forever/loop_start` 生效，这里是手写 `mosquitto_reconnect()` |
+  | `src/comm/comm_types.h` | `reconnect_delay_ms` 注释改为「**起始**间隔（指数退避）」 |
+- 实测（全部本机 aarch64）：
+  1. **探针确认可行性**：`mosquitto_connect()` 在「上次连接失败」后可以再次调用（实测 `phase A rc=14 Connection refused` → 起 broker 后同一句柄 `rc=0`），所以调用方重试沿用 `Start()` 即可，**不用改库**。
+  2. **场景 A（broker 后到）**：t=0 起 `evs_comm`（无 broker）→ 日志
+     `1 个通道尚未连上（多半是 broker 没起）→ … 最长 30 s` / `仍连不上（第 1 次，2000 ms 后重试）` / `（第 2 次，4000 ms）` / `（第 3 次，8000 ms）`；t=9 起 broker → t≈15 `状态 通道=cmd → running` + `通道 cmd 重连成功（第 4 次尝试）`；SIGINT → `通道已清理，进程正常退出`、`rc=0`、无残留。
+  3. **场景 B（broker 先起）**：`状态 → running` → `1 个通道已启动` → 另一连接发 `evs/v1/comm/hello` + 16 B 负载 → `收包 通道=cmd topic=evs/v1/comm/hello peer=127.0.0.1:1883 size=16 body="hello-from-board"`；SIGINT `rc=0`。
+  4. **T6 回归（有 broker，MQTT 真跑）**：`./scripts/tests/run_t6_comm.sh` → CommManager 12 + UDP 17 + MQTT 14 = **43 项全 PASS（fail=0）**，`T6_RC=0`。
+  5. **`make run-all`**：`broker pid=… 端口=1883 已就绪` → `media` → `comm`（日志已出现 `running`）→ `upgrade`；SIGTERM 后 `media rc=0 / comm rc=0 / upgrade rc=0 / broker rc=0`、`exit=0`、`1883 已释放`、无残留进程。
+  6. **`make run-broker`**：打印启动命令行、`0.0.0.0:1883` 实听、`RC=0`。
+  7. **部署**：`scripts/deploy/install.sh install --dry-run` → 渲染 **6 个 unit**（broker/media/comm/upgrade/rollback/target）、`systemd-analyze verify` 无硬错误（过滤 1 行与本项目无关噪音）、`RC=0`；`bash -n` 两个脚本均 OK。**未实装**（需 sudo + 会真正启停服务）。
+  8. **运行期掉线（指数退避）**：t=1 起 `evs_comm` 并连上 → t=4 `pkill mosquitto`（模拟 broker 崩）→ t=9 重新起 broker → `ReceiveLoop` 按 1 s → 2 s → 4 s 退避重试 → t=15 从外部发 20 B 负载 → `收包 … size=20 body="after-broker-restart"`，`COMM_RC=0`、无残留；broker 日志 `New client connected` 共 4 次（首发 + 重连 + 探针）。
+- 过程中修掉的三个实测/设计问题：
+  1. `message_size_limit` 在 2.0.22 上会打 `Note: It is recommended to replace …with max_packet_size` → 改用 `max_packet_size 1048576`。
+  2. **`broker.log` 长时间是空的**：mosquitto 的 stderr 在**非终端**上是全缓冲，直接 `> file` 实测「运行中 0 字节 → 退出才冲出 114 字节」；`run-all.sh` 改 `stdbuf -oL -eL` 后运行中即有 829 字节可 tail。
+  3. **运行期重连原本是固定间隔**（`mqtt_comm.cpp` 里 `SleepInterruptible(self, cfg().reconnect_delay_ms)`，默认每 1 s 一次，且完全静默）：broker 长时间不可用时会持续无谓 connect（设备一多就是重连风暴）；改为**指数退避** ×2 封顶 5~30 s，并把原因写进 `last_error()`。
+- 结论：✅ 通过（`broker 先起 + comm 后起`、`comm 先起 + broker 后起`、`broker 中途重启` 三条时序都有兜底；systemd 侧靠 `Wants=`+`Before=` 表达顺序，代码侧靠退避重试）。
+- 未做 / 限制：① systemd 未实装（`--dry-run` 只验证渲染与语法）；② broker 首期**允许匿名**且监听 `0.0.0.0`，对外部署前必须换 `password_file`/`acl_file`/TLS（`persistence false` 也已按 eMMC 取舍）；③ 上行 bridge 只写了注释模板，没有平台地址/证书，未验证；④ `evs_comm` 仍**只收不发**（`Send` 未接命令路由，见 `src/comm/README.md` §9）；⑤ 测试宿主里「后台任务的 SIGINT 被 bash 设为 ignore」导致 `trap INT` 不触发（改 SIGTERM 验证，属**测试伪影**，交互式 `make run-all` 的 Ctrl+C 早在 §5.27 验过）。
+
 ## 6. 维护约定
+
+
 
 1. 提交代码时，同一 commit 里**必须**包含对应的 TESTLOG 记录（L1 或 L2）。
 2. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

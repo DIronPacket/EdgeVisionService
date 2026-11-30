@@ -1,6 +1,6 @@
-# scripts/deploy/ —— 部署产物（三进程 systemd 单元 + 一键安装）
+# scripts/deploy/ —— 部署产物（全栈 systemd 单元 + 一键安装）
 
-> 目标：**一条命令让 `evs_media` + `evs_comm` + `evs_upgrade` 三个进程开机自启**。
+> 目标：**一条命令让 broker（MQTT 服务端）+ `evs_media` + `evs_comm` + `evs_upgrade` 开机自启**。
 > 完整命令与实测输出在 [../../docs/ops/COMMANDS.md §12](../../docs/ops/COMMANDS.md)；
 > 升级相关的 unit 设计依据在 [../../docs/design/DESIGN_UPGRADE.md §7.4 / §11.4](../../docs/design/DESIGN_UPGRADE.md)。
 
@@ -9,8 +9,9 @@ scripts/deploy/
 ├── README.md                ← 本页
 ├── install.sh               ← ★ 渲染 + 安装 + 启停 + 自检 + 卸载
 ├── evs.target               ← 聚合入口（开机只 enable 这一个）
+├── evs-broker.service       ← MQTT 服务端（broker，mosquitto）·最先起
 ├── evs-media.service        ← 进程 1：evs_media
-├── evs-comm.service         ← 进程 2：evs_comm
+├── evs-comm.service         ← 进程 2：evs_comm（After=/Wants=evs-broker）
 ├── evs-upgrade.service      ← 进程 3：evs_upgrade
 ├── evs-rollback.service     ← 兜底回滚（oneshot，由 OnFailure 触发）
 └── evs-edgevision.service   ← 历史单进程单元（兼容壳，仅调试；勿与 evs.target 同开）
@@ -19,20 +20,20 @@ scripts/deploy/
 ## 1. 装 / 看 / 卸
 
 ```bash
-# 装（需要 root）：渲染 → 拷 5 个 unit → daemon-reload → enable evs.target → 立刻启动
+# 装（需要 root）：渲染 → 拷 6 个 unit → daemon-reload → enable evs.target → 立刻启动
 sudo scripts/deploy/install.sh install
 
 # 只渲染 + systemd-analyze verify，不碰系统（不需要 root）
 scripts/deploy/install.sh install --dry-run
 
-# 状态：三个进程 + target + LimitCORE + WorkingDirectory + pgrep
+# 状态：target + broker + 三个进程 + 1883 实听 + LimitCORE + WorkingDirectory + pgrep
 scripts/deploy/install.sh status
 
 # 卸（停服 + 删 unit；数据目录 /var/lib/evs 保留）
 sudo scripts/deploy/install.sh uninstall
 ```
 
-常用选项：`--only media,comm`（只装部分）、`--no-start`（只 enable 不启动）、
+常用选项：`--only broker,media,comm`（只装部分）、`--no-start`（只 enable 不启动）、
 `--root DIR`（部署根，默认仓库根）、`--user NAME`（默认 root）、`--data-dir DIR`（默认 `/var/lib/evs`）、
 `--platform rk3588`。
 
@@ -57,17 +58,30 @@ sudo scripts/deploy/install.sh uninstall
 | `Restart=on-failure`（media/upgrade） vs `always`（comm） | 媒体与升级：自己不退出，崩了才拉起；通信：断线重连是本职 | 全用 `always` → 正常退出也被拉起；全用 `on-failure` → 通信被 kill 后不自愈 |
 | `Wants=`（不是 `Requires=`） | 一个进程起不来不阻断另外两个 | 用 `Requires=` → 媒体挂了通信也停，远端直接失联 |
 | `ProtectSystem=full`（upgrade） | 首期沙箱：`/usr` 只读 | 直接上 `strict` + `systemctl` 可能在部分 systemd 版本上 D-Bus `Access denied`（见 unit 尾部注释） |
+| `Before=evs-media/comm/upgrade`（broker） | broker **先于**三个业务进程就绪 | 只靠 `After=` 写在业务 unit 上也行，但**必须在同一事务**里（`evs.target` 的 `Wants=` 拉 broker）；否则 `Before=/After=` 直接失效 |
+| broker 用独立 unit（不塞进 comm） | systemd 只跟踪一个主进程；`Restart=always` 才管得住 broker | 塞进 `ExecStartPre=` → 进程必须前台常驻，`--daemon` 会被判失败；塞成第二个 `ExecStart=` → 挂了 systemd 不知道 |
+| broker 的 `log_dest stderr` | 生产由 journald 收；开发态 `run-all.sh` 用 `stdbuf -oL -eL` 重定向 | mosquitto 的 stderr 在**非终端**上是全缓冲：直接 `> file` 会长时间空白（实测运行中 0 字节、退出才冲出） |
 
-## 4. 三进程拓扑
+## 4. 全栈拓扑
 
 ```text
 evs.target (WantedBy=multi-user.target)
+ ├─ evs-broker.service    mosquitto -c config/mosquitto.conf   （Before= 下面三个 → broker 最先起）
  ├─ evs-media.service     evs_media   config/node.json
- ├─ evs-comm.service      evs_comm    config/comm.json      （broker 是独立进程，不在本 unit 里）
- └─ evs-upgrade.service   evs_upgrade config/upgrade.json   （After=evs-media.service）
+ ├─ evs-comm.service      evs_comm    config/comm.json          （After=/Wants=evs-broker.service）
+ └─ evs-upgrade.service   evs_upgrade config/upgrade.json       （After=evs-media.service）
        ↑ OnFailure（P4 打开）
  evs-rollback.service      evs_upgrade --rollback --reason=start-limit
 ```
+
+**为什么 broker 用独立 unit 而不是塞进 `evs-comm.service`**：`Type=simple` 只跟踪一个主进程，
+另一个进程挂了 systemd 不知道；`ExecStartPre=` 起的进程必须前台常驻，`--daemon` 又会被认为
+「起完就退出」而失败。所以 broker 单独一个 unit，`evs_comm` 保持纯客户端。
+
+**顺序与依赖**：`evs-broker.service` 写 `Before=evs-media/comm/upgrade.service`，
+`evs.target` 用 `Wants=` 把 broker 拉进**同一次事务**（否则 `Before=` 不生效）。
+`evs-comm.service` 用 `Wants=`（不是 `Requires=`）：broker 挂掉时通信进程**不会被连坐停掉**，
+它会按 `reconnect_delay_ms` 指数退避重试，broker 回来后自动连回。
 
 ## 5. 为什么不用 `rc.local` / `crontab @reboot`
 
@@ -85,11 +99,12 @@ unit 放 `scripts/deploy/` 而不是仓库根，是为了让「启动（`run/`�
 
 | 项 | 状态 |
 | --- | --- |
-| 5 个 unit + `install.sh` | ✅ 已写；`--dry-run` 本机实测 5/5 渲染、`systemd-analyze verify` 0 条项目相关告警（TESTLOG §5.26） |
+| 6 个 unit + `install.sh` | ✅ 已写；`--dry-run` 本机实测 **6/6 渲染**、`systemd-analyze verify` 0 条项目相关告警（TESTLOG §5.26 三进程版 / §5.33 broker 版） |
 | 实装到本机 | ❌ **未执行**（需 sudo 改 `/etc/systemd/system`，属运维动作） |
 | `OnFailure=evs-rollback.service` | ⏸ 在 `evs-media.service` 里**注释**：骨架期 `--rollback` 必以 `E_NOTIMPL` 失败，P4 打开 |
 | `ExecStartPost=… --on-media-started` | ⏸ 未接线（`evs_upgrade` 子命令已存在），与 `boot_count` 一起做 |
-| broker（mosquitto）常驻 | ❌ 没有 unit：目前靠手工起或外部服务；需要时在 `evs.target` 的 `Wants=` 里加 `mosquitto.service`（详见 `docs/design/DESIGN_IPC.md` §4、§10 第 5 条） |
+| broker（mosquitto）常驻 | ✅ `evs-broker.service`（`Wants=` 已进 `evs.target`；`Before=` 三个业务 unit；配置 `config/mosquitto.conf`；首期匿名 + `0.0.0.0`，上线前换 `password_file`/`acl_file`/TLS） |
+| 上行 bridge（设备 broker → 平台 EMQX） | ⏸ `config/mosquitto.conf` 里只有注释模板，无平台地址/证书 |
 | `ProtectSystem=strict` | ⏸ 待 P3 验证 `systemctl` 通过 D-Bus 能调通再换（现在 `full`） |
 
 

@@ -2,14 +2,14 @@
 # ============================================================================
 # scripts/deploy/install.sh —— 三进程开机自启的一键安装 / 自检 / 卸载
 # ----------------------------------------------------------------------------
-# 做的事：把 scripts/deploy/evs-{media,comm,upgrade,rollback}.service 与 evs.target
+# 做的事：把 scripts/deploy/evs-{broker,media,comm,upgrade,rollback}.service 与 evs.target
 #         里的 @@占位符@@ 渲染成本机绝对路径，装进 /etc/systemd/system/，
 #         再 daemon-reload + enable（默认立刻启动）。
 #
 # 用法（在仓库根执行）：
-#   sudo scripts/deploy/install.sh install                 # 装 5 个 unit + 开机自启 + 立即启动
+#   sudo scripts/deploy/install.sh install                 # 装 6 个 unit + 开机自启 + 立即启动（broker 最先）
 #   sudo scripts/deploy/install.sh install --no-start      # 只 enable，不启动
-#   sudo scripts/deploy/install.sh install --only media,comm
+#   sudo scripts/deploy/install.sh install --only broker,media,comm
 #        scripts/deploy/install.sh install --dry-run       # 只渲染到临时目录 + systemd-analyze verify（不需要 root，不动系统）
 #        scripts/deploy/install.sh status                  # 看聚合状态 + 三个进程 + LimitCORE
 #   sudo scripts/deploy/install.sh uninstall               # 停服 + 删 unit（数据目录保留）
@@ -33,7 +33,7 @@ ONLY="all"
 DO_START=1
 DRY_RUN=0
 ACTION="install"
-UNITS="evs-media.service evs-comm.service evs-upgrade.service evs-rollback.service evs.target"
+UNITS="evs-broker.service evs-media.service evs-comm.service evs-upgrade.service evs-rollback.service evs.target"
 SYSD_DIR="/etc/systemd/system"
 
 log()  { printf '[deploy] %s\n' "$*"; }
@@ -80,6 +80,13 @@ check_artifacts() {
   if [ "$missing" = 1 ]; then
     die "先构建：make            （或只编某个：make media / make comm / make upgrade）"
   fi
+  # broker（MQTT 服务端）：二进制随 install/<平台> 一起入库，配置文件在 config/
+  if want broker; then
+    [ -x "$ROOT/install/$PLATFORM/sbin/mosquitto" ] || \
+      die "缺 broker 可执行：$ROOT/install/$PLATFORM/sbin/mosquitto（设备侧 MQTT 服务端）"
+    [ -f "$ROOT/config/mosquitto.conf" ] || \
+      die "缺 broker 配置：$ROOT/config/mosquitto.conf"
+  fi
 }
 
 want() {   # want <media|comm|upgrade|rollback|target>
@@ -111,11 +118,12 @@ render_all() {  # render_all <输出目录>
   local f
   for f in $UNITS; do
     case "$f" in
-      evs-media.service)   want media   || continue ;;
-      evs-comm.service)    want comm    || continue ;;
-      evs-upgrade.service) want upgrade || continue ;;
+      evs-broker.service)   want broker  || continue ;;
+      evs-media.service)    want media   || continue ;;
+      evs-comm.service)     want comm    || continue ;;
+      evs-upgrade.service)  want upgrade || continue ;;
       evs-rollback.service) want rollback || continue ;;
-      evs.target)          want target  || continue ;;
+      evs.target)           want target  || continue ;;
     esac
     render_one "$f" "$out"
   done
@@ -203,20 +211,22 @@ do_install() {
 
   if want target; then
     systemctl enable evs.target
-    log "已 enable evs.target（开机自启三进程）"
+    log "已 enable evs.target（开机自启 broker + 三进程）"
   fi
-  for f in evs-media.service evs-comm.service evs-upgrade.service; do
+  for f in evs-broker.service evs-media.service evs-comm.service evs-upgrade.service; do
     [ -f "$tmp/$f" ] && { systemctl enable "$f" >/dev/null 2>&1 || true; }
   done
 
   if [ "$DO_START" = 1 ]; then
     local started=""
-    for f in evs-media.service evs-comm.service evs-upgrade.service; do
+    # 顺序很重要：broker 先起（evs-broker 的 Before= 在逐个 restart 时不起作用，
+    # 只有同一次事务里才生效），再 media → comm → upgrade。
+    for f in evs-broker.service evs-media.service evs-comm.service evs-upgrade.service; do
       [ -f "$tmp/$f" ] && started="$started $f"
     done
     if [ -n "$started" ]; then
       # 不用 `systemctl restart evs.target`：target 的 restart 语义是停/起整个 target，
-      # 单独 restart 三个 unit 更可控，也不会误停手工调试中的其他单元。
+      # 逐个 restart 更可控，也不会误停手工调试中的其他单元。
       systemctl restart $started
       log "已启动：$started"
     fi
@@ -226,13 +236,13 @@ do_install() {
 
   rm -rf "$tmp"
   log "完成。自检：scripts/deploy/install.sh status"
-  log "日志：journalctl -u evs-media -u evs-comm -u evs-upgrade -f"
+  log "日志：journalctl -u evs-broker -u evs-media -u evs-comm -u evs-upgrade -f"
 }
 
 # ---------------------------------------------------------------- status
 do_status() {
   local u missing=0
-  for u in evs-media.service evs-comm.service evs-upgrade.service evs-rollback.service evs.target; do
+  for u in evs-broker.service evs-media.service evs-comm.service evs-upgrade.service evs-rollback.service evs.target; do
     if ! systemctl cat "$u" >/dev/null 2>&1; then
       warn "未安装：$u"
       missing=1
@@ -240,11 +250,28 @@ do_status() {
   done
   if [ "$missing" = 1 ]; then log "安装：sudo scripts/deploy/install.sh install"; fi
 
-  for u in evs.target evs-media.service evs-comm.service evs-upgrade.service; do
+  for u in evs.target evs-broker.service evs-media.service evs-comm.service evs-upgrade.service; do
     systemctl cat "$u" >/dev/null 2>&1 || continue
     printf '\n==== %s ====\n' "$u"
     systemctl --no-pager -l status "$u" 2>&1 | sed -n '1,12p' || true
   done
+
+  printf '\n==== MQTT 服务端（broker）====\n'
+  if systemctl cat evs-broker.service >/dev/null 2>&1; then
+    printf 'active=%s  exec=%s\n' \
+      "$(systemctl show -p ActiveState --value evs-broker.service)" \
+      "$(systemctl show -p ExecStart --value evs-broker.service | sed 's/^.*path=//;s/ ;.*$//')"
+  fi
+  # 端口是客户端能否连上的唯一判据（ss 不可用时退化为 rc 提示）
+  if command -v ss >/dev/null 2>&1; then
+    if ss -lnt 2>/dev/null | grep -qE ':1883[[:space:]]'; then
+      ss -lntp 2>/dev/null | grep -E ':1883[[:space:]]' | sed 's/^/  /'
+    else
+      echo "  ⚠ 没有任何进程监听 1883（evs_comm 会按 reconnect_delay_ms 退避重试）"
+    fi
+  else
+    echo "  （没有 ss，跳过端口检查：nc -vz 127.0.0.1 1883）"
+  fi
 
   printf '\n==== 关键项（core 与 cwd） ====\n'
   for u in evs-media.service evs-comm.service evs-upgrade.service; do
@@ -254,14 +281,16 @@ do_status() {
       "$(systemctl show -p WorkingDirectory --value "$u")"
   done
   printf '\n==== 进程 ====\n'
-  pgrep -a -f 'out/bin/evs_(media|comm|upgrade)' || echo "（没有 evs_* 进程在跑）"
+  pgrep -a -f 'sbin/mosquitto|out/bin/evs_(media|comm|upgrade)' || echo "（没有 mosquitto / evs_* 进程在跑）"
 }
 
 # ---------------------------------------------------------------- uninstall
 do_uninstall() {
   [ "$(id -u)" = "0" ] || die "uninstall 需要 root：sudo scripts/deploy/install.sh uninstall"
   systemctl disable --now evs.target >/dev/null 2>&1 || true
+  # broker 放最后停：先让 comm / media / upgrade 断开，再收服务端
   systemctl stop evs-media.service evs-comm.service evs-upgrade.service >/dev/null 2>&1 || true
+  systemctl stop evs-broker.service >/dev/null 2>&1 || true
   local f
   for f in $UNITS; do
     if [ -f "$SYSD_DIR/$f" ]; then

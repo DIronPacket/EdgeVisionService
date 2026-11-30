@@ -31,6 +31,7 @@
 | B16 | 录像「录了但没用」：`es` 段单段解不开、`0 帧`段留下空文件 + `frames=0` 的 sidecar | 把「落盘成功」当成「产物可用」：开段前不校验参数集、收口时不校验帧数 —— 文件系统只保证字节在，能不能解是格式层契约 | 工作树（2026-11-30，`module_record.cpp`） | §2.16 |
 | B17 | 磁盘不足时 4 s 刷 **93 行**同样的告警，且每帧一次 `statvfs` + `opendir` | 重试节奏被绑在帧上：`run()` 每帧调 `prepare_segment()`，失败即「一次系统调用 + 一行日志」，帧率多高就重试多快 | 工作树（2026-11-30，`module_record.cpp`） | §2.17 |
 | B18 | `max_files` / 磁盘水位删掉的**不是最旧**的段，甚至删掉刚写好的段 | 比较器只比**秒级** `mtime`，同秒多段的相对顺序由**不稳定**的 `std::sort` 随意决定 → 「最旧」是随机的 | 工作树（2026-11-30，`module_record.cpp`） | §2.18 |
+| B19 | broker 没起时通道**永久**停在 `error`，进程却一直打印「运行中」，MQTTX/命令全不通 | 重连逻辑写在**接收线程**里，而线程只在 `DoStart` 成功后才创建 → 启动期失败 = 场上根本没有重连者；状态机把 `kError` 当终态，没有回到 `kRunning` 的迁移，主循环又不看 state | 工作树（2026-11-30，`main_comm.cpp` + `evs-comm.service`） | §2.19 |
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 
@@ -568,6 +569,47 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 - **为什么难发现**：①单次运行「看起来合理」（确实删了、确实剩 2 个），只有跑多次或刻意造同秒多段才暴露；②`std::sort` 的行为随元素数量与 libstdc++ 版本变化，属于「偶发不可复现」；③`stable_sort` 能缓解但**不修复** —— 它保的是输入顺序，而输入来自 `readdir`（本来无序），换个文件系统又乱。
 - **面试怎么讲**：「排序 + 按位置删」必须先问「比较器是不是全序」；等价元素不唯一时补一个确定性兜底键（时间戳 → 文件名/ID），比换 `stable_sort` 更正确，因为它让**语义**可验证而不是依赖实现细节。
 
+## 2.19 B19 · 启动期连不上 broker → 通道永久 `error`，进程却报「运行中」（2026-11-30）
+
+- **现象**：先起 `evs_comm`、后起 broker（或 broker 被单独重启后 comm 先被拉起）时，日志只有一条
+  `部分通道启动失败: 连接 broker 127.0.0.1:1883 失败: Connection refused`，随后是
+  `运行中（Ctrl+C 退出）`；broker 起来 3 s、30 s、10 min 后**都不会自己连上**，MQTTX 与外部命令全不通，
+  只有重启进程才恢复。进程看着「活着」，实际是**僵死**。
+- **位置**：`src/comm/comm_base.cpp:61-96`（`Start()`）、`src/comm/mqtt_comm.cpp:258-294`（`ReceiveLoop()`），
+  以及把这件事说反的两处注释 —— `src/main/comm/main_comm.cpp:18-19`（旧文「重连由 MqttComm 内部负责」）、
+  `scripts/deploy/evs-comm.service:18`（旧文「broker 未起时只告警并继续，所以不需要硬依赖」）。
+- **根因原理**：`CommBase::Start()` 里 `DoStart()` 失败 → `SetLastError` + `SetState(kError)` + `return false`，
+  **`rx_thread_` 根本没创建**；而唯一的自愈逻辑 `MqttComm::ReceiveLoop()` 里那段
+  `MOSQ_ERR_NO_CONN / MOSQ_ERR_CONN_LOST → mosquitto_reconnect` 是在**这条线程里**跑的。
+  于是「启动期失败」这条路径上，**没有执行者**——不是重连逻辑写错了，是它没机会被调度。
+  第二层原因是**状态机缺边**：`kError` 在库内是终态（只有调用方再 `Start()` 才会离开），
+  而进程主循环只做 `nanosleep` + 等信号，没有任何人观察 `state()`。systemd 的 `Restart=always`
+  也救不了它：进程没退出，systemd 认为一切正常。
+- **修复**（策略放进程层，库契约不动）：
+  1. `main_comm.cpp` 主循环每 200 ms 遍历 `mgr.names()`，对 `state()==kError && !running()` 的通道
+     按 `reconnect_delay_ms` 起步做**指数退避** `Start()`（1→2→4→…→**30 s 封顶**），成功即删记录、
+     退避复位；日志给「第 N 次尝试 / 多久后重试 / 上次错误」。
+  2. broker 侧**先起**：新增 `scripts/deploy/evs-broker.service`（`Restart=always`、`Before=` 三个业务
+     unit），`evs.target` 用 `Wants=` 把它拉进同一次事务；`evs-comm.service` 用
+     `After=/Wants=evs-broker.service`（**软依赖**，broker 停掉不连坐）。
+  3. 开发态 `make run-broker` / `run-all` 第一步起 broker（端口就绪轮询，已有 broker 则复用）。
+  实测：broker 在第 9 s 拉起 → 第 4 次尝试（t≈15 s）`状态 通道=cmd → running` + `重连成功`（TESTLOG §5.33）。
+  4. 顺手把**运行期**掉线重连也统一成指数退避：`MqttComm::ReceiveLoop()` 原来是固定
+     `reconnect_delay_ms`（默认 1 s、完全静默），broker 长挂时等于每秒一次无谓 connect；改成
+     ×2 增长、封顶 `min(max(base×8, 5 s), 30 s)`，重连成功重订阅并 `ClearLastError()`，失败原因写进
+     `last_error()`。注意 `mosquitto_reconnect_delay_set()` **不管**这条路径 —— 它只对 libmosquitto 自己的
+     `loop_forever/loop_start` 自动重连生效，这里是手写 `mosquitto_reconnect()`。
+     实测：连上后 `pkill mosquitto`（t=4）→ t=9 重新起 broker → t=15 外部发消息仍能收到 `size=20`。
+- **为什么难发现**：①进程不退出、不打错误风暴，只有一行启动告警，之后彻底沉默（与 B17 相反：那边刷屏，
+  这边**不吭声**）；②`Restart=always` 给人一种「有兜底」的错觉，但它只处理**退出**，不处理**僵死**；
+  ③三处注释都写着「重连由库负责 / 不需要依赖 broker」，读文档会被直接带偏；
+  ④`Start()` 返回 `false` 是**正确的契约**（T6 断言依赖它），所以问题不在库，而在「调用方没人接这个 false」。
+- **面试怎么讲**：「重连逻辑写在接收线程里，而接收线程只在连上之后才存在 —— 这是个典型的
+  **自举依赖**（bootstrap dependency）。凡是『只有成功之后才启动的那个组件里才有的自愈』，
+  都要问一句：失败期谁负责？我们的修法是把重试放在**进程层**（库保持 `Start()` 的失败语义），
+  systemd 侧用 `Wants=` + `Before=` 表达顺序（**不用 `Requires=`**，否则 broker 一停就把通信连坐停掉），
+  两条腿互补：顺序保证减少失败概率，退避重试保证失败可恢复。」
+
 ## 3. 沉淀下来的排查方法论（比单个 bug 更值钱）
 
 | # | 手法 | 来自 | 一句话 |
@@ -585,6 +627,7 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 | M11 | **把重试节奏从数据率上摘下来** | B17 | 帧驱动的重试 = 开销随帧率涨；时间退避同时钉住「单次开销」与「恢复延迟」 |
 | M12 | **负向场景优先于正向场景** | B16 | 「不该产出的东西有没有产出」比「能不能产出」更容易暴露判据缺失 |
 | M13 | **排序后按位置删 ⇒ 先问比较器是否全序** | B18 | 等价元素不唯一时补确定性兜底键；`stable_sort` 只遮症状 |
+| M14 | **失败期要问「自愈代码在哪跑、那时它存在吗」** | B19 | 写在「成功后才启动」的线程里的重连，等于没有重连；重试放调用方 + 顺序用 `Wants=/Before=` |
 
 ## 4. 维护约定
 

@@ -5,7 +5,8 @@
 //   1. 读 config/comm.json，把 channels[] 变成 CommConfig
 //   2. 用全局 CommManager 创建通道（UDP / MQTT，server / client 由配置决定）
 //   3. 统一收包回调：打印 通道名 / topic / peer / 长度 / 前若干字节
-//   4. SIGINT / SIGTERM → StopAll + Clear → 退出 0
+//   4. 启动失败 / 运行期断开 → 按 reconnect_delay_ms 指数退避重试（本文件 §3.5）
+//   5. SIGINT / SIGTERM → StopAll + Clear → 退出 0
 //
 // 还没做（明确记在 src/comm/README.md §9）：拉起并守护 broker（fork/exec）、
 // 消息分帧与编解码、命令路由、心跳超时判定、状态汇聚、TLS。
@@ -15,15 +16,24 @@
 //   ./out/bin/evs_comm /abs/path/comm.json    # 显式指定
 //   make run-comm                             # = 上面那条（cwd 在 out/）
 //
-// 注意：没有配置文件 / 通道建不起来时**不退出**，只打印原因并等信号 ——
-//       这样 systemd 里它不会因为 broker 没起来就反复重启（重连由 MqttComm 内部负责）。
+// ★ 为什么本进程要做重试（不是库的事）：
+//   CommBase::Start() 的契约是「DoStart 失败 → state=kError 并返回 false，
+//   **接收线程不启动**」；而 MqttComm 的断线重连写在 ReceiveLoop() 里 ——
+//   线程没起来就永远跑不到那段。所以「broker 比 evs_comm 晚起」「broker 被重启后
+//   comm 先被拉起」这种时序只能由调用方重试。库的契约保持不变（T6 断言不受影响），
+//   实测 mosquitto_connect() 在上次失败后可以再次调用，重试即 Start() 即可。
+//
+//   没有配置文件 / 通道建不起来时**不退出**，只打印原因并等信号 ——
+//   这样 systemd 里它不会因为 broker 没起来就反复重启。
 // ============================================================
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -187,6 +197,36 @@ void OnState(const std::string &name, evs::comm::CommState state)
     std::fflush(stdout);
 }
 
+// ---------- 3.5 启动期失败自愈：指数退避重试 ----------
+// 只对「已创建但没在跑且 state==kError」的通道动手：
+//   - 首次连接失败（broker 没起）  → 按 reconnect_delay_ms 起步，1→2→4→…→30 s 封顶
+//   - 运行期 ReceiveLoop 退出/断开 → 同样回到这里重试
+//   - 连上（running()==true）       → 整条重试记录删除，退避复位
+// 为什么不用库的 Start() 内建重试：Start() 返回 false 是 CommBase 的对外契约
+// （T6 与调用方都依赖它），重试属「策略」，放在进程层才不会污染库语义。
+const int kRetryMaxDelayMs = 30000;
+
+struct RetrySlot
+{
+    int delay_ms;    // 当前退避间隔（成功后整条记录删除）
+    int attempts;    // 已尝试次数（只用于日志）
+    long long due_ms; // 下一次允许尝试的单调时钟（ms）
+};
+
+long long NowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// 与 CommConfig::reconnect_delay_ms 的默认值保持一致（<=0 视为 1000 ms）
+int BaseRetryDelayMs(const evs::comm::CommBase *c)
+{
+    const int configured = (c != nullptr) ? c->config().reconnect_delay_ms : 0;
+    return configured > 0 ? configured : 1000;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -308,12 +348,88 @@ int main(int argc, char **argv)
         std::cout << "[comm] 没有可用通道，只等退出信号（Ctrl+C）" << std::endl;
     }
 
-    // ---------- 3. 等信号（与媒体进程相同的 200ms 轮询）----------
+    // ---------- 3. 等信号 + 3.5 启动失败/断线的通道按指数退避重试 ----------
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
+
+    const std::vector<std::string> names = mgr.names();
+    size_t pending = 0;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        evs::comm::CommBase *c = mgr.Find(names[i]);
+        if (c != nullptr && !c->running())
+            ++pending;
+    }
+    if (pending > 0)
+    {
+        std::printf("[comm] %zu 个通道尚未连上（多半是 broker 没起）→ 按 reconnect_delay_ms "
+                    "指数退避重试，最长 %d s；broker 后起 / 重启都能自动连回\n",
+                    pending, kRetryMaxDelayMs / 1000);
+    }
     std::cout << "[comm] 运行中（Ctrl+C 退出）" << std::endl;
+
+    std::map<std::string, RetrySlot> retry;
     while (g_run)
     {
+        const long long now = NowMs();
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            evs::comm::CommBase *c = mgr.Find(names[i]);
+            if (c == nullptr)
+            {
+                retry.erase(names[i]);   // 通道被 Destroy：别留幽灵记录
+                continue;
+            }
+
+            std::map<std::string, RetrySlot>::iterator it = retry.find(names[i]);
+            if (c->running())
+            {
+                if (it != retry.end())
+                {
+                    std::printf("[comm] 通道 %s 已连上（共尝试 %d 次）\n",
+                                names[i].c_str(), it->second.attempts);
+                    std::fflush(stdout);
+                    retry.erase(it);
+                }
+                continue;
+            }
+            if (c->state() != evs::comm::CommState::kError)
+                continue;   // kStopped 等中间态不插手
+
+            if (it == retry.end())
+            {
+                // 第一次进入重试：按配置的 reconnect_delay_ms 起步，等一个周期再试
+                RetrySlot slot;
+                slot.delay_ms = BaseRetryDelayMs(c);
+                slot.attempts = 0;
+                slot.due_ms = now + slot.delay_ms;
+                it = retry.insert(std::make_pair(names[i], slot)).first;
+            }
+            if (now < it->second.due_ms)
+                continue;
+
+            ++it->second.attempts;
+            const bool started = mgr.Start(names[i]);
+            if (started && c->running())
+            {
+                std::printf("[comm] 通道 %s 重连成功（第 %d 次尝试）\n",
+                            names[i].c_str(), it->second.attempts);
+                std::fflush(stdout);
+                retry.erase(it);
+                continue;
+            }
+
+            const int next = (it->second.delay_ms * 2 > kRetryMaxDelayMs)
+                                 ? kRetryMaxDelayMs
+                                 : it->second.delay_ms * 2;
+            std::printf("[comm] 通道 %s 仍连不上（第 %d 次，%d ms 后重试）: %s\n",
+                        names[i].c_str(), it->second.attempts, next,
+                        c->last_error().c_str());
+            std::fflush(stdout);
+            it->second.delay_ms = next;
+            it->second.due_ms = now + next;
+        }
+
         struct timespec ts;
         ts.tv_sec = 0;
         ts.tv_nsec = 200L * 1000L * 1000L;

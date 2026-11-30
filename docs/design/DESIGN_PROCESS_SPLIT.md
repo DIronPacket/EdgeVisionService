@@ -160,10 +160,11 @@ target_link_libraries(media_domain INTERFACE pipeline_api platform_api)
 
 `libmosquitto` **只有客户端**，broker 是独立可执行（本仓库已装到 `install/rk3588/sbin/mosquitto`）。因此 `evs_comm` 有两种形态：
 
-- **A（倾向）**：`evs_comm` 用 `fork`+`exec` 拉起 `sbin/mosquitto -c etc/mosquitto/mosquitto.conf`，`waitpid` 守护并崩溃重启 —— "通信服务"确实自己管着 broker。
-- **B**：broker 由 systemd / 容器入口单独拉起，`evs_comm` 只做路由与状态汇聚。
+- **A**：`evs_comm` 用 `fork`+`exec` 拉起 `sbin/mosquitto -c config/mosquitto.conf`，`waitpid` 守护并崩溃重启 —— "通信服务"确实自己管着 broker。
+- **B（★ 2026-11-30 已采用）**：broker 由 systemd / 容器入口单独拉起，`evs_comm` 只做路由与状态汇聚。**当前实现**：`scripts/deploy/evs-broker.service`（`Before=evs-media/comm/upgrade`）+ `evs.target` 的 `Wants=`（同一事务才保证顺序）+ `evs-comm.service` 的 `After=/Wants=`（软依赖，不连坐）+ 开发态 `make run-broker` / `run-all` 第一步；配置 `config/mosquitto.conf`。
+  客户端侧的兜底：启动期失败按指数退避重试（`main_comm.cpp`），运行期断开按指数退避 `mosquitto_reconnect`（`mqtt_comm.cpp:270-305`）。
+- 方案 A 未实现，也不再计划（代码量大、要自己处理僵尸/日志/降权；见 BUG_CASES §2.19 的取舍说明）。
 
-> 两者都保留，最终以 §9 待确认项 1 的结论为准。
 
 ## 5. 通信对象（`libcomm_api.so`）接口草案
 

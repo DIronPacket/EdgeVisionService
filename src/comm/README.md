@@ -190,7 +190,14 @@ MQTT 分支需要本机 broker：
 3. **UDP server 只记住「最近一个」对端**：想同时回多个客户端要自己维护 `peer → 会话` 映射（或用 MQTT）。
 4. **UDP 不重传、不排序**；MQTT 的可靠性靠 QoS（默认 0 = 最多一次）。
 5. **TLS 未接线**：`CommConfig` 里没有证书字段，`libmosquitto` 支持但当前未暴露（`install/` 有 openssl）。
-6. **服务端不起 broker**：见 §3；部署时要单独跑 `mosquitto` 进程（systemd 单元见 [COMMANDS.md §12](../../docs/ops/COMMANDS.md)）。
+6. **服务端不起 broker**：见 §3；broker 是独立进程（设备侧 unit `scripts/deploy/evs-broker.service`，配置 `config/mosquitto.conf`；开发态 `make run-broker`）。本库**不会** `fork/exec` 拉起 broker（那是 `DESIGN_PROCESS_SPLIT.md` §4.1 的方案 A，未实现）。
 7. **无背压**：回调处理慢时 UDP 会直接丢包（内核缓冲满），MQTT 由 broker 的 inflight 队列兜（QoS>0 时）。
+8. **重试分两层，都在「进程 / 库」各自的地盘上，别搞混**：
+   | 场景 | 谁负责 | 节奏 | 说明 |
+   | --- | --- | --- | --- |
+   | **启动期**连不上（`Start()` 失败，接收线程没起来） | **调用方**（`evs_comm` 的 `main_comm.cpp` 主循环） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 30 s，连上即复位 | 库的 `Start()` 失败是**终态**（返回 false + `state=kError`），不会自己重试 —— 因为重连代码在 `ReceiveLoop()` 里，而那条线程恰恰没起来（`BUG_CASES` B19） |
+   | **运行期**掉线（连接建立过之后断） | 库（`MqttComm::ReceiveLoop()`） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 `min(max(base×8, 5 s), 30 s)`；重连成功后重新 `SUBSCRIBE` 并复位 | 手写 `mosquitto_reconnect()`，**不是** libmosquitto 的自动重连，所以 `mosquitto_reconnect_delay_set()` 那组参数对这条路径不起作用 |
+   运行期重连**不打日志**（避免刷屏），可观测性靠 `last_error()`（每次失败会写「重连 broker 失败 …（X ms 后重试）」）、broker 侧 `$SYS/broker/clients/connected` 或 `journalctl -u evs-broker`。
+9. **`Send` 还没接命令路由**：`evs_comm` 当前只打印收包，没有业务分发/确认/重发。
 
 

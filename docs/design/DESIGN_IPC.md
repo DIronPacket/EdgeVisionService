@@ -337,7 +337,7 @@ while (r < w) {
 | 2 | 同机还是多机 | 决定 shm 是否可用 | 三个 evs 进程同机（已定），sensor 若在 MCU 侧则走 UART/CAN → 由采集进程转 shm |
 | 3 | 跨进程 DMA-BUF import 是否可行 | P4 是否零拷贝 | **必须实测**；失败则退化为 shm 内 memcpy |
 | 4 | 环满策略（覆盖最旧 vs 拒绝写） | 数据语义 | 遥测用覆盖最旧 + `drop_count`；控制类用拒绝写 + 返回错 |
-| 5 | `evs_comm` 是否兼作 broker 守护 | 部署形态 | 倾向 systemd 单独管 broker（`evs.target` 里再加一个 unit），`evs_comm` 只管路由（代码改动小） |
+| 5 | `evs_comm` 是否兼作 broker 守护 | 部署形态 | **已定（2026-11-30）：不兼** —— broker 由 `evs-broker.service` 单独托管（`evs.target` 的 `Wants=` + `Before=` 保证先起），`evs_comm` 只管路由 + 指数退避重连（见 `DESIGN_PROCESS_SPLIT.md` §4.1 方案 B、TESTLOG §5.33） |
 | 6 | 是否需要 `ack` 通道 | 命令幂等 | 首期用 `msg_id` + 幂等实现，ack 留位不实现 |
 
 ## 11. 与仓库红线的关系

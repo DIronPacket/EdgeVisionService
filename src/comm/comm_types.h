@@ -67,7 +67,7 @@ struct CommConfig {
   int keepalive_sec = 30;            // 心跳周期；0 = 关闭
   int qos = 0;                       // 发布 QoS：0/1/2（订阅固定 QoS 0，避免 broker 不支持时失败）
   bool retain = false;               // 发布是否保留最后一条
-  int reconnect_delay_ms = 1000;     // 断线后重连间隔
+  int reconnect_delay_ms = 1000;     // 断线重连的**起始**间隔（指数退避：×2 增长，封顶 5~30 s）
 
   // ---- UDP 专属 ----
   bool udp_broadcast = false;        // true = 打开 SO_BROADCAST（仅 server 侧有意义）

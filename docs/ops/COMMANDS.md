@@ -273,6 +273,37 @@ EVS_ZLM_LOG_LEVEL=0 scripts/run/out/start.sh    # trace，最吵，只在线调�
 - `mpp[N]: mpp_platform: client 12 driver is not ready!` 是 **MPP 驱动**打的，不归 ZLM 管。
 
 
+### 2.7 设备侧 MQTT 服务端（broker）：起 / 停 / 验端口 / 收包自测
+
+> 名词先说清：MQTT 的「服务端」就是 broker；`evs_comm` 是**客户端**（`config/comm.json` 里 `role: server`
+> 只是业务角色 = 订阅 `evs/v1/#`）。broker = 仓库自带的 `install/<平台>/sbin/mosquitto`。
+
+```bash
+make run-broker                                  # ✅ 前台起（= install/rk3588/sbin/mosquitto -c config/mosquitto.conf）
+make run-broker BROKER_CONF=/abs/other.conf      # 换配置
+./install/rk3588/sbin/mosquitto -c config/mosquitto.conf -d   # 后台起（调试用，生产用 systemd）
+pkill -x mosquitto                               # 停
+ss -lntp | grep ':1883 '                         # ★ 必须是 0.0.0.0:1883；只有 127.0.0.1 = 外部连不上
+make run-all                                     # broker + 三进程（broker 第一步；退出逆序，broker 最后停）
+EVS_BROKER=0 make run-all                        # 用外部 broker 时跳过自带的
+```
+
+**作用 / 为什么**：
+- 不带 `-c` 启动 mosquitto 2.x **只监听 127.0.0.1**，MQTTX 从另一台主机连必失败 —— 这就是 `config/mosquitto.conf` 存在的理由（`listener 1883 0.0.0.0`）。
+- `make run-all` 会先起 broker 再 media/comm/upgrade，并**轮询 1883 可连**（≤5 s）；1883 已被占用则复用现有 broker（不接管、退出不停它）。
+- 日志缓冲：mosquitto 的 stderr 在非终端上是全缓冲，`run-all.sh` 用 `stdbuf -oL -eL` 才能实时 `tail out/logs/broker.log`；自己手写重定向要加 stdbuf。
+
+**收包自测**（不装 paho，纯 socket）：
+
+```bash
+python3 /tmp/mq_pub.py evs/v1/comm/hello "hello-from-board"   # 发一条（QoS0）
+tail -f out/logs/comm.log                                     # 期望：收包 通道=cmd topic=evs/v1/comm/hello size=16 …
+```
+
+✅ 实测（2026-11-30）：`make run-broker` → `0.0.0.0:1883` 实听、`RC=0`；`make run-all` → `broker pid=… 端口=1883 已就绪` → `media` → `comm`（`状态 → running`）→ `upgrade`，SIGTERM 后逐个 `rc=0`、`1883 已释放`；broker 日志 `New client connected … evs-comm-<pid>-1`。
+
+---
+
 ## 3. 看内存（进程级 / 堆级 / 泄漏）
 
 内存问题分三层看：**进程占多少** → **堆里是谁在占** → **有没有泄漏**。三层命令不通用，混用会得出错误结论。
@@ -855,17 +886,17 @@ out/archive/core.EdgeVisionService.75879.1794659287.sig3.std::this_thread::sleep
 > 结论：**只改 systemd unit 一处**。不要用 `rc.local` / `crontab @reboot`：
 > 它们不设 `LimitCORE`（服务模式 hard=0 → core 永远抓不到）、cwd 不可控、没有重启策略、日志也不进 journal。
 
-### 12.1 安装（三进程，一条命令，需要 root）
+### 12.1 安装（全栈：broker + 三进程，一条命令，需要 root）
 
 ```bash
-# 在仓库根执行。install.sh 负责：渲染 @@占位符@@ → 拷 5 个 unit → daemon-reload → enable → 启动
+# 在仓库根执行。install.sh 负责：渲染 @@占位符@@ → 拷 6 个 unit → daemon-reload → enable → 启动（broker 最先）
 sudo scripts/deploy/install.sh install
 
 # 不碰系统、只看渲染结果与 unit 语法（不需要 root，适合 CI / 改完 unit 先自检）
 scripts/deploy/install.sh install --dry-run
 
-# 只装一部分（例如先只上媒体进程）
-sudo scripts/deploy/install.sh install --only media,comm
+# 只装一部分（例如先只上 broker + 媒体进程）
+sudo scripts/deploy/install.sh install --only broker,media,comm
 
 # 只 enable 不启动（等维护窗口再起）
 sudo scripts/deploy/install.sh install --no-start
@@ -874,13 +905,14 @@ sudo scripts/deploy/install.sh install --no-start
 sudo scripts/deploy/install.sh install --root /opt/evs --user evs --data-dir /data/evs
 ```
 
-装完是 **5 个单元**（`evs.target` 是聚合入口，开机只 enable 它）：
+装完是 **6 个单元**（`evs.target` 是聚合入口，开机只 enable 它）：
 
 | 文件 | 作用 | 关键写法 |
 | --- | --- | --- |
-| `evs.target` | 聚合：`Wants=` 三个服务 | `WantedBy=multi-user.target`（开机自启就靠这一行） |
+| `evs.target` | 聚合：`Wants=` broker + 三个服务 | `WantedBy=multi-user.target`（开机自启就靠这一行） |
+| `evs-broker.service` | **MQTT 服务端**（mosquitto），`Restart=always` | `Before=evs-media/comm/upgrade`（同事务内才生效）· `ExecStart=…/sbin/mosquitto -c …/config/mosquitto.conf` |
 | `evs-media.service` | `evs_media`，`Restart=on-failure` | `LimitCORE=infinity` · `TimeoutStopSec=20`（有序停止） |
-| `evs-comm.service` | `evs_comm`，`Restart=always` | broker 没起也照常跑（只告警） |
+| `evs-comm.service` | `evs_comm`，`Restart=always` | `After=/Wants=evs-broker.service`（**软依赖**：broker 挂了不连坐，靠指数退避重试自愈） |
 | `evs-upgrade.service` | `evs_upgrade`，`After=evs-media.service` | `ProtectSystem=full`（首期不用 strict，见文件末尾说明） |
 | `evs-rollback.service` | `Type=oneshot` 兜底回滚 | 无 `[Install]`，只由 `OnFailure=` 或手工 `start` 触发 |
 
@@ -908,37 +940,43 @@ LimitCORE=infinity                             # 不写这行 = 服务模式永�
 - **不写 `Environment=LD_LIBRARY_PATH=$XXX/lib` 这种带 `$变量` 的写法**：systemd 的 `Environment=` 不做 shell 展开（只有 `${VAR}` 形式且仅限同类指令时有限展开），写错就是「命令行能跑、服务起不来」。`install.sh` 渲染时直接写成绝对路径。
 - `ProtectHome=yes` 在部署根位于 `/home` 或 `/root` 下时会被 `install.sh` 自动注释掉（否则二进制不可读）。
 
-### 12.2 开机自启 / 立即启动 / 状态（三进程）
+### 12.2 开机自启 / 立即启动 / 状态（broker + 三进程）
 
 ```bash
 systemctl status evs.target --no-pager          # 聚合状态
-systemctl list-units 'evs-*' --no-pager         # 三个进程各自 active/failed
-scripts/deploy/install.sh status                # 一条命令看全：状态 + LimitCORE + WorkingDirectory + pgrep
+systemctl list-units 'evs-*' --no-pager         # broker / 三个进程各自 active/failed
+scripts/deploy/install.sh status                # 一条命令看全：状态 + 1883 实听 + LimitCORE + WorkingDirectory + pgrep
 
 systemctl is-enabled evs.target                 # 期望 enabled（开机自启）
-systemctl is-enabled evs-media evs-comm evs-upgrade   # 三个都被 install.sh enable 过
+systemctl is-enabled evs-broker evs-media evs-comm evs-upgrade   # 都被 install.sh enable 过
 sudo systemctl restart evs.target               # 全重启（target 的 restart = 全停再全起）
-sudo systemctl restart evs-comm                 # 只重启一个（调试常用，不影响另两个）
+sudo systemctl restart evs-comm                 # 只重启一个（调试常用，不影响其它）
 sudo systemctl stop evs.target                  # 全停（按 KillSignal=SIGTERM 走有序退出）
+ss -lntp | grep ':1883 '                        # 期望 0.0.0.0:1883 / 127.0.0.1:1883（看 listener 配法）
 ```
 
-**三进程的启停顺序**（不是必须，但排障时要知道）：
+**启停顺序**（不是必须，但排障时要知道）：
 
 ```text
 evs.target
+ ├─ evs-broker.service    ← 最先起（Before= 其余三个）；Restart=always，崩了 2 s 后回来
  ├─ evs-media.service     ← 核心，失败 3 次/300 s 会触发 OnFailure（P4 打开）
- ├─ evs-comm.service      ← 独立，Restart=always
+ ├─ evs-comm.service      ← After=/Wants=evs-broker；broker 没起/挂了**不退出**，指数退避重试
  └─ evs-upgrade.service   ← After=evs-media.service（媒体先起，升级才有意义）
 ```
+
+> 为什么 `Wants=` 而不是 `Requires=`：broker 重启/挂掉时**不能让通信进程连坐停掉** ——
+> `evs_comm` 活着才会在 broker 回来时自动重连（实测：`pkill mosquitto` → 9 s 后重启 → 恢复收包）。
 
 ### 12.3 日志与「core 到底能不能落」
 
 ```bash
-journalctl -u evs-media -u evs-comm -u evs-upgrade -f     # 三路日志一起跟（推荐）
+journalctl -u evs-broker -u evs-media -u evs-comm -u evs-upgrade -f   # 四路日志一起跟（推荐）
+journalctl -u evs-broker -n 200 --no-pager                # broker：连上/断开/subscribe 都在这里
 journalctl -u evs-media -n 200 --no-pager                 # 只看媒体
 journalctl -u evs-rollback -n 50 --no-pager               # 兜底回滚有没有被触发过
 
-# core 相关（三个进程都要能落）
+# core 相关（三个业务进程都要能落；broker 是 C 进程，崩了一般看自己日志即可）
 for u in evs-media evs-comm evs-upgrade; do
   PID=$(systemctl show -p MainPID --value $u)
   echo "$u pid=$PID $(grep -i 'core file' /proc/$PID/limits)"

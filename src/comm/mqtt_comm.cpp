@@ -193,7 +193,9 @@ bool MqttComm::DoInit(const CommConfig &cfg, std::string *err) {
     }
   }
 
-  // 重连退避参数（真正的重试由 ReceiveLoop 驱动，这里与它保持一致）
+  // 重连退避参数：只影响 libmosquitto 自己的 loop_forever/loop_start 自动重连
+  // （本类没用那套：ReceiveLoop 里手写 mosquitto_reconnect，退避在那边按指数算，
+  //  起点 = CommConfig::reconnect_delay_ms）
   mosquitto_reconnect_delay_set(handle, 1, 5, true);
 
   impl_->handle = handle;
@@ -267,14 +269,32 @@ void MqttComm::ReceiveLoop() {
 
     if (rc == MOSQ_ERR_NO_CONN || rc == MOSQ_ERR_CONN_LOST) {
       impl_->connected.store(false);
-      // 断线重连：固定间隔重试，直到成功或 Stop()
+      // 断线重连：**指数退避** base → 2× → 4× → …，封顶 min(max(base*8, 5s), 30s)；
+      // 连上即复位（下次断线重新从 base 开始）。
+      // 为什么不用固定间隔：broker 长时间不可用（掉电 / 重启 / 网络断）时，固定 1 s
+      // 等于每秒一次无谓 connect，设备一多就是重连风暴，而且日志/功耗都白烧。
+      // 为什么不用 mosquitto_reconnect_delay_set 那套（DoInit 里设了 1/5）：那些参数只对
+      // libmosquitto 自己的 loop_forever/loop_start 自动重连生效，这里是手写 reconnect()。
+      const int base_delay = cfg().reconnect_delay_ms > 0 ? cfg().reconnect_delay_ms : 1000;
+      int cap_ms = base_delay * 8;
+      if (cap_ms < 5000) {
+        cap_ms = 5000;
+      }
+      if (cap_ms > 30000) {
+        cap_ms = 30000;
+      }
+      int delay_ms = base_delay;
       while (running() && !impl_->connected.load()) {
-        SleepInterruptible(this, cfg().reconnect_delay_ms);
+        SleepInterruptible(this, delay_ms);
         if (!running()) {
           break;
         }
         const int again = mosquitto_reconnect(impl_->handle);
         if (again != MOSQ_ERR_SUCCESS) {
+          SetLastError("重连 broker " + impl_->broker + " 失败: " + MqttErr(again) +
+                       "（" + std::to_string(delay_ms) + " ms 后重试，退避上限 " +
+                       std::to_string(cap_ms) + " ms）");
+          delay_ms = (delay_ms * 2 > cap_ms) ? cap_ms : delay_ms * 2;
           continue;
         }
         impl_->connected.store(true);
@@ -282,6 +302,8 @@ void MqttComm::ReceiveLoop() {
         const int sub = mosquitto_subscribe(impl_->handle, nullptr, impl_->sub_topic.c_str(), 0);
         if (sub != MOSQ_ERR_SUCCESS) {
           SetLastError("重连后重新订阅 " + impl_->sub_topic + " 失败: " + MqttErr(sub));
+        } else {
+          ClearLastError();
         }
         break;
       }
