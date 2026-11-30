@@ -9,7 +9,7 @@
 | 项 | 值 |
 | --- | --- |
 | **能跑什么** | `config/node.json` 描述的 **4 路链路**（1 个摄像头 + 3 路 mp4）同时出帧并推 RTSP；`Ctrl+C` → 正序停线程 → 释放 ZLM 流 → `FreeMem` 归还 50 块 → 程序退出码 0。实测 `[print3] 实测=23.82fps` |
-| **进程形态** | **三个进程 + 一个兼容壳**（2026-11-14 拆分 + 2026-11-15 加升级）：`evs_media`（媒体）/ `evs_comm`（通信）/ `evs_upgrade`（OTA 升级，**骨架**：检查/验签/取数/槽位切换已实现，解包与 `systemctl` 仍是桩）/ `EdgeVisionService`（旧名字，与 `evs_media` 共用同一份 `media_service` 逻辑） |
+| **进程形态** | **三个进程 + 一个兼容壳**（2026-11-14 拆分 + 2026-11-15 加升级）：`evs_media`（媒体）/ `evs_comm`（通信）/ `evs_upgrade`（OTA 升级，**骨架**：检查/验签/取数/槽位切换已实现，解包与 `systemctl` 仍是桩）/ `EdgeVisionService`（旧名字，与 `evs_media` 共用同一份 `media_service` 逻辑；**该 target 已在 `45466ae` 注释掉，`make` 不再重建，`out/bin/EdgeVisionService` 为旧产物**） |
 | **通信** | `src/comm/` = `libcomm_api.so`：`CommBase` + `UdpComm` / `MqttComm` + 全局 `CommManager`，`scripts/tests/run_t6_comm.sh` 43 项断言。**媒体进程尚未接总线**（不建通道、不上报 `media/evt/*`） |
 | **升级（OTA）** | `src/upgrade/` = `libupgrade_api.so`（清单解析 / semver 兼容判定 / SHA-256 + Ed25519 验签 / file·http 取数 / releases·current·previous 槽位原子切换 / RTSP + TCP 探活）+ `evs_upgrade` 进程，`scripts/tests/run_t7_upgrade.sh` 146 单元 + 13 CLI。**仍是桩**（`E_NOTIMPL`，不假装成功）：解包、逐文件校验、`systemctl`、ffprobe 帧率、旧版本清理、掉电轮转恢复 |
 | **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**媒体与通信两进程之间还没有消息路由**；升级的解包与 `systemctl` 未实现 |
@@ -30,7 +30,7 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 ```
 
 - **只编一个进程**：`make media` / `make comm` / `make upgrade`；**改默认集**：`make proc PROC=comm`（写进 `out/CMakeCache.txt`，`PROC=all` 恢复）；等价 CMake 写法 `cmake -S . -B out -DEVS_PROCESS=media,comm,upgrade`（不指定 = 全编）。
-- **`make run` 与 `make run-media` 是同一个程序**：两者都调 `evs::media::Run()`，`EdgeVisionService` 只是历史兼容的可执行名，日志只差 ZLM 前缀（`[EdgeVisionService]` / `[evs_media]`）；通信进程请用 `make run-comm`（`[comm]` 前缀）。**想三个一起跑用 `make run-all`** —— `make run` 只起 media 一个进程。
+- **`make run` 与 `make run-media` 是同一个程序**：两者都调 `evs::media::Run()`，`EdgeVisionService` 只是历史兼容的可执行名，日志只差 ZLM 前缀（`[EdgeVisionService]` / `[evs_media]`）；通信进程请用 `make run-comm`（`[comm]` 前缀）。**想三个一起跑用 `make run-all`** —— `make run` 只起 media 一个进程。★ 注意：`45466ae` 已把 `EdgeVisionService` 的 CMake target 注释掉，全新构建目录下 `make run` 不再产出该二进制（现有 `out/bin/EdgeVisionService` 为旧产物），等价用法请直接用 `make run-media`。
 - **退出码 130 ≠ 崩溃**：`make run-*` 里 Ctrl+C 的 SIGINT 会同时打到 make，所以 **make 自身返回 130**，程序仍是 0（尾部有 `进程正常退出`）。要看程序的 rc 用 `bash scripts/run/out/start.sh` 或 `(cd out && ./bin/evs_media ../config/node.json)`。2026-11-14 起运行配方末尾加了 `exec`，**关程序后不会再出现 `make: *** [Makefile:…] Interrupt` 那一行**。
 - **ZLM 日志太吵**：2026-11-15 起默认只留 **error**（启动时仍有 14 行 `Load codec: …`，那是库静态初始化打的，压不掉）；排查时 `EVS_ZLM_LOG_LEVEL=2 make run-media` 临时放开，级别表与实测见 [docs/ops/COMMANDS.md](docs/ops/COMMANDS.md) §2.6。
 - **播放**：`ffplay rtsp://<板端IP>:8550/live/ch0`（每路 `ch0`~`ch3`）。
@@ -80,6 +80,6 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 1. **ffplay**：ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay -framedrop -x 1280 -y 720 rtsp://192.168.1.101:8550/live/ch0
 ---
 
-最后更新：2026-11-15（补「三进程 / `make run-all` 一键起停 / `evs_upgrade` 升级骨架 / T7 回归」；详细内容分别落在 `docs/`、`src/`、`scripts/`、`config/`、`cmake/` 各目录 README）
-适用分支：`rk3588` · 代码校准点：`017b19d`（升级骨架 `src/upgrade/` + `evs_upgrade` + 三进程 systemd 部署 + `make run-all`，2026-11-15；前一校准点 `422b2c4` = ZLM 日志级别默认 error）· 工作树只剩 `config/2.mp4` 一台本机素材未跟踪
+最后更新：2026-11-30（接受现状回写，对齐 `45466ae`；三进程 / `make run-all` 一键起停 / `evs_upgrade` 升级骨架 / T7 回归见各目录 README）
+适用分支：`rk3588` · 代码校准点：`45466ae`（`flush`：注释掉 `EdgeVisionService` 兼容壳 target + 提交 `config/2.mp4`（32.6 MB）+ 根 README 增 ffplay demo；比 `origin/rk3588`（`4144dfb`）领先 1 笔、待推送；前一校准点 `017b19d` = 升级骨架 + 三进程 systemd + `make run-all`）· 工作树干净（`config/2.mp4` 已入库）
 
