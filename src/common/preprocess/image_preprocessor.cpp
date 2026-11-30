@@ -211,7 +211,7 @@ bool ImagePreprocessor::calc_dst_layout(const FrameBuffer &src, PixelFormat dst_
 //
 // TODO（实现要点）：
 //   1) 用 common/json.hpp（nlohmann::json::parse）解析，捕获 parse_error/type_error
-//      与 PrintNode::set_data() 的写法保持一致（见 moudle_print.cpp）；
+//      与 PrintNode::set_data() 的写法保持一致（见 module_print.cpp）；
 //   2) 没有目标 section 时返回 false 而不是"用默认值继续"，避免配置写错却静默跑通；
 //   3) "dst_fmt" 字符串 -> PixelFormat 的映射建议独立成
 //      static bool parse_pixel_format(const std::string&, PixelFormat&)；

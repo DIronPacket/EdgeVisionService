@@ -1,4 +1,4 @@
-#include "moudle_vi.h"
+#include "module_vi.h"
 #include "MemPool.h"
 #include "block_profiler.h"
 #include <iostream>

@@ -27,6 +27,10 @@
 | B12 | 崩溃报告写得好好的，**一个 core 都不产生**（`ulimit -c unlimited`、`core_pattern` 都正常） | 信号 handler 执行期间内核自动屏蔽当前信号（无 `SA_NODEFER`）：`tgkill` 只把信号挂成 pending，随后 `_exit()` 把 pending 一起丢掉 → 内核 `do_coredump()` 从未被调用 | 工作树（2026-11-14，崩溃采集） | §2.12 |
 | B13 | 崩溃报告里的帧换算出 `?? ??:0`（地址明明在二进制范围内） | `backtrace_symbols` 的 `模块(符号+0x偏移)` 是**符号内偏移**，直接喂 `addr2line` 等于把「符号内」当「模块内」；只有 `模块(+0x偏移)` 才是模块内偏移 | 工作树（2026-11-14，symbolize 脚本） | §2.13 |
 | B14 | 跳过某个进程后脚本**卡 25 s 再自杀**（`RC=137`），日志停在「收到退出信号」 | 未启动的槽位 pid 仍是 `0`；`kill(2)` 把 `pid==0` 解释成**当前进程组**：`kill -0 0` 永远成功（等满超时）→ `kill -KILL 0` 连脚本自己和外层 `timeout` 一起杀掉 | 工作树（2026-11-15，`scripts/run/run-all.sh`） | §2.14 |
+| B15 | 新增 `record` 节点后 `evs_media` **链接失败**，满屏 `undefined reference to avformat_alloc_output_context2 / av_new_packet …`（编译零错误） | 仓库 `install/<平台>/include` 的 FFmpeg 头是 **C 头**（没有 `extern "C"`）；`mp4_muxer.cpp` 裸 `#include` 后所有 av 函数被按 **C++ 规则 mangle**（`_Z21avformat_free_contextP15AVFormatContext`），与 `libav*.so` 导出的 C 符号对不上。工程既有写法是 `extern "C" { #include <libav…> }` | 工作树（2026-11-30，`module_record/mp4_muxer.cpp`） | §2.15 |
+| B16 | 录像「录了但没用」：`es` 段单段解不开、`0 帧`段留下空文件 + `frames=0` 的 sidecar | 把「落盘成功」当成「产物可用」：开段前不校验参数集、收口时不校验帧数 —— 文件系统只保证字节在，能不能解是格式层契约 | 工作树（2026-11-30，`module_record.cpp`） | §2.16 |
+| B17 | 磁盘不足时 4 s 刷 **93 行**同样的告警，且每帧一次 `statvfs` + `opendir` | 重试节奏被绑在帧上：`run()` 每帧调 `prepare_segment()`，失败即「一次系统调用 + 一行日志」，帧率多高就重试多快 | 工作树（2026-11-30，`module_record.cpp`） | §2.17 |
+| B18 | `max_files` / 磁盘水位删掉的**不是最旧**的段，甚至删掉刚写好的段 | 比较器只比**秒级** `mtime`，同秒多段的相对顺序由**不稳定**的 `std::sort` 随意决定 → 「最旧」是随机的 | 工作树（2026-11-30，`module_record.cpp`） | §2.18 |
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 
@@ -88,8 +92,8 @@ if (!out_code) h = nullptr;      // “判了空”，但没有 return
 **现象**：跑十几到几十帧后，整条链路**完全静默** —— 没有崩溃、没有错误日志，报表可能还在打印，但再也没有新帧；`Ctrl+C` 之后还能优雅退出（说明线程没死，只是**卡在等块**上）。
 
 **位置**
-- `src/pipeline/moudle_vi/moudle_vi.cpp::ViNode::run()` —— `read_frame()` 返回 `false` 时 `continue`（未归还）；T7 又补了 `open()` 失败分支。
-- `src/pipeline/moudle_push/moudle_push.cpp::PushNode::run()` —— `enc.open()` 失败时 `continue`（未归还）。
+- `src/pipeline/module_vi/module_vi.cpp::ViNode::run()` —— `read_frame()` 返回 `false` 时 `continue`（未归还）；T7 又补了 `open()` 失败分支。
+- `src/pipeline/module_push/module_push.cpp::PushNode::run()` —— `enc.open()` 失败时 `continue`（未归还）。
 
 **根因（原理）**
 `MemPool` 是**容量固定的池**（默认 50 块），`acquire()` 在无空闲块时**阻塞等待**，不是返回 `nullptr`。所以漏一次 `release()` 就等于**永久少一块**：
@@ -115,7 +119,7 @@ if (!out_code) h = nullptr;      // “判了空”，但没有 return
 
 **现象**：链路构建成功、日志打出 `Started`，但**没有一帧数据**，且无任何报错（同一份二进制有时正常、有时不正常）。
 
-**位置**：`moudle_vi.cpp::ViNode::ViNode()`、`moudle_push.cpp::PushNode::PushNode()`。
+**位置**：`module_vi.cpp::ViNode::ViNode()`、`module_push.cpp::PushNode::PushNode()`。
 
 **根因（原理）**
 `std::atomic<bool> running_;` 在 **C++14** 下默认构造**不会**把底层值置为 `false`（C++20 起才 value-initialize）。`start()` 是
@@ -137,7 +141,7 @@ thread_ = std::thread(&ViNode::run, this);
 
 **现象**：x86（或未编译 V4L2 后端的平台）启动后**必现段错误**；板端四路配置下 ch1~ch3 全部 `open file failed:/dev/video0...`。
 
-**位置**：`moudle_vi.cpp::run()`。
+**位置**：`module_vi.cpp::run()`。
 
 **根因（两层）**
 1. 直接 `CreateCapture(CAPTURE_V4L2)`，而 `capture_factory.cpp` 用 `TARGET_PLATFORM_RK3588` 把 V4L2 后端包住了 ⇒ x86 下工厂**返回 `nullptr`**，紧接着 `m_capture->open(m_src)` 就是空指针解引用。
@@ -276,7 +280,7 @@ return 0;
 1. 播放端**加速/抖动**：画面像被按 1.25 倍速播放；
 2. 小分辨率素材**花屏**：画面被拉伸/裁切后错位。
 
-**位置**：`config/node.json`（ch1~ch3 的 `vi`/`push` 段）+ `moudle_push`（PTS 推算）+ `ffmpeg_capture.cpp::transfer_frame()`（不缩放）。
+**位置**：`config/node.json`（ch1~ch3 的 `vi`/`push` 段）+ `module_push`（PTS 推算）+ `ffmpeg_capture.cpp::transfer_frame()`（不缩放）。
 
 **根因（两个独立机制）**
 1. `PushNode` 用 `dts/pts = 1000000 / fps` **递增推算**时间戳。素材实测 `23.976fps`（`ffprobe`：1024×576，8888s / 213098 帧），配置写 `30` ⇒ 每个时间戳比真实采集节奏**快 20%** ⇒ 播放端按声明节奏播放就表现为加速。
@@ -358,7 +362,7 @@ freed by thread T0 here:
 
 **现象**：P0-9 修完（B10）后，`MemInit(2)+FreeMem()` 每轮仍残留 **128 B**（2 块 × 2 个槽位），曲线是 `82208 → 82336 → 82464 …` 每轮稳定 +128 B；更隐蔽的一层是 `VpssNode::ensure_dst_frame()` 按块懒创建的输出帧挂在 `vpss_out` 槽位上，**整帧 6.22 MB/块**永远不会被回收——只是因为 `config/node.json` 里 vpss 是 `enable:false`，实测路径不触发，所以"看起来没问题"。
 
-**位置**：`src/common/MemManager/MemMeta.h::MemSlot/MemMeta::set_ptr/data`、`src/common/MemManager/MemManager.cpp::FreeMem`、`src/pipeline/moudle_vpss/moudle_vpss.cpp::ensure_dst_frame`。
+**位置**：`src/common/MemManager/MemMeta.h::MemSlot/MemMeta::set_ptr/data`、`src/common/MemManager/MemManager.cpp::FreeMem`、`src/pipeline/module_vpss/module_vpss.cpp::ensure_dst_frame`。
 
 **根因原理（关键在"擦除擦过了头"）**
 
@@ -512,6 +516,58 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
   3. 要同时怀疑两件事才会定位：`kill(0)` 的进程组语义 + `PIDS` 用 0 初始化。
 - **面试怎么讲**：讲成「哨兵值不能和 API 的特殊值撞车 —— 0 在 `kill(2)` 里是『当前进程组』，不是『空』；清理路径里 `kill 0` / `kill -1` 都是广播，必须先用 `>0` 或 `RUNNING` 标志守卫」，再引申「为什么脚本里的进程管理要用显式状态表，而不是靠 pid 变量默认值」。
 
+## 2.15 B15 · C++ 里裸 include FFmpeg 的 C 头：编译零错误，链接时 av 符号全成 `_Z…`
+
+- **现象**（2026-11-30，新增录像节点）：`make media` 编译全部通过（`mp4_muxer.cpp` 0 warning），到 `Linking CXX executable ../../../bin/evs_media` 时报 **17 条** `undefined reference to 'avformat_alloc_output_context2(AVFormatContext**, AVOutputFormat const*, char const*, char const*)' / 'av_new_packet(AVPacket*, int)' / 'av_dict_free(AVDictionary**)' …`。同一台机器上 `libcapture.so` / `libencoder.so` 早已在用 FFmpeg，唯独新加的 `libpipeline_api.so` 链接出问题。
+- **位置**：`src/pipeline/module_record/mp4_muxer.cpp` 文件头的三条 include（`libavcodec/avcodec.h` / `libavformat/avformat.h` / `libavutil/mathematics.h`）。
+- **根因原理**：
+  1. C++ 里**函数名默认按 C++ 规则 mangle**（`avformat_free_context` → `_Z21avformat_free_contextP15AVFormatContext`），C 库里导出的是**未 mangle 的 C 符号**；`extern "C"` 的唯一作用就是关掉这层 mangle，让 C++ 声明与 C 定义对上。
+  2. 上游 FFmpeg 头文件本身带 `#ifdef __cplusplus extern "C" {`，所以正常情况下裸 include 也没事。但本仓库 `install/rk3588/include` 的这套头**被剥掉了 `extern` 段**（`grep -c extern install/rk3588/include/libavformat/avformat.h` = **0**）——于是「裸 include」等于「按 C++ 链接」，而库是 C ABI。
+  3. 错误为什么**只在链接 exe 时**才炸：`libpipeline_api.so` 允许带未定义符号（链接共享库默认 `--allow-shlib-undefined`）；等到链接 `evs_media`（可执行文件默认**不允许**输入 DSO 有未解析符号）时，ld 才去解析这些 `_Z…av*`，C 库里当然找不到。
+  4. 定位判据：`nm -D out/lib/libpipeline_api.so | grep av` 全是 **C++ mangle** 的 `U _Z…`（对照 `libcapture.so` 是 `U avcodec_open2@LIBAVCODEC_59`），且 `ldd -r` 报 `undefined symbol: _Z21avformat_free_context…` —— 一眼就能区分「没链接库」和「链接了但名字不对」。
+- **修复**：按工程既有约定（`src/platform/capture/ffmpeg_source/ffmpeg_capture.h`、`decoder/ffmpeg_decoder.h`、`encoder/ffmpeg_encoder.h` 都是这个写法）把 av 头包进 `extern "C" { … }`，并留注释说明为什么不能裸 include。CMake 侧**不需要**改（`FindFFMPEG.cmake` 的 `PRIVATE` 链接是对的：`libpipeline_api.so` 的 `DT_NEEDED` 已含 `libavformat/libavcodec/libavutil/libswscale/libswresample`）。
+- **验证**：修前 `nm -D out/lib/libpipeline_api.so | grep -c av_` 中 C 符号 = 0、`ldd -r` 17 条 undefined；修后 `[ 70%] Building … mp4_muxer.cpp.o` → `[100%] Built target evs_media` rc=0；冒烟录出 5 段 `hevc 1024x576` MP4、`ffprobe` 可读、`ffmpeg -f null` 无解码错误（TESTLOG §5.28）。
+- **为什么难发现**：
+  1. 编译阶段完全正常（声明都存在，只是链接属性不同），报错出现在最后一个 target 的链接步骤，`make -j8` 下还容易被上面的构建噪音淹没；
+  2. 报错文本只有函数名（`undefined reference to avformat_alloc_output_context2`），**看起来像「库没链上」**，第一反应会去查 `target_link_libraries` / `LD_LIBRARY_PATH`，而实际库链了、`DT_NEEDED` 也在；
+  3. 同一仓库里别的模块用 FFmpeg 一切正常，强化了「链接配置没问题」的错觉 —— 差别只在**它们是先被包在 `extern "C"` 里**；
+  4. 真正区分点是 `nm` 出来的**符号形态**（`_Z…` vs `av…@LIBAVCODEC_59`），不看符号表很难想到 mangle。
+- **面试怎么讲**：讲成「C++ 调 C 库必须保证 **declaration 的 language linkage** 与库的 ABI 一致；`undefined reference` 先看 `nm` 的符号是 C 还是 C++ mangle，再决定是补 `extern "C"` 还是补 `-l`」，并引申「为什么共享库链接时不报错、链接可执行文件时才报（`--allow-shlib-undefined` 的默认差异）」和「vendor 提供的头文件不可假定与上游一致，要按工程封装层统一 include」。
+
+## 2.16 B16 · 录像「落盘成功」≠「产物可用」：`es` 段缺参数集 + `0 帧`段留空文件
+
+- **现象**（2026-11-30，`record` 节点新增 `format` 后自查）：两个方向都能构造 —— ①`format=es` 时如果某个 IDR 先到、参数集还没到过（例如上游只发 IDR、或进程刚起），会落下一个 `xxd` 看着像 H.265、`ffmpeg -f hevc` 却解不开的段；②刚开段就收到 SIGINT（`frames_ == 0`），产物是 0 字节 `.h265/.nv12` 或空 mp4，外加 `"frames": 0` 的 sidecar。
+- **位置**：`src/pipeline/module_record/module_record.cpp` —— `open_segment()` 的 es 分支（`:629-644`）、`close_segment()` 的 fmp4 分支（`:891-915`）与 es/nv12 分支（`:916-966`）、参数集缓存（`OnEncodedPacket()` 里的 `vps_/sps_/pps_`）。
+- **根因原理**：
+  1. 分段录像有**两层**判据：文件系统层（字节是否落盘、是否原子可见）与**格式层**（这一段能不能独立解码）。原实现只守了前者 —— `fsync`/`rename` 失败才回退，而 `frames_ == 0` 和「参数集缺失」都被当成正常收口。
+  2. `es`（Annex-B 裸流）没有容器头，参数集只能流内自带，所以「段首可解」的充要条件是「段首是 IDR **且** 参数集已缓存」。段首补参数集的代码只解决后半句，前半句（缓存里到底有没有）没人校验。
+  3. `0 帧`段更隐蔽：`fsync` + 原子 `rename` 保证的是「读者不会看到半个文件」，**不保证文件里有内容** —— 「原子收口」这个正确性属性被误当成了「产物有效」。
+  4. 后果比「没录」更重：下游按「有文件就是有录像」回放，拿到 0 帧/不可解文件，而日志里**没有任何一行是错误**，属于静默错误。
+- **修复**：①`open_segment()` 的 es 分支先查 `!sps_.empty() && !pps_.empty() && (!hevc || !vps_.empty())`，不齐 `return false` 等下一帧，只告警一次（`warned_no_param_sets_`）；`fmp4` 不重复这层，`Mp4Muxer::open()` 自己校验 extradata。②`close_segment(true)` 里 `commit && frames_ == 0` 降级成 abort：fmp4 走 `abort_and_remove()`，es/nv12 走 `close + unlink`，且不写 sidecar、不计 `segments_`。
+- **验证**：`vi → record(es)`（无 push、块上没编码包）只告警一次、不产文件、不崩；`push.enable=false` + `es` 两段都以 `00 00 00 01 40 01`（VPS）开头、各自 `ffmpeg -f hevc` 独立解码成功（TESTLOG §5.31 T6/T7）。
+- **为什么难发现**：①正向链路（摄像头 + push 正常）永远走不到这两个分支，只有「刚起就停」「上游缺包」才触发；②`rename` 成功 + 日志「录像分段完成」会让人认为一切正常；③`es` 段首用 `xxd` 看确实是形如 `00 00 00 01 40 01 …` 的 NAL，肉眼像对的，只有真解码才暴露。
+- **面试怎么讲**：讲成「**生产者对产物可用性负责**：文件系统的原子性只解决并发可见性，格式合法性必须由写文件的人自己守」。再引申两条通用判据：「提交前校验最小充分条件（参数集 / 帧数 / 字节数）」和「负向测试优先 —— 先证明不该产出的东西没产出，比证明能产出更早暴露判据缺失」。
+
+## 2.17 B17 · 磁盘不足时 4 s 刷 93 行日志：重试节奏被绑在帧上
+
+- **现象**（2026-11-30，`record` 新增 `nv12` 后自查）：`min_free_mb` 配成远大于剩余空间（`99999999`），跑 4 s 日志里出现 **93 行**一字不差的「磁盘剩余空间低于 min_free_mb…，暂停录像」，同时每帧一次 `statvfs` + `opendir`（`ListRecordings`）—— 1080p30 就是约 30 次/s；4 路并发则是 120 次/s，而且发生在磁盘本来就紧的时候。
+- **位置**：`module_record.cpp`：`run()` 每帧调 `prepare_segment()` → `prepare_segment()`（`:590-612`）→ `EnsureDir()` / `disk_has_room()`（`:1046-1066`）。
+- **根因原理**：失败处理写在「逐帧」的调用点上，于是**重试周期 = 帧周期**。这不只是「日志没限频」，而是「重试没有独立的时间基准」：帧驱动的重试，开销与日志量都随帧率线性增长。日志刷屏只是表象，真正的问题是**在资源紧张时放大 IO**（`statvfs` 要读文件系统元数据，`opendir` 要读目录）。
+- **修复**：`prepare_segment()` 入口加时间窗 —— `kIoRetryMs = 5000`（`:30`），失败时置 `io_retry_after_ms_ = now + kIoRetryMs`（`:601` / `:610`），窗内直接 `return false`，不 `statvfs`、不打日志；日志注明「5s 内不再重试」。实测同一场景从 **93 行降到 1 行**，恢复延迟上界仍是 5 s。
+  为什么不用「连续失败 N 次就停」：计数器方案的恢复延迟随帧率漂移（24fps 与 5fps 差 5 倍），且「失败一次」的代价只是少录一帧，不需要用 N 判定「真的坏了」——那是错误分类（可重试/不可重试）问题，不是限频问题。
+- **为什么难发现**：①功能看起来完全正常（录像确实停了、目录确实没建），只有日志量与系统调用量异常；②单帧看只是「一行日志」，要跑起来数行数才看得出是「帧率 × 时间」；③第一反应容易去「给日志加限频」—— 那只是把症状藏起来，`statvfs` 照样每帧跑。
+- **面试怎么讲**：「**重试的节奏必须独立于数据率**：给失败路径一个时间基准（退避窗口），才能同时钉住单次开销与恢复延迟；用计数器，恢复延迟会随帧率漂移。」再补一句「限频日志 ≠ 限频工作 —— 这是两个不同的修复对象」。
+
+## 2.18 B18 · `std::sort` 不稳定 + 秒级 `mtime`：保留策略删错段
+
+- **现象**（2026-11-30）：`segment_seconds=1` + `max_files=2` 跑出 12 段，删除顺序在多次运行间不一致；极端情况下先删掉**刚写完**的段、留下更旧的段（按 `ls -lt` 肉眼可验证）。
+- **位置**：`module_record.cpp`：比较器 `ByMtimeAsc()`（`:240-247`）+ 三个使用点 —— `apply_retention()`（`:1013`）、`disk_has_room()` 的删旧段循环（`:1058`）。
+- **根因原理**：`std::sort` **不保证等价元素相对顺序**；比较器只比 `mtime`，而 `mtime` 是**秒级**，`segment_seconds=1` 时同一秒天然有多段 → 比较器没有构成「全序」。等价类的顺序由算法内部实现（introsort 的划分/插入）与输入顺序共同决定，于是「按时间最旧」这个语义**在实现上根本没被表达**。而 `max_files` / 天数 / 磁盘水位的删除都依赖「第一个 = 最旧」这个假设。
+- **修复**：比较器补兜底键 —— `mtime` 相同则比 `path`（`ch0_YYYYmmdd_HHMMSS_001` 的字典序等于时间序），得到严格弱序下的**全序**；删除顺序确定且与真实时间一致。
+- **验证**：`max_files=2` + `segment_seconds=1` 跑 12 段，删除顺序严格最旧优先、`.json` 与视频成对删除、无孤儿（TESTLOG §5.31 T3）。
+- **为什么难发现**：①单次运行「看起来合理」（确实删了、确实剩 2 个），只有跑多次或刻意造同秒多段才暴露；②`std::sort` 的行为随元素数量与 libstdc++ 版本变化，属于「偶发不可复现」；③`stable_sort` 能缓解但**不修复** —— 它保的是输入顺序，而输入来自 `readdir`（本来无序），换个文件系统又乱。
+- **面试怎么讲**：「排序 + 按位置删」必须先问「比较器是不是全序」；等价元素不唯一时补一个确定性兜底键（时间戳 → 文件名/ID），比换 `stable_sort` 更正确，因为它让**语义**可验证而不是依赖实现细节。
+
 ## 3. 沉淀下来的排查方法论（比单个 bug 更值钱）
 
 | # | 手法 | 来自 | 一句话 |
@@ -526,6 +582,9 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 | M8 | **不要 `pkill -9` 硬件编码进程** | B6 | rkvenc 来不及释放 → `dmesg` 出现 `soft reset timeout`，之后持续报编码错误；要 SIGINT 优雅退出 |
 | M9 | **验证要覆盖稳态**，不只是"能出帧" | B3 | 池类资源问题只在长跑/高并发下暴露 |
 | M10 | **修好 A 要复查 B**：停止路径生效后，UAF 才浮出水面 | B1 | 生命周期类修复往往连带暴露下一层 |
+| M11 | **把重试节奏从数据率上摘下来** | B17 | 帧驱动的重试 = 开销随帧率涨；时间退避同时钉住「单次开销」与「恢复延迟」 |
+| M12 | **负向场景优先于正向场景** | B16 | 「不该产出的东西有没有产出」比「能不能产出」更容易暴露判据缺失 |
+| M13 | **排序后按位置删 ⇒ 先问比较器是否全序** | B18 | 等价元素不唯一时补确定性兜底键；`stable_sort` 只遮症状 |
 
 ## 4. 维护约定
 
@@ -533,5 +592,6 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 2. 案例小节固定顺序：**现象 → 位置 → 根因（原理）→ 修复 → 为什么难发现 → 面试怎么讲**。缺「根因原理」或「位置不到函数级」的，视为无效记录。
 3. 只写**已经实测确认**的根因；推测部分标注「待验证」。与 `TESTLOG.md` 的分工：本文讲**为什么**，TESTLOG 记**跑了什么、结果如何**。
 4. 本文不做进度跟踪 —— 未修问题在 `STATUS.md`（P0/P1 表），这里只收**已定案**案例（已修复或已定位待修均可）。
+5. **同一批提交里还要写面试文档**（用户 2026-11-30 明确要求）：在 `docs/interview/INTERVIEW.md` §4「深入问题」追加一题（或并入已有题目），固定四段 **现象 → 根因原理（到函数级位置）→ 解决措施（改了什么、为什么这么改）→ 面试怎么讲**。本文讲"为什么 + 定位"，面试文档讲"**怎么答 + 怎么修**"，两份不互相替代。
 
 

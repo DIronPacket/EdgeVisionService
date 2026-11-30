@@ -1,5 +1,5 @@
-#ifndef MOUDLE_VPSS_H
-#define MOUDLE_VPSS_H
+#ifndef MODULE_VPSS_H
+#define MODULE_VPSS_H
 
 #include "frame_buffer.h"
 #include "image_preprocessor.h" // pre::ImagePreprocessor / pre::PreprocessConfig

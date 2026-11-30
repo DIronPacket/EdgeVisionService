@@ -1,7 +1,7 @@
 # 多链路配置与服务内核设计（node.json + 进程级资源上提）
 
 > 状态：**设计提案，尚未实现**（本文不含代码改动）
-> 编写日期：2026-11-08 · 适用分支：`rk3588` · 基线提交：`7a2055b` + 工作树（含 `moudle_vpss`、`common/preprocess`）
+> 编写日期：2026-11-08 · 适用分支：`rk3588` · 基线提交：`7a2055b` + 工作树（含 `module_vpss`、`common/preprocess`）
 > 相关：[ARCHITECTURE.md](../ARCHITECTURE.md)（现状架构）· [STATUS.md](../STATUS.md)（P0/P1 清单）· [ROADMAP.md](ROADMAP.md)（WBS B「媒体框架收敛」）· [HANDOFF.md](../HANDOFF.md)（红线与构建）
 
 ---
@@ -9,7 +9,7 @@
 ## 0. 一页结论（TL;DR）
 
 1. **你的判断是对的，但不止媒体服务器一项。** 判据是三条：**① 进程内唯一 ② 跨通道共享 ③ 生命周期长于链路**。满足任意一条就不该由节点持有。按此筛出 **16 项**需上提的职责（见 §3），媒体服务器只是其中最典型的一项。
-2. **现状已经很危险**：ZLMediaKit 的 `mk_env_init2`、`g_server_map`（按端口做引用计数）、`mk_media` 注册表、`mk_stop_all_server()` **全都在 `zlm_push_server.cpp` 里是进程级静态态**，但生命周期却由 `PushNode::start()/stop()` 驱动（`moudle_push.cpp:30`、`52-56`）。也就是「进程级资源 + 节点级生命周期」的错配，加上 P0-6 的 key 不一致，导致 **停一路会泄漏一路；而修好后 `mk_stop_all_server()` 又会停掉全进程所有路** —— 两个方向都是错的，必须由 MediaServer 统一管引用计数。
+2. **现状已经很危险**：ZLMediaKit 的 `mk_env_init2`、`g_server_map`（按端口做引用计数）、`mk_media` 注册表、`mk_stop_all_server()` **全都在 `zlm_push_server.cpp` 里是进程级静态态**，但生命周期却由 `PushNode::start()/stop()` 驱动（`module_push.cpp:30`、`52-56`）。也就是「进程级资源 + 节点级生命周期」的错配，加上 P0-6 的 key 不一致，导致 **停一路会泄漏一路；而修好后 `mk_stop_all_server()` 又会停掉全进程所有路** —— 两个方向都是错的，必须由 MediaServer 统一管引用计数。
 3. **推荐路线：方案 A 落地 + 按方案 B 的形状设计接口**（§6）。方案 A（轻量装配层：`NodeConfigManager` + `MediaServer` + `NodeFactory` + `PipelineBuilder`）**3–5 人日**可跑通双链路；接口留好依赖注入的缝，稳定后平滑演进到方案 B（ServiceKernel 注入，节点不再摸单例），避免二次返工。方案 C（插件化 .so）/ 方案 D（多进程）当前不建议，但 D 是 4 路以上 + AI 场景的正确演进方向。
 4. **前置阻塞：P0-6 / P0-7 必须先修**（`zlm_rtsp_stop` 的 key 与注册不一致、`zlm_rtsp_onekey_start` 入参校验顺序错）。MediaServer 上提之后，这两个问题会从「泄漏」升级成「多路互踩」，必须先清掉。
 5. 迁移期 `config/push.json` 作为 v0 单链路格式被 `NodeConfigManager` 自动适配；**M1 验收后删除它（D8）**，此后只保留 `config/node.json`（v1，表达多链路与每节点独立配置）。
@@ -52,7 +52,7 @@
 
 | ID | 问题 | 决策 | 对方案的影响 |
 | --- | --- | --- | --- |
-| D1 | 目标通道数 / 帧率 | **4 路 × 30fps**。硬件摄像头只有 1 路，另 3 路用**本地 mp4 文件**当源 | 文件源是主要新增能力：**必须支持循环播放 + 分辨率适配**（当前 `read_frame` 到 EOF 直接返回 false，`moudle_vi.cpp:141-155` 会 1ms 空转、不再出帧）。池/队列/CPU 按 4 路重算（§11） |
+| D1 | 目标通道数 / 帧率 | **4 路 × 30fps**。硬件摄像头只有 1 路，另 3 路用**本地 mp4 文件**当源 | 文件源是主要新增能力：**必须支持循环播放 + 分辨率适配**（当前 `read_frame` 到 EOF 直接返回 false，`module_vi.cpp:141-155` 会 1ms 空转、不再出帧）。池/队列/CPU 按 4 路重算（§11） |
 | D2 | 是否需要"一路源 → 主码流 + 子码流" | **当前不需要**（解释见 §10.1）。架构上留口子：`pipelines[]` 里可以放多个 `push` 节点共用一路源 | 不触发 P0-5 引用计数的紧急需求 → P0-5 保持 M2（若将来做子码流，必须先修 P0-5 + VPSS 缩放） |
 | D3 | RTSP 端口策略 | **所有通道共用一个端口**，仅 `stream` 不同（`rtsp://ip:8550/live/ch0..ch3`） | `MediaServer` 单 server + 4 个 stream；`port` 上提到 `global.media.rtsp`，节点不再各自配端口 |
 | D4 | 采集设备 | 有硬件就独立；**当前 = 1 路 `/dev/video0` + 3 路文件** | `DeviceRegistry` 降级为 M2 的"防重复打开"；M1 用 `src` 字段区分 `dev:/dev/video0` 与 `file:/data/xx.mp4` |
@@ -71,16 +71,16 @@
 | --- | --- | --- | --- | --- |
 | 1 | ZLM 运行环境 `mk_env_init2` | `zlm_push_server.cpp` 内的静态 `g_env_ok`，**第一次 `onekey_start` 时懒初始化** | `zlm_push_server.cpp:73-77` | 进程级初始化藏在"起一路流"的 API 里；日志级别/线程数由 `mk_env_init2(4, <level>, LOG_CONSOLE, ...)` 的实参决定（**2026-11-15 起 `<level>` 默认 `4` = 只留 error**，可用环境变量 `EVS_ZLM_LOG_LEVEL` 覆盖，见 `docs/ops/COMMANDS.md` §2.6）；无显式关闭点 |
 | 2 | RTSP server（监听端口） | 静态 `g_server_map`，按端口引用计数 | `zlm_push_server.cpp:79-101` | 生命周期由"第一个/最后一个 PushNode"决定；`bind_ip` 从未赋值却参与 key 拼接 |
-| 3 | 流（`mk_media`） | **`PushNode::m_handle`** | `moudle_push.h:53`、`moudle_push.cpp:215-227` | 节点持有进程级资源 → 节点析构顺序决定服务是否泄漏 |
+| 3 | 流（`mk_media`） | **`PushNode::m_handle`** | `module_push.h:53`、`module_push.cpp:215-227` | 节点持有进程级资源 → 节点析构顺序决定服务是否泄漏 |
 | 4 | 停一路 / 停全部 | `zlm_rtsp_stop()` → 引用计数归零时 `mk_stop_all_server()` | `zlm_push_server.cpp:161-187`（`:184`） | `mk_stop_all_server()` 是**停全进程所有 RTSP 服务**；多路场景下停一路会打断其他路 |
 | 5 | 停止 key 不一致（P0-6） | `zlm_rtsp_stop` 用 `bind_ip + port`，注册时只用 `port` | `zlm_push_server.cpp:104` vs `:167`、`:181` | 找不到流直接 return → `mk_media` 不释放、`ref_cnt` 不归零 → 泄漏 |
 | 6 | 入参校验顺序（P0-7） | 既判断 `!out_code` 又写 `*out_code` | `zlm_push_server.cpp:66-70` | 传 `nullptr` 必崩 |
-| 7 | 编码器实例 | `PushNode::enc`（每节点一个 `MppEncoder`） | `moudle_push.h:56` | 归属正确（每路一个），但 **MPP 实例总数需要全局配额**，否则 4 路以上直接失败 |
+| 7 | 编码器实例 | `PushNode::enc`（每节点一个 `MppEncoder`） | `module_push.h:56` | 归属正确（每路一个），但 **MPP 实例总数需要全局配额**，否则 4 路以上直接失败 |
 | 8 | 内存池 | `MemManager` 单例 + `MemPool` 单例，块数/规格写死在构造函数 | `MemManager.cpp:5-8`（`ImgConfig{1920,1080,NV12,"nv12"}`）、`:13-48` | 多路不同分辨率无法表达；~~`FreeMem()` 不删 `FrameBuffer`（P0-9）→ 反复建链路必泄漏~~ **P0-9 已修（2026-11-10，`FreeMem()` 逐槽 `Release()` + `delete`，TESTLOG §5.13）**；仍剩 `capacity = w*h*3` 的 2× 过分配（STATUS §4.1 第 10 条） |
 | 9 | 节点耗时 | 每块的 `MemMeta` 挂 `NodeProfiler` | `MemManager.cpp:35` | 一条链路一份报表是合理的；但**多路共用一个池时，块会被多路串用**（取决于 P0-5 引用计数），报表会互相污染 |
-| 10 | 采集设备 | `ViNode::run()` 里硬编码 `/dev/video0:640:480:NV12:30` + `CAPTURE_V4L2` | `moudle_vi.cpp:104-106` | 两路必然抢同一设备（V4L2 独占 open 会 EBUSY）；且 P0-2 明确指出 x86 下工厂返回 `nullptr` |
-| 11 | 采集参数来源 | `ViNode::set_data` **只认 `"push"` 段**，从里面读 `width/height/fps` | `moudle_vi.cpp:61-67`、`:73-75` | vi 与 push 靠"读同一段"隐式耦合；多链路必须让 vi 有自己的段 |
-| 12 | 节点配置段 | push 认 `"push"`、print 认 `"print"`、vpss 认 `"vpss"` | `moudle_push.cpp:127-131`、`moudle_print.cpp:55-60`、`moudle_vpss.cpp:123-128` | 同一段被多路共享时无法"每路不同端口/码率" |
+| 10 | 采集设备 | `ViNode::run()` 里硬编码 `/dev/video0:640:480:NV12:30` + `CAPTURE_V4L2` | `module_vi.cpp:104-106` | 两路必然抢同一设备（V4L2 独占 open 会 EBUSY）；且 P0-2 明确指出 x86 下工厂返回 `nullptr` |
+| 11 | 采集参数来源 | `ViNode::set_data` **只认 `"push"` 段**，从里面读 `width/height/fps` | `module_vi.cpp:61-67`、`:73-75` | vi 与 push 靠"读同一段"隐式耦合；多链路必须让 vi 有自己的段 |
+| 12 | 节点配置段 | push 认 `"push"`、print 认 `"print"`、vpss 认 `"vpss"` | `module_push.cpp:127-131`、`module_print.cpp:55-60`、`module_vpss.cpp:123-128` | 同一段被多路共享时无法"每路不同端口/码率" |
 | 13 | 装配逻辑 | 手写 3 个节点 + 3 行 `set_data` + 2 行 `link_to` + 3 行 `start` | `main_node.cpp:48-85` | 加一条链路要改代码；末端 `while(1)` 死循环（P1-16）导致后面 stop 永不执行 |
 | 14 | 配置加载 | `main_node.cpp::load_push_config` 查 3 个候选路径 | `main_node.cpp:19-39` | 只读一份；无校验（写错字段静默用默认值） |
 | 15 | 日志 | `printf` / `std::cout` / `std::cerr` 混用，无通道前缀 | 全局 | 多路日志无法区分来源，现场排障基本失效（STATUS §4.3） |
@@ -185,7 +185,7 @@ config/node.json
    zlm_push_server.cpp（原有 C 封装，**不改**，由 MediaServer 内部调用）
 ```
 
-**依赖方向检查（N1）**：`common` ← `pipeline` → `platform`。`MediaServer` 必须放 `platform`：它的实现要 `#include <ZLMediaKit/mk_media.h>`；`pipeline/moudle_push` 只 include `media_server.h`（纯 C++ 接口），不再直接 include `zlm_push_server.h`。
+**依赖方向检查（N1）**：`common` ← `pipeline` → `platform`。`MediaServer` 必须放 `platform`：它的实现要 `#include <ZLMediaKit/mk_media.h>`；`pipeline/module_push` 只 include `media_server.h`（纯 C++ 接口），不再直接 include `zlm_push_server.h`。
 
 > 反例警告：**不要**把 `MediaServer` 放 `common`。否则 `common_api` 要链接 `rtsp`，所有 `target_link_libraries(* common_api)` 的目标（含 `platform`）都会被 ZLM 的依赖链拖进来，形成环。
 
@@ -195,7 +195,7 @@ config/node.json
 | --- | --- | --- | --- | --- |
 | `NodeConfigManager` | `src/common/configmgr/{node_config.h,node_config_manager.h,node_config_manager.cpp}` | 读 `node.json`；校验（缺 `type`/重名/端口冲突/设备冲突）；默认值合并；把节点配置包成 `{"<seg>":cfg}` 后交给 `set_data`；v0 `push.json` 自动适配 | `json.hpp` | M1 |
 | `MediaServer` | `src/platform/media_server/{media_server.h,media_server.cpp}` | `mk_env_init2` 只做一次；RTSP 端口引用计数；`open_stream`/关闭；`Stream` RAII；`shutdown()` | `zlm_push_server.h` | M1 |
-| `NodeFactory` | `src/pipeline/node_factory.{h,cpp}` | `type` → 节点实例（注册表 `map<string, Creator>`） | 各 `moudle_*` | M1 |
+| `NodeFactory` | `src/pipeline/node_factory.{h,cpp}` | `type` → 节点实例（注册表 `map<string, Creator>`） | 各 `module_*` | M1 |
 | `PipelineBuilder` | `src/pipeline/pipeline_builder.{h,cpp}` | 遍历配置建链、连线、启停顺序、失败清理 | `NodeFactory` + `NodeConfigManager` | M1 |
 | `Logger` | `src/common/log/{logger.h,logger.cpp}` | 级别 + 通道前缀 + 限流 | 无 | M1 最小 / M2 完善 |
 | `DeviceRegistry` | `src/platform/device/device_registry.{h,cpp}` | `/dev/videoX` 独占登记，冲突即报错 | 无 | M2 |
@@ -296,7 +296,7 @@ typedef std::shared_ptr<PipelineNode> (*NodeCreator)();
 class NodeFactory {
 public:
   static NodeFactory &getInstance();
-  bool register_type(const std::string &type, NodeCreator c);     // M1 在各 moudle 的 cpp 里静态注册
+  bool register_type(const std::string &type, NodeCreator c);     // M1 在各 module 的 cpp 里静态注册
   std::shared_ptr<PipelineNode> create(const std::string &type);  // 未知类型 → nullptr + 告警
 };
 ```
@@ -378,7 +378,7 @@ public:
 
 **给 `set_data` 的字符串长什么样**：builder 把 `{"type":"push","config":{...}}` 包成 `{"push": {...}}`（段名映射 `vi→"vi"`、`vpss→"vpss"`、`push→"push"`、`print→"print"`）。这样**所有节点的 `set_data` 一行都不用改**——它们本来就在找自己的段。
 
-唯一要动的节点是 `ViNode`：它现在只认 `"push"` 段（`moudle_vi.cpp:61-67`）。改动是"优先读 `vi` 段，没有则退回 `push` 段"，向后兼容，约 6 行。
+唯一要动的节点是 `ViNode`：它现在只认 `"push"` 段（`module_vi.cpp:61-67`）。改动是"优先读 `vi` 段，没有则退回 `push` 段"，向后兼容，约 6 行。
 
 ### 5.5 装配时序（`main_node.cpp` 变成什么样）
 
@@ -453,11 +453,11 @@ int main(int argc, char **argv) {
 | T1 | 修 **P0-6**（`zlm_rtsp_stop` 的 stream/server key 与注册一致）与 **P0-7**（`onekey_start` 入参校验顺序） | `zlm_push_server.cpp` 小改 | 0.5 | — | 起一路→停一路，`g_stream_map`/`g_server_map` 均为空；重复 start/stop 10 次无泄漏 |
 | T2 | 新增 `common/configmgr`（`node_config.h` + `node_config_manager.{h,cpp}`），含 v0 适配与校验 | 新模块 + `common/CMakeLists.txt` | 1 | — | 给 4 份样例配置（v1 正常 / 缺 type / 重名 / 端口冲突）能正确接受与拒绝，错误信息带字段路径 |
 | T3 | 新增 `config/node.json`（4 路：ch0 = `dev:/dev/video0`，ch1~ch3 = 3 个 mp4 + `loop:true`） | 配置文件 | 0.2 | T2 | 用 v1 跑起来与 v0 单路现象一致 |
-| T4 | 新增 `platform/media_server`，把 `mk_env_init2`/端口/流注册/关闭收敛进去；`PushNode` 改为持 `shared_ptr<Stream>` | 新模块 + `moudle_push.{h,cpp}` 改 | 1.5 | T1 | PushNode 里不再出现 `zlm_rtsp_onekey_start`/`zlm_rtsp_stop`；两路并跑、停一路另一路不断流 |
+| T4 | 新增 `platform/media_server`，把 `mk_env_init2`/端口/流注册/关闭收敛进去；`PushNode` 改为持 `shared_ptr<Stream>` | 新模块 + `module_push.{h,cpp}` 改 | 1.5 | T1 | PushNode 里不再出现 `zlm_rtsp_onekey_start`/`zlm_rtsp_stop`；两路并跑、停一路另一路不断流 |
 | T5 | 新增 `pipeline/node_factory` + `pipeline/pipeline_builder` | 新模块 + CMake | 1 | T2,T4 | 未知 type 报错；节点顺序错（无末端节点）报错 |
 | T6 | 重写 `main_node.cpp`：config → 进程级资源 → builder → SIGINT 优雅退出 | main 改写 | 0.5 | T5 | Ctrl+C 后 `stop_all` 执行、`FreeMem` 执行、进程 0 退出 |
-| T7 | `ViNode` 支持 `vi` 段（优先 `vi`，退回 `push`）+ `src` 前缀解析（`dev:` / `file:` / 网络流）+ 按前缀选 `CAPTURE_V4L2` / `CAPTURE_FFMPEG`（顺带解决 `CAPTURE_V4L2` 与 `/dev/video0` 双硬编码，P0-2） | `moudle_vi.cpp` 小改 | 0.7 | T2 | 老 `push.json` 行为不变；`dev:/dev/video0` 与 `file:/data/sample1.mp4` 两种源都能出帧 |
-| **T7b** | **文件源循环播放 + 缩放适配**（新增，D1 带来）：`FfmpegCapture` 增加 `loop`（EOF → `av_seek_frame(0)` + `avcodec_flush_buffers`）与按 `set_output_size()` 缩放（`transfer_frame` 用目标尺寸建 sws）；`ViNode` 把 `loop` 透传下去 | `ffmpeg_capture.{h,cpp}` + `moudle_vi.cpp` | 1 | T7 | 3 路 mp4 连续跑 30 分钟不断流、不空转；720p 文件能缩放到 1080p 输出 |
+| T7 | `ViNode` 支持 `vi` 段（优先 `vi`，退回 `push`）+ `src` 前缀解析（`dev:` / `file:` / 网络流）+ 按前缀选 `CAPTURE_V4L2` / `CAPTURE_FFMPEG`（顺带解决 `CAPTURE_V4L2` 与 `/dev/video0` 双硬编码，P0-2） | `module_vi.cpp` 小改 | 0.7 | T2 | 老 `push.json` 行为不变；`dev:/dev/video0` 与 `file:/data/sample1.mp4` 两种源都能出帧 |
+| **T7b** | **文件源循环播放 + 缩放适配**（新增，D1 带来）：`FfmpegCapture` 增加 `loop`（EOF → `av_seek_frame(0)` + `avcodec_flush_buffers`）与按 `set_output_size()` 缩放（`transfer_frame` 用目标尺寸建 sws）；`ViNode` 把 `loop` 透传下去 | `ffmpeg_capture.{h,cpp}` + `module_vi.cpp` | 1 | T7 | 3 路 mp4 连续跑 30 分钟不断流、不空转；720p 文件能缩放到 1080p 输出 |
 | **T10a** | **池块数 + 队列深度 + 每路配额可配**（4 路的硬前提，§11.2 / R13 / §11.6，**D9 = 方案 A**）：`MemInit(size)` 的 50（`MemManager.h:21`）与 `MemQueue::InitQueue(name, 20)` 的 20（`MemPool.h:73`）改从 `global.pool.blocks` / `global.pool.queue_depth` 读，默认 64 / 8；新增 `global.pool.quota_per_channel`（每路最多同时占块数，`channel → inflight` 计数，超限**只丢该路**）；输出 `free/total`、每路 `inflight`、`drop_pool_empty` / `drop_quota` 两类计数 | `MemManager.{h,cpp}` + `MemPool.{h,cpp}`（**不改分配逻辑、不按 profile 分组**）+ configmgr | 1.5 | T2 | 4 路跑 10 分钟池不枯竭、丢帧率 < 1%；`blocks` 故意配成 8 能观察到明确丢帧告警；`quota_per_channel` 故意配成 2 时**只有该路丢帧、其他路正常**；`free + Σinflight == total` 恒成立 |
 | T8 | 回归与文档；**删除 `config/push.json` 与 v0 适配代码**（D8），文档全量改指 `node.json` | STATUS/ARCHITECTURE/HANDOFF/README + 删文件 | 0.8 | T1–T7b | 4 路跑 10 分钟无丢块/泄漏；仓库里不再有 `push.json` 引用 |
 
@@ -473,7 +473,7 @@ int main(int argc, char **argv) {
 8. 上述每条验收都在 **`docs/history/TESTLOG.md`** 留有对应记录：每个 Tn 完成时写一条 L2（命令 + 结果摘要 + 结论 + 未做项），M1 收尾写 L3；**没有记录的项不算通过**（记录粒度见该文档 §1）。
 
 
-**回滚点**：M1 全程只新增文件 + `main_node.cpp` 改写 + `moudle_push`/`moudle_vi` 小改。回滚 = `git revert` main 与 push 的两个 commit，或临时用 `config/push.json` + 旧装配分支。
+**回滚点**：M1 全程只新增文件 + `main_node.cpp` 改写 + `module_push`/`module_vi` 小改。回滚 = `git revert` main 与 push 的两个 commit，或临时用 `config/push.json` + 旧装配分支。
 
 ### 7.2 M2（P1，5–8 人日）——"多路真正稳定"
 
@@ -515,7 +515,7 @@ int main(int argc, char **argv) {
 | R12 | **`capacity` 边界（1088 高）** | `transfer_frame` 要求 `capacity ≥ stride*h*1.5`，`stride=((w+127)/128)*128`。1920×1080 → 3,110,400 B 刚好等于池块容量；若文件是 **1920×1088**（编码器常见对齐）→ 需 3,133,440 B，**每帧都会因 capacity 不足失败** | 池块按 `h 向上取偶 + 128 对齐` 分配；或 T7b 里对 `capacity` 不足打印一次明确错误（现在每帧都打） |
 | R13 | **4 路时池块数与队列深度不匹配** | 队列深度默认 20/路 → 最坏 4×20=80 块需求 > 池 50 块；即使 drop-oldest 生效，突发时会大面积丢帧 | 池块数按 `路数×(队列深度+2)` 给默认值（4×(8+2)=40，取 64 留余量）；`node.json` 里 `pool.blocks` 可调（T10） |
 | R14 | **3 路软解 CPU** | mp4 走 `avcodec` 软解 + `sws_scale`，1080p30 单路约 1 核；3 路 + 1 路 V4L2 + 4 路 MPP 编码，RK3588 8 核（4×A76+4×A55）可能接近饱和 | 文件源优先用 **720p**；必要时上 MPP 硬解（但 `rk_mpp_decoder` 当前是草稿且 P0-8 会崩，不要顺手启用） |
-| R15 | **每帧 `fflush(stdout)`** | `moudle_push.cpp:200` 每帧 flush；4 路 120 帧/秒 × 4 = 480 次/s，虽不致命但会放大 ZLM 全局锁（P1-14）的抖动 | M2 与 Logger 一起处理（分级 + 限流），M1 不动（红线：不做范围外顺手修） |
+| R15 | **每帧 `fflush(stdout)`** | `module_push.cpp:200` 每帧 flush；4 路 120 帧/秒 × 4 = 480 次/s，虽不致命但会放大 ZLM 全局锁（P1-14）的抖动 | M2 与 Logger 一起处理（分级 + 限流），M1 不动（红线：不做范围外顺手修） |
 
 
 ---
@@ -625,7 +625,7 @@ int main(int argc, char **argv) {
 ### 11.3 丢帧与延迟表现（4 路时的预期）
 
 - 队列满的策略是 drop-oldest → 表现为画面偶尔跳帧，**不会累积延迟**（这是好事，直播场景正确取舍）。
-- 文件源天然"想读多快就读多快"，但 `ViNode` 每帧按 `frame_duration` 睡眠节流（`moudle_vi.cpp` 里的 fps 控制）→ mp4 被自动限制到 30fps，不会一次抽干池子。
+- 文件源天然"想读多快就读多快"，但 `ViNode` 每帧按 `frame_duration` 睡眠节流（`module_vi.cpp` 里的 fps 控制）→ mp4 被自动限制到 30fps，不会一次抽干池子。
 - 反例：若 `fps` 配置成了 0 或很大（如 1000），节流失效 → 3 路文件源会瞬间把池抽干并疯狂丢帧。**T2 配置校验必须拒绝 `fps<=0` 和离谱值**。
 
 ### 11.4 M1 板端实测项与建议阈值（验收第 6 条用这张表）
@@ -784,8 +784,8 @@ int main(int argc, char **argv) {
 | 新增 | `src/pipeline/node_factory.h` / `.cpp` | `type` → 节点 |
 | 新增 | `src/pipeline/pipeline_builder.h` / `.cpp` | 建链/连线/启停 |
 | 改 | `src/pipeline/CMakeLists.txt` | 加 `.cpp` 与 include |
-| 改 | `src/pipeline/moudle_push/moudle_push.h` / `.cpp` | `ZlmServerStreamHandle` → `std::shared_ptr<MediaServer::Stream>`；删 `init_zlm_push` 里的 onekey_start |
-| 改 | `src/pipeline/moudle_vi/moudle_vi.cpp` | 优先 `vi` 段、`src` 从配置读（保留 `push` 段兼容） |
+| 改 | `src/pipeline/module_push/module_push.h` / `.cpp` | `ZlmServerStreamHandle` → `std::shared_ptr<MediaServer::Stream>`；删 `init_zlm_push` 里的 onekey_start |
+| 改 | `src/pipeline/module_vi/module_vi.cpp` | 优先 `vi` 段、`src` 从配置读（保留 `push` 段兼容） |
 | 改 | `src/main/test/main_node.cpp` | 改成 config → 资源 → builder → 信号 → 有序退出 |
 | 改 | `src/main/CMakeLists.txt` | 若 `testnode` 需链 `common_api`/`platform_api`（编译期验证） |
 | 改 | `docs/STATUS.md`、`docs/HANDOFF.md`、`docs/ARCHITECTURE.md`、`README.md` | 回写现状、目录地图、配置说明 |

@@ -1,4 +1,4 @@
-#include "moudle_push.h"
+#include "module_push.h"
 #include "MemPool.h"
 #include "block_profiler.h"
 #include <cctype>
@@ -25,6 +25,21 @@ void PushNode::start()
 {
   if (running_.exchange(true))
     return;
+
+  // 下游有录制节点时才把码流另存一份（无录制节点时零额外开销）
+  publish_encoded_ = false;
+  for (std::list<PipelineNode *>::const_iterator it = next_nodes_.begin();
+       it != next_nodes_.end(); ++it)
+  {
+    if (*it && (*it)->wants_encoded_packet())
+    {
+      publish_encoded_ = true;
+      break;
+    }
+  }
+
+  // 回调与 ZLM 无关：只录像不推流（enable=false）时也必须拿到码流
+  enc.set_encode_callback(sendFrame, this);
 
   // 1. 初始化 ZLM
   init_zlm_push();
@@ -182,7 +197,20 @@ void PushNode::sendFrame(const uint8_t *pkt_data, size_t pkt_len,
   // user_arg 传的是 PushNode 实例：句柄与时间戳步长都要按实例取，不能放全局
   PushNode *self = static_cast<PushNode *>(user_arg);
   // printf("send frame:  handle:%p  pkt_len:%d \n",handle,pkt_len);
-  if (!self || !self->m_handle || pkt_len == 0)
+  if (!self || pkt_len == 0)
+    return;
+
+  // 先攒本帧码流：一帧可能由多个 MPP packet 组成，录制节点要的是完整一帧
+  if (self->publish_encoded_)
+  {
+    self->pending_encoded_.insert(self->pending_encoded_.end(), pkt_data,
+                                  pkt_data + pkt_len);
+    self->pending_codec_ = type;
+    self->pending_pts_us_ = pts_us;
+  }
+
+  // 没有 RTSP 服务（enable=false / 端口被占）时只发布不上推
+  if (!self->m_handle)
     return;
   ZlmFrameCodec codingType = (type == CodingType::VIDEO_CodingH264)
                                  ? ZLM_FRAME_VIDEO_H264
@@ -235,6 +263,7 @@ void PushNode::run()
     // printf("############# pushnode getBlock 1:%p \n", block);
     if (!block)
       continue;
+    pending_encoded_.clear();
     FrameBuffer *fb = block->_memMeta->data<FrameBuffer *>("nv12");
     if (fb)
     {
@@ -275,6 +304,8 @@ void PushNode::run()
           // 先写结束时间戳，避免本帧在本节点一直显示 running
           if (profiler)
             profiler->end(m_name);
+          // 本帧没有码流也要发空包，避免下游读到上一帧残留在块上的包
+          publish_encoded_packet(block, fb);
           // 取块必有归还，失败分支同样要 release
           m_queue.release(block);
           continue;
@@ -294,9 +325,32 @@ void PushNode::run()
 
       // std::this_thread::sleep_for(std::chrono::milliseconds(800));
     }
+    // 把本帧编码包挂到块上（无录制下游时该函数直接返回）
+    publish_encoded_packet(block, fb);
     push_input_pipe(block);
     // 终点节点，用完还回池子
     m_queue.release(block);
     fflush(stdout);
   }
+}
+
+// 把 pending_encoded_ 里攒好的本帧码流挂到块的 "encoded" 槽位。
+// 无码流时也挂一个空包：块是循环复用的，不覆盖会让下游读到上一帧残留在槽位里的包。
+void PushNode::publish_encoded_packet(pool::MemBlock *block, FrameBuffer *fb)
+{
+  if (!publish_encoded_ || !block || !block->_memMeta)
+    return;
+
+  EncodedPacket *pkt = new EncodedPacket();
+  pkt->data.swap(pending_encoded_); // 转移所有权，不再多拷一次
+  pending_encoded_.clear();
+  pkt->codec = pending_codec_;
+  pkt->pts_us = pending_pts_us_;
+  pkt->width = fb ? fb->width : width_;
+  pkt->height = fb ? fb->height : height_;
+  pkt->fps = fps_;
+  pkt->keyframe = AnnexBHasIdr(pkt->data.data(), pkt->data.size(), pkt->codec);
+
+  // 槽位即所有权：同名覆盖时旧包由 MemMeta 释放；下游只读不删
+  block->_memMeta->set_ptr<EncodedPacket *>("encoded", pkt);
 }

@@ -34,7 +34,7 @@ bool PipelineBuilder::is_source_type(const std::string &type) {
 }
 
 bool PipelineBuilder::is_sink_type(const std::string &type) {
-  return type == "push" || type == "print";
+  return type == "push" || type == "print" || type == "record";
 }
 
 bool PipelineBuilder::check_order(const evs::config::PipelineDesc &d,
@@ -64,7 +64,7 @@ bool PipelineBuilder::check_order(const evs::config::PipelineDesc &d,
   if (!is_sink_type(d.nodes.back().type)) {
     std::ostringstream oss;
     oss << d.nodes.back().path << ".type: 链路没有末端节点 —— 最后一个节点必须是"
-        << "输出终点（push 或 print），实际是 \"" << d.nodes.back().type
+        << "输出终点（push / print / record），实际是 \"" << d.nodes.back().type
         << "\"（数据到这儿没人消费，块不会归还内存池）";
     err = oss.str();
     return false;

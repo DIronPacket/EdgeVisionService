@@ -1,5 +1,5 @@
-#ifndef MOUDLE_PRINT_H
-#define MOUDLE_PRINT_H
+#ifndef MODULE_PRINT_H
+#define MODULE_PRINT_H
 
 #include "pipeline_node.h"
 #include <atomic>

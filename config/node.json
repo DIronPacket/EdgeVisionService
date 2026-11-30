@@ -20,7 +20,7 @@
     "1) vi.width / vi.height 要与 mp4 文件的实际分辨率一致，并同步改该路的 push.width / push.height。",
     "   当前 FfmpegCapture 不做缩放（transfer_frame 里源尺寸=目标尺寸），vi 与 push 尺寸不一致会花屏。",
     "   （缩放能力由 M1 的 T7b 补上，做完后 vi.width/height 才可以任意写目标尺寸。）",
-    "   同理 vi.fps 要与文件实际帧率一致：PushNode 用 fps 计算推流时间戳间隔（1000000/fps，moudle_push.cpp:161），",
+    "   同理 vi.fps 要与文件实际帧率一致：PushNode 用 fps 计算推流时间戳间隔（1000000/fps，module_push.cpp:161），",
     "   配得比实际高会让播放端时间戳走快、看起来加速。本机 test1~3.mp4 实测 23.976fps → 写 24（误差 0.1%）。",
     "2) 文件源请保留 \"loop\": true，否则 mp4 播完（几分钟）后该路不再出帧、静默停摆。",
     "   摄像头源（dev:）不需要 loop。",
@@ -100,6 +100,23 @@
             "bitrate_kbps": 4096,
             "gop": 30,
             "stream": "ch0"
+          }
+        },
+        {
+          "type": "record",
+          "_comment": "录像三种 format（config 里选）：fmp4（默认，编码流 → 可播 .mp4 分段，每关键帧一个分片，掉电最多丢当前分片）| es（编码流原样落 Annex-B 裸流 .h265/.h264，零封装开销，段首自带 VPS/SPS/PPS，但无时间戳/索引、不能拖进度）| nv12（原始帧 .nv12 + 同名 .json 元数据，不经编码器，1080p30 ≈ 93 MB/s，只适合短时留存/算法回灌）。fmp4/es 的段首必须是 IDR（实际段长 = 不小于 segment_seconds 的整数个 GOP），nv12 到点直接按帧切段；编码类型跟随 push.codec。三种格式共用 .tmp → fsync → rename 与 max_files / retention_days / min_free_mb。",
+          "name": "rec",
+          "config": {
+            "enable": false,
+            "format": "fmp4",
+            "dir": "recordings",
+            "stream": "ch0",
+            "segment_seconds": 300,
+            "max_files": 0,
+            "retention_days": 7,
+            "min_free_mb": 512,
+            "min_free_mem_percent": 20,
+            "min_free_mem_mb": 0
           }
         },
         {

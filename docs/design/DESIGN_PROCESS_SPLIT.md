@@ -43,7 +43,7 @@ src/
 │       ├── mqtt_client.h/.cpp  # ★通信类本体：封装 libmosquitto，pimpl 隐藏 C 类型
 │       └── CMakeLists.txt      # add_library(comm_api ${MODULE_LIB_TYPE} ...)
 ├── platform/                   # 平台后端 → platform_api（不动）
-├── pipeline/                   # 媒体处理流水线节点 → pipeline_api（不动，moudle_* 保留原拼写）
+├── pipeline/                   # 媒体处理流水线节点 → pipeline_api（节点目录 module_*，与源文件同名）
 │
 ├── media/                      # ★进程 1：媒体处理服务
 │   ├── main.cpp                # 由 src/main/test/main_node.cpp 迁入
@@ -115,7 +115,7 @@ src/upgrade/ ──依赖──▶ src/media/pipeline/
 rtsp ──(BUILD_RTSP_MODULE=ON)──▶ platform_api(INTERFACE) ──PUBLIC──▶ pipeline_api ──▶ 可执行文件
 ```
 
-`src/platform/CMakeLists.txt:18` 的注释已写明：这条链断一次，`moudle_push`/`moudle_vi` 立即编译失败（历史坑见 `docs/history/TESTLOG.md` §5.18）。搬家要改 `src/CMakeLists.txt`、`pipeline/CMakeLists.txt` 里 `${PROJECT_SOURCE_DIR}/src/pipeline`、4 个 `moudle_*` 的相对路径，改完必须换新构建目录全量验证 —— 成本真实、收益为零。
+`src/platform/CMakeLists.txt:18` 的注释已写明：这条链断一次，`module_push`/`module_vi` 立即编译失败（历史坑见 `docs/history/TESTLOG.md` §5.18）。搬家要改 `src/CMakeLists.txt`、`pipeline/CMakeLists.txt` 里 `${PROJECT_SOURCE_DIR}/src/pipeline`、4 个 `module_*` 的相对路径，改完必须换新构建目录全量验证 —— 成本真实、收益为零。
 
 ### 3.4 判断规则（以后加目录直接套）
 

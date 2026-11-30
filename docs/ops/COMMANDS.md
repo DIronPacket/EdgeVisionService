@@ -109,6 +109,29 @@ make distclean FORCE=1                 # 删整个 out/（未加 FORCE=1 时直�
 
 ⚠️ `clean` 之所以不 `rm -rf`：构建目录里的 `run.sh` 是手写、不入库的脚本（HANDOFF §1.5），`rm -rf` 会连它一起删。彻底重来才用 `distclean FORCE=1`。
 
+**录像产物清理（`record` 节点）**
+
+```bash
+make delete-record                                # 删 out/recordings（分段 + nv12 的 .json + 残留 .tmp）
+make delete-record REC_DIR=/abs/path/recordings   # 清别的位置（record.dir 配到绝对路径时）
+make info | grep REC_DIR                          # 先看目标目录当前有几个文件 / 多大
+```
+
+**落盘位置**：`record` 节点写到「**进程 cwd** / config 里的 `record.dir`」，不是源码目录。`make run-media` / `make run-all` 都在 `out/` 里起进程 → 默认 `out/recordings`；若从仓库根直接跑 `./out/bin/evs_media config/node.json` 则不落 `out/`（本目标只在检测到仓库根 `recordings/` 时**提示**，不替你删）。
+
+**为什么敢 `rm -rf`**：目录里全是产物（`.mp4` / `.h264` / `.h265` / `.nv12` + nv12 的 `.json` + 掉电/崩溃残留的 `.tmp`），删掉不影响构建与配置，下次开录时 `RecordNode` 自动重建目录。`REC_DIR="" | "/" | "." | ".."` 时直接拒绝执行（防误删）。
+
+✅ 实测（2026-11-30，`out/bin/evs_media` 真实录 1 段 → 清理）：
+
+```text
+delete-record: out/recordings 共 1 个文件 / 2.4M，例如：
+    out/recordings/ch0_20261130_154523.mp4
+delete-record: 已删除目录（下次开录时 RecordNode 自动重建）     # RC=0，目录已消失
+delete-record: 没有 out/recordings，无需删除                    # 再跑一次，幂等 RC=0
+delete-record: REC_DIR='/' 非法，拒绝执行                       # 守卫 RC=2
+```
+
+
 **编译期反证（验证「该编不过的确实编不过」）**
 
 ```bash

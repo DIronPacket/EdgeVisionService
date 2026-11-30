@@ -1,10 +1,11 @@
 #include "node_factory.h"
 
-// 内置节点的实现（本文件是唯一 include 全部 moudle 头的地方）
-#include "moudle_print.h"
-#include "moudle_push.h"
-#include "moudle_vi.h"
-#include "moudle_vpss.h"
+// 内置节点的实现（本文件是唯一 include 全部 module 头的地方）
+#include "module_print.h"
+#include "module_push.h"
+#include "module_vi.h"
+#include "module_vpss.h"
+#include "module_record.h"
 
 #include <iostream>
 #include <sstream>
@@ -17,6 +18,7 @@ std::shared_ptr<PipelineNode> CreateVi() { return std::make_shared<ViNode>(); }
 std::shared_ptr<PipelineNode> CreateVpss() { return std::make_shared<VpssNode>(); }
 std::shared_ptr<PipelineNode> CreatePush() { return std::make_shared<PushNode>(); }
 std::shared_ptr<PipelineNode> CreatePrint() { return std::make_shared<PrintNode>(); }
+std::shared_ptr<PipelineNode> CreateRecord() { return std::make_shared<RecordNode>(); }
 
 } // namespace
 
@@ -34,6 +36,7 @@ void NodeFactory::register_builtin() {
   register_type("vpss", &CreateVpss);
   register_type("push", &CreatePush);
   register_type("print", &CreatePrint);
+  register_type("record", &CreateRecord);
 }
 
 bool NodeFactory::register_type(const std::string &type, NodeCreator creator) {

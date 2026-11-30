@@ -70,7 +70,7 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 ## 5. 红线摘要（全文见 [docs/HANDOFF.md](docs/HANDOFF.md) §2，违反即错误交付）
 
 1. **C++14**：不用 `std::any` / `if constexpr` / 结构化绑定等 C++17+ 特性。
-2. 不引入 `install/` 里没有的新第三方库；不重命名既有目录（`moudle_*` 保持原样）。
+2. 不引入 `install/` 里没有的新第三方库；不顺手重命名既有目录（改名要作为独立任务，规则见 `docs/HANDOFF.md` §2.2 / §2.7）。
 3. 内存池取块（`acquire` / `getBlock`）之后，**所有失败分支都必须 `release`**。
 4. 不提交 `out/`、`build/`、`install/`、`3rdparty/`、`.vscode/`；不 `git push --force`、不 `git reset --hard`、不碰 `main`。
 5. **`git push` 之前必须先问用户**（2026-11-14 起）：先报「要推哪几笔 + 哪个分支 + 哪些文件」，得到明确同意才推。

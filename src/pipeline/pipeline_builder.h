@@ -78,7 +78,7 @@ public:
   // 不要在别处再抄一遍规则。err 为带字段路径的失败原因。
   static bool check_order(const evs::config::PipelineDesc &d, std::string &err);
   static bool is_source_type(const std::string &type); // "vi"
-  static bool is_sink_type(const std::string &type);   // "push" / "print"
+  static bool is_sink_type(const std::string &type);   // "push" / "print" / "record"
 
   // ---- 诊断计数（build_all 每次调用前清零）----
   int built_count() const { return built_; }

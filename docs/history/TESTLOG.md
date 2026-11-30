@@ -96,6 +96,7 @@
 | 2026-11-15 | 升级进程真实配置冒烟 + T6 回归 | `make run-upgrade ARGS="--status"` → `rc=0`：`../config/upgrade.json` 解析成功；`/opt/edgevision` 无写权限 → 打 `目录布局不完整 … 状态将不持久化` 后继续；打印 `OpenSSL 编译期/运行期 = 3.5.4`（头库一致）+ 槽位/状态/水位全字段；`run_t6_comm.sh` 复跑仍 43 项 PASS | ✅ 通过（非 root 降级路径符合预期） |
 | 2026-11-15 | **三进程开机自启**（`scripts/deploy/` 5 个 unit + `install.sh`）+ 通信协议设计稿 `DESIGN_IPC.md` | `bash -n install.sh` rc=0；`install.sh install --dry-run` → 5/5 unit 渲染成功、`systemd-analyze verify` **0 条项目相关告警**（systemd 249，1 行系统 unit 权限噪音被过滤）；修正 `StartLimit*` 必须在 `[Unit]`（放 `[Service]` 实测告警 `Unknown key`）；**未执行真实安装**（需 sudo，属运维动作）；设计稿明确「未落代码」（见 5.26） | ✅ 通过（产物就绪，未实装） |
 | 2026-11-15 | **`make run-all`：三进程一键起停**（`scripts/run/run-all.sh` + `make run-all` / `make logs`） | `bash -n` rc=0；`make -n run-all` 展开为 `bash scripts/run/run-all.sh out`；`make run-all` → media 出帧 29.7/23.9 fps、comm/upgrade 报 broker 未起但继续 → `pkill -INT` → 三个 rc=0、`pgrep` 无残留、`MAKE_RC=0`；`kill -KILL` media → 捕获 rc=137 → `exit=1` 无残留；`make logs` 输出三份日志（见 5.27） | ✅ 通过（开发态入口；生产仍用 systemd） |
+| 2026-11-30 | **`make delete-record`**（清 `out/recordings` 录像产物） | `make -n delete-record` / `make help` / `make info` 展开符合预期（`REC_DIR = out/recordings`）；真实录 1 段 `ch0_20261130_154523.mp4`（2.4 MB，SIGINT 收口）→ `make delete-record` 打印「共 1 个文件 / 2.4M」+ 目录消失 + `RC=0`；重复执行「没有 out/recordings，无需删除」+ `RC=0`；`REC_DIR=/` → 拒绝执行 `RC=2`（见 5.32） | ✅ 通过 |
 
 
 
@@ -116,7 +117,7 @@
 
 ### 5.2 L2 · VpssNode 样板节点验证（2026-11-08）
 
-- 代码基线：`rk3588 @ 7a2055b + 工作树`（`src/pipeline/moudle_vpss/` 未提交）
+- 代码基线：`rk3588 @ 7a2055b + 工作树`（`src/pipeline/module_vpss/` 未提交）
 - 命令：
   ```bash
   cmake -S . -B build && cmake --build build -j"$(nproc)"
@@ -279,7 +280,7 @@
 ### 5.10 L2 · T7 `ViNode` 按 `vi.src` 前缀选采集实现 + 修 P0-2（2026-11-09）
 
 - 代码基线：工作树（`rk3588`，基于 `33d6690`；T6 代码校准点 `29ab58b`）
-- 改动：`src/pipeline/moudle_vi/moudle_vi.{h,cpp}`
+- 改动：`src/pipeline/module_vi/module_vi.{h,cpp}`
   - 新增匿名命名空间 `ResolveSrc()`：按**前缀**判采集实现（`dev:`→V4L2；`file:` / `rtsp://` / `rtmp://` / `http://` / `udp://`→FFmpeg；无前缀按老规则兜底：`/dev/video*` 当 V4L2，其余当本地文件）。`dev:` 只写设备路径时补成 V4L2 契约的 5 段 `设备:宽:高:格式:fps`（默认 `:640:480:NV12:<vi.fps>`）；写了一半（如 `dev:/dev/video0:640`）直接报错，不猜
   - `set_data()`：优先读 `vi` 段、回落到 `push` 段，支持对象或单元素数组；`src` 解析失败只告警，**不静默降级**到默认源
   - `run()`：改用 `CreateCapture(m_capture_type)`；`m_capture == nullptr` 时报错并退出本节点线程（**P0-2**：不再空指针解引用）；`open()` 失败分支补 `m_queue.release(block)`（§2.4 取块必有归还）
@@ -299,7 +300,7 @@
   - **v0 不变性**：`successfully open stream:/dev/video0:640:480:NV12:30, output=1920x1080`，`实测=29.63~29.98fps`，SIGINT → `vi0 → rtsp0 → print0` 正序停止 → `FreeMem 完成` → `EXIT=0`
   - **v1 四路出帧（T7 主验收）**：`[ViNode] 采集源: dev:/dev/video0 -> CAPTURE_V4L2 (/dev/video0:640:480:NV12:30)`；ch1~ch3 `file:.../test{1,2,3}.mp4 -> CAPTURE_FFMPEG`；`[builder] 汇总: 建成 4 条, 失败 0 条, 跳过 0 条`；四路 `successfully open stream` 全成功（`vi1/vi2/vi3` 文件源 1024x576、`vi0` 设备源 1920x1080）；报表 `print0=29.96fps`、`print1=23.96fps`、`print2=23.93fps`、`print3=23.94fps`（与 ch1~ch3 配置 24fps 一致）；SIGINT → 四链正序停止 → `FreeMem 完成` → `EXIT=0`，`pgrep` 无残留、8550 已释放
   - **P0-2 同类路径（设备 / 文件打不开）**：`open v4l2 failed: No such file or directory` → `[vi0] open failed: /dev/no_such_video:640:480:NV12:30` → 节点线程退出（**无段错误**）→ SIGINT → `vi0 → vpss0 → rtsp0 → print0` 全部 `Stopped` → `FreeMem 完成` → `A_EXIT=0`；文件源同形（`[FfmpegCapture] Opening Local File: /tmp/no_such_clip.mp4` → `[vi0] open failed` → `B_EXIT=0`）
-  - 回归：T5 `passes=64 fails=0 skips=2`、T3 `passes=104 fails=0 skips=0`、T2 `ALL PASS (fails=0)`，三者 `EXIT=0`；全量 `cmake --build` → `BUILD_EXIT=0`；`run.sh EdgeVisionService` → `EdgeVisionService start`；`git status --short` 仅 `M src/pipeline/moudle_vi/moudle_vi.cpp` + `M ...h`
+  - 回归：T5 `passes=64 fails=0 skips=2`、T3 `passes=104 fails=0 skips=0`、T2 `ALL PASS (fails=0)`，三者 `EXIT=0`；全量 `cmake --build` → `BUILD_EXIT=0`；`run.sh EdgeVisionService` → `EdgeVisionService start`；`git status --short` 仅 `M src/pipeline/module_vi/module_vi.cpp` + `M ...h`
 - 结论：✅ 通过。T7 验收（`vi.src` 前缀 → 采集实现选择）与 **P0-2**（`nullptr` 采集的必现崩溃）均实测关闭；**四路同时出帧首次成立**（M1 验收第 1 条）。
 - 未做 / 受限：
   - `FfmpegCapture` **不 loop**（T7b）：mp4 播完即断流，四路「30 分钟不 EOF 重播」未验证；文件源 `vi.width/height` 必须与文件实际分辨率一致（采集层不缩放）
@@ -448,7 +449,7 @@
   3. **先让探针在旧代码上稳定复现增长**，再改代码看曲线归零；否则"改完是平的"证明不了任何事
 - 未做 / 受限：
   - `capacity` 仍是 `w*h*3`（1080p NV12 实需 2.97 MB、实分 6.22 MB，2× 浪费），`BindMemory()` 还会把它重算成 `w*h*3` 掩盖真实分配大小 → 归 STATUS §4.1 第 10 条残余
-  - `VpssNode::ensure_dst_frame()`（`moudle_vpss.cpp:338-382`）会**按块懒创建**自己的输出帧挂在 `out_slot_`（默认 `vpss_out`）上，而 `FreeMem()` 只遍历 `imgMap` 登记的槽位（`nv12`）→ 该帧不随 `FreeMem()` 释放。当时 `config/node.json` 的 vpss 是 `enable: false`，实测路径不触发 —— **已由 P0-11 收口（§5.14：`FreeMem()` 统一 `MemMeta::clear()`）**
+  - `VpssNode::ensure_dst_frame()`（`module_vpss.cpp:338-382`）会**按块懒创建**自己的输出帧挂在 `out_slot_`（默认 `vpss_out`）上，而 `FreeMem()` 只遍历 `imgMap` 登记的槽位（`nv12`）→ 该帧不随 `FreeMem()` 释放。当时 `config/node.json` 的 vpss 是 `enable: false`，实测路径不触发 —— **已由 P0-11 收口（§5.14：`FreeMem()` 统一 `MemMeta::clear()`）**
   - `FrameBuffer` 仍可拷贝、无析构（靠调用方记得 `Release()`）；`MppDecoder::decode()` 往栈上 `FrameBuffer` 里 `memcpy`（P0-8）与 MPP DMA-HEAP 零拷贝（`owned_mem`→`native`）按你的要求**本次不动**（其中「可拷贝 / 无析构」两条已于同日晚收口：`~FrameBuffer(){Release();}` + 删拷贝，见 §5.15）
 
 ---
@@ -470,7 +471,7 @@
     - `data<T>()` 改 `dynamic_cast<MemSlot<T>*>`，类型不符返回空 + 一行日志（同修 P1-10）
     - `MemSlot()` 默认构造补 `t(T())`：加了析构之后，默认构造的槽位若 `t` 未初始化，析构就会 `delete` 一个野指针
   - `common/MemManager/MemManager.cpp::FreeMem()`：逐块 `_memData->clear()`，删掉按 `imgMap` 点名的遍历；块取空即 `continue`；退出打印 `释放 N 块 / M 个槽位`
-  - `pipeline/moudle_vpss/moudle_vpss.cpp`：两处注释同步（内存归属 / 同名槽位规矩）
+  - `pipeline/module_vpss/module_vpss.cpp`：两处注释同步（内存归属 / 同名槽位规矩）
 - 命令与结果：
   - `cmake -S . -B build && cmake --build build -j8` → `BUILD_RC=0`（10 个 target 全 built）
   - 仓库外探针 `/tmp/meta_probe`（`MemMeta.h`+`frame_buffer.h` 纯头文件，`g++ -std=c++14 -I src/common`）：
@@ -522,9 +523,9 @@
   };
   ```
   - `common/MemManager/MemMeta.h`：删 `slot_free<FrameBuffer*>` 特化，主模板 `template <typename T> slot_free(T t){ delete t; }` 一句即归还（`~FrameBuffer()` 负责 `delete[]`）；注释改为"能自己写析构就写析构（首选），槽位侧零知识"
-  - 保留 `MemMeta.h` 的 `#include "frame_buffer.h"`：`moudle_push.cpp` 等经 `moudle_push.h → MemPool.h → MemMeta.h` 拿 `FrameBuffer` 完整定义（`data<FrameBuffer*>` 需要完整类型），删了会编译失败；原因写进注释
+  - 保留 `MemMeta.h` 的 `#include "frame_buffer.h"`：`module_push.cpp` 等经 `module_push.h → MemPool.h → MemMeta.h` 拿 `FrameBuffer` 完整定义（`data<FrameBuffer*>` 需要完整类型），删了会编译失败；原因写进注释
 - 前置核查（为什么这样改是安全的）：
-  - 全仓 `new FrameBuffer` 只有 2 处（`MemManager.cpp:25`、`moudle_vpss.cpp:352`），分别由 `MemInit()` 失败分支 `delete` 与 `MemMeta::clear()` 收口
+  - 全仓 `new FrameBuffer` 只有 2 处（`MemManager.cpp:25`、`module_vpss.cpp:352`），分别由 `MemInit()` 失败分支 `delete` 与 `MemMeta::clear()` 收口
   - 栈上 `FrameBuffer` 3 处（`ffmpeg_decoder.cpp:62`、`main_encode.cpp:74`、`main_pushStream.cpp:202`）全部走 `BindMemory()`，`owned_mem == nullptr` → 析构 no-op
   - 无按值传参 / 返回 / 放入容器；`Release()` 本身幂等（`owned_mem` 用完置空），重复调用安全
 - 验证：
@@ -541,7 +542,7 @@
   - ③ `capacity` 仍是 `w*h*3`（1080p NV12 实需 2.97 MB、实分 6.22 MB），`BindMemory()` 仍会把它重算成 `w*h*3` 掩盖真实分配大小 → 归 STATUS §4.1 第 10 条残余
   - **新增约束**：不能按值拷贝 `FrameBuffer`（编译期拦截）；将来要共享一帧只能传 `FrameBuffer*`，或另加显式 `Clone()` 语义
   - `~FrameBuffer()` 只 `Release()`，不重置 `width/height/stride/fmt/data_size`（对象已销毁，无意义）；视图字段的重置仍由 `Allocate()`/`BindMemory()` 负责
-  - `Allocate()` 对同一对象**重复调用未加保护**（第二次会直接覆盖 `owned_mem`，旧块漏掉）。当前两个调用点都只调一次（`MemManager.cpp:29` 是全新对象、`moudle_vpss.cpp:344-356` 槽位为空才建），所以没有活路径；将来若支持"分辨率变化重分配"，应在 `Allocate()` 开头补一句 `Release()`
+  - `Allocate()` 对同一对象**重复调用未加保护**（第二次会直接覆盖 `owned_mem`，旧块漏掉）。当前两个调用点都只调一次（`MemManager.cpp:29` 是全新对象、`module_vpss.cpp:344-356` 槽位为空才建），所以没有活路径；将来若支持"分辨率变化重分配"，应在 `Allocate()` 开头补一句 `Release()`
   - P0-8（`MppDecoder` 往栈上 `FrameBuffer` 里 `memcpy`）与本改动正交，本次不动 —— 栈视图加分片拷贝，本就要在解码侧补分配，不因 RAII 而变
 
 ### 5.16 L2 · 帧内存改由 MPP DRM 缓冲提供（`FrameBuffer::Allocate()` 不再 `new[]`）（2026-11-11）
@@ -671,7 +672,7 @@
   - `make help` / `make info` → `RC=0`；`make distclean`（无 `FORCE=1`）→ `RC=1` 拒绝，`out/` 未被创建
   - `make run` → 加载 `../config/node.json`（4 条链）、`*:8550` 监听、3 路 mp4 实测 23.72–24.04fps；`vi0`（`/dev/video0`）打不开但**其余链照常出帧**（P0-2 已修的既有行为），进程需 `SIGINT` 退出
 - **踩坑（P1-2 被换目录当场触发）**：
-  - 现象：`out/` 首次编译在 `src/pipeline/moudle_push/moudle_push.cpp` 报 `zlm_push_server.h: No such file or directory`，`moudle_vi.h` 报 `libavformat/avformat.h: No such file or directory`；而同一份源码在 `build/` 下一直编得过
+  - 现象：`out/` 首次编译在 `src/pipeline/module_push/module_push.cpp` 报 `zlm_push_server.h: No such file or directory`，`module_vi.h` 报 `libavformat/avformat.h: No such file or directory`；而同一份源码在 `build/` 下一直编得过
   - 定位：比较新旧 `src/pipeline/CMakeFiles/pipeline_api.dir/flags.make` 的 `-I` 列表 → 旧 `build/` 多 `-Iinstall/rk3588/include` 与 `-Isrc/platform/rtsp`；再比 `CMakeCache.txt` → 旧缓存有 `BUILD_RTSP_MODULE:BOOL=ON`，新目录**完全没有这个键**
   - 根因：`BUILD_RTSP_MODULE` 只在 `src/platform/CMakeLists.txt:34` 被读，**从未 `option()` 声明**（同文件另外三个开关都声明了，属遗漏）→ 新目录里它是空值 → `rtsp` target 不加入 → `platform_api` 少 `INTERFACE` 链 `rtsp` → pipeline 丢掉 `rtsp` 的 `PUBLIC ${ZLM_INCLUDE_DIRS}`（= `install/rk3588/include`，而它同时是 FFmpeg 与 ZLM 头的唯一来源）
   - 修复：`src/platform/CMakeLists.txt` 补 `option(BUILD_RTSP_MODULE "..." ON)`；HANDOFF §1.4 第 3 条与 STATUS §4.2 P1-2 同步标已修
@@ -973,6 +974,147 @@
 - 顺带澄清（用户提问「是不是所有进程跑的都是同一个」）：不是。四个二进制 md5 / 大小都不同 —— `evs_media` `b76675a5…` / 798 560 B、`evs_comm` `5f22a9ad…` / 2 434 952 B、`evs_upgrade` `f8d6af20…` / 3 753 824 B、`EdgeVisionService` `7684c174…` / 798 576 B。但 **`make run` 与 `make run-media` 确实是同一个程序**（`src/main/main.cpp` 只有 `return evs::media::Run();`，只差崩溃报告的 `app=` 与 ZLM 日志前缀），且 `make run` 本身**只起一个进程**；此前仓库里没有「一键起三个」的目标（`grep -nE 'run-all' Makefile` 为空）。
 - 结论：✅ 通过（三进程一键起停可用、异常路径有判据；**未改动 `src/` 与 CMake**，代码校准点不变）。
 - 收尾：本笔与升级骨架、部署产物合并提交 `017b19d`（`upgrade: 升级骨架 + 三进程 systemd 部署 + make run-all 一键起停`，49 文件 +6800/−111），并与先前 2 笔 `docs:` + `422b2c4` 一起推送到 `origin/rk3588`（`7d5d222..017b19d`）；推送后 `git log origin/rk3588..HEAD` 为空、`git ls-remote origin refs/heads/rk3588` = 本地 HEAD；提交后复跑 `make` → `MAKE_RC=0`（14 个 target）。
+
+### 5.28 L2 · 录像节点 `record`（fMP4 按关键帧分段 + 保留策略 + 磁盘/内存水位）（2026-11-30）
+
+- 目标：在**不二次编码**的前提下把 push 的编码码流落成分段 MP4 —— `vi → push → record → print`，record 消费 `MemBlock` 上 `encoded` 槽位的 `EncodedPacket`，块照常 `push_input_pipe` + `release`，因此既可做中间节点也可做终点。
+- 代码现状（**工作树，未提交**）：
+  - 新增 `src/pipeline/encoded_packet.h`（`EncodedPacket` + `AnnexBHasIdr()`）、`src/pipeline/module_record/{module_record,mp4_muxer}.{h,cpp}`；节点源码与目录同名（`module_record.{h,cpp}`，头保护宏 `MODULE_RECORD_H`），`mp4_muxer.{h,cpp}` 作为非节点辅助封装留在同目录（2026-11-30 全仓 `moudle_*` → `module_*` 改名时统一）。
+  - `PushNode`：`start()` 扫下游 `wants_encoded_packet()` → `publish_encoded_`；`sendFrame()` 先攒本帧 Annex-B（`pending_encoded_`）再推流；`run()` 每帧 `publish_encoded_packet()` 把 `new EncodedPacket` 挂到 `MemMeta` 的 `"encoded"` 槽位（同名覆盖由槽位析构释放；无录制下游时零拷贝）。
+  - `PipelineNode` 增虚函数 `wants_encoded_packet()`（默认 false）；`NodeFactory` 注册 `record`；`PipelineBuilder::is_sink_type()` 增 `record`（可做中间/终点）；`pipeline/CMakeLists.txt` 加 2 个源文件 + `find_package(FFMPEG REQUIRED)` + **PRIVATE** 链 `avformat/avcodec/avutil`。
+  - 配置：`config/node.json` ch0 加 `record` 节点（`dir=recordings`、`stream=ch0`、`segment_seconds=300`、`retention_days=7`、`min_free_mb=512`、`min_free_mem_percent=20`）。
+- **构建阻塞已修**：`mp4_muxer.cpp` 直接 `#include <libavformat/...>` → 本仓库 `install/rk3588/include` 的 FFmpeg 头**没有 `extern "C"` 包裹**（`grep -c extern avformat.h` = 0），C++ 编译出 `_Z21avformat_free_context…` 等 C++ mangle 符号 → `libpipeline_api.so` 未定义符号、`evs_media` 链接失败（`undefined reference to avformat_alloc_output_context2` 等 17 条）。修法：按 `ffmpeg_capture.h` / `ffmpeg_decoder.h` / `ffmpeg_encoder.h` 的既有写法，把三个 av 头包进 `extern "C" { … }`。详见 BUG_CASES B15。
+- 实测（板端本机，`out/bin/evs_media` 增量重建 `Built target evs_media`，0 warning）：
+
+  | 检查 | 命令 / 配置 | 实测 |
+  | --- | --- | --- |
+  | 构建 | `make media` | 先复现链接失败（17 条 undefined）→ 加 `extern "C"` 后 `[100%] Built target evs_media` rc=0 ✅ |
+  | 分段落盘 | 临时配置 `vi(file:test1.mp4,1024x576@24) → push(enable=false) → record(segment=2s) → print`，`timeout -s INT 25 ./bin/evs_media /tmp/evs_record_test.json` | `[rec0] 开始录像` / `录像分段完成 (120 帧, …)` 交替 5 次；每段 **5.0 s / 120 帧**（`gop=120` → 段长 = 不小于 `segment_seconds` 的整数个 GOP，符合注释） ✅ |
+  | 有序停止 | 同上 SIGINT | `[vi0]`→`[rtsp0]`→`[rec0] 录像分段完成 (114 帧)`→`[rec0] 停止`→`[print0]`→`FreeMem 释放 50 块`；`timeout` 自身 rc=124，日志有「进程正常退出」 ✅ |
+  | 无残留 | `ls /tmp/evs_record_test` | 末段由 `.tmp` 原子 rename 成 `.mp4`，**无 `.tmp` 残留** ✅ |
+  | 可播性 | `ffprobe -show_entries stream=codec_name,width,height,duration` | 5 个文件全为 `hevc 1024x576`，duration 4.77 / 5.00 / 5.01 / 5.02 / 5.03 s ✅ |
+  | 时间戳 | `ffprobe -show_entries packet=pts,dts,duration` | 120 包 DTS 严格递增（3750 tick @1/90000 = 24fps），首包 `K_`、其余 `__`（`AV_PKT_FLAG_KEY` 未串帧） ✅ |
+  | 解码 | `ffmpeg -v error -i <mp4> -f null -` | 无解码错误；仅有 null muxer 的 `non monotonically increasing dts`（解码帧重采样到 1/1000 时的取整，MP4 本身 DTS 单调，见上一条） ✅ |
+  | 保留策略 | 同上但 `max_files=2` | 第 3 段完成即打印 `超出文件数上限，删除: …_135031.mp4`，目录始终 ≤ 2 个成品段 ✅ |
+  | 内存池 | 上述两轮运行 | `FreeMem: 释放 50 块 / 150 个槽位`（record 也释放块）；`rec0` 单帧耗时 0.03–0.11 ms ✅ |
+
+- 默认配置实跑（含硬件摄像头，2026-11-30 复验）：`cd out && LD_LIBRARY_PATH="lib:../install/rk3588/lib" timeout --preserve-status -s INT 10 ./bin/evs_media ../config/node.json` → 4 条链路同时起（ch0 = `dev:/dev/video0` 640x480 NV12@30 → 1920x1080，ch1~3 = 文件 1024x576@24）。`[rec0] 开始录像: recordings/ch0_….mp4 (1920x1080, h265, 30fps)`；`rec0` 0.027~0.035 ms/帧，ch0 `实测=29.0~30.5fps`；SIGINT 后 `[rec0] 录像分段完成 (282 帧, 162 KB)` → `Record Node Stopped（累计写入 1 段）` → `[main] FreeMem 完成，进程正常退出` → `pgm_rc=0`（`--preserve-status` 取程序自身退出码）。`ffprobe`：`hevc,1920,1080`、duration 9.47 s；落点 `out/recordings/`（`dir=recordings` 相对进程 cwd）。`segment_seconds=300` 未到，只验证了「退出时收口」路径。
+- 未测 / 已知限制：
+  1. **4 路并发录像**未跑（默认配置只给 ch0 接 `record`；摄像头单路 1080p 已实测）；`segment_seconds=300` 的长段（跨多个 gop / 多段滚动）与 `retention_days=7` / `min_free_mb=512` 的场景未构造。
+  2. `min_free_mem_percent` 暂停/恢复、`retention_days` 按天删除、`min_free_mb` 水位删旧段这三条分支**未构造场景**（只验证了 `max_files`）。
+  3. `segment_seconds` 只是下限：MPP 编码器 `gop` 仍未接线（`module_push` 里标注「预留未生效」，实际 gop=120），所以 2 s 配置落成 5 s 段；要精确段长必须先让 `Mp4Encoder` 接受 `gop`。
+  4. 录像目录是相对路径（`recordings` → 进程 cwd，`make run-media` 下即 `out/recordings`）；systemd 下按 `WorkingDirectory` 落点。
+- 结论：✅ 录像节点可构建、可落盘、可播、按时长/关键帧切段、退出时收口最后一段、`max_files` 清理生效。本次修改 `src/pipeline/module_record/mp4_muxer.cpp`（include 包裹）+ 文档；录像节点本身仍属工作树未提交内容。
+- 复验（2026-11-30，提交前编译检查）：`make`（全量 `all`：`evs_media` + `evs_comm` + `evs_upgrade` + `test_comm` + `test_upgrade` + 8 个 `.so`）→ **0 warning / 0 error**、`[100%] Built target evs_media`；另起**全新构建目录** `/tmp/evs_fresh` 从零 `cmake -S . -B /tmp/evs_fresh && cmake --build /tmp/evs_fresh -j8` → `RC=0`（0 warning；`module_record/{mp4_muxer,module_record}.cpp.o` 均出现在编译日志里，证明新源文件已进 CMake 且无缓存掩盖）。符号：`nm -D out/lib/libpipeline_api.so` → `U av*@LIBAV*` **16 条 / `_Z…av` 0 条**、`ldd -r out/bin/evs_media` 未定义符号 **0**。回归：`BUILD=out ./scripts/tests/run_t6_comm.sh` → `fail=0`（无 broker 时 MQTT 段自动 SKIP，与 §5.21 一致）、`BUILD=out ./scripts/tests/run_t7_upgrade.sh` → 全 PASS。`git diff --check` 干净。
+
+### 5.29 L2 · 全仓命名统一：`moudle_*` → `module_*`（2026-11-30）
+
+- 目的：节点目录/源文件统一成 `pipeline/module_<type>/module_<type>.{h,cpp}`；`moudle` 是 `module` 的错拼，历史上有 4 个目录沿用，本次一次改干净，避免新代码继续复制。
+- 范围（纯改名，无逻辑改动）：
+  - 目录 + 同名源文件（`git mv`）：`moudle_vi` → `module_vi`、`moudle_vpss` → `module_vpss`、`moudle_push` → `module_push`、`moudle_print` → `module_print`；新增录像节点 `module_record/record.{h,cpp}` → `module_record/module_record.{h,cpp}`（`mp4_muxer.{h,cpp}` 是非节点辅助封装，不改名）。
+  - 头保护宏 `MOUDLE_VI_H` / `MOUDLE_VPSS_H` / `MOUDLE_PUSH_H` / `MOUDLE_PRINT_H` → `MODULE_*_H`（录像节点原本就是 `MODULE_RECORD_H`）。
+  - `#include "module_*.h"`（`node_factory.cpp` + 各节点 `.cpp`）、`src/pipeline/CMakeLists.txt`（`target_sources` 2 处 + `target_include_directories` 5 处）。
+  - 注释/配置：`config/node.json`、`src/platform/CMakeLists.txt`、`common/MemManager/MemMeta.h`、`common/frame_mem.cpp`、`common/preprocess/image_preprocessor.cpp`。
+  - 文档：`docs/HANDOFF.md`（§1.4 目录树 / §1.9 任务索引 / §2.2 / §2.7 / 附录 B）、`.clinerules/00-handoff.md`、`docs/STATUS.md`、`docs/design/DESIGN_PROCESS_SPLIT.md`、`docs/history/BUG_CASES.md` B15、`README.md`、`src/README.md`。
+  - **不变**：节点 type 字符串仍是 `record`（`config/node.json` 的 `"type": "record"`、`NodeFactory` 注册名、`PipelineBuilder::is_sink_type("record")`），配置语义零变化。
+- 验证（本机 aarch64 板端）：
+  - `make`（全量 `all`）→ **0 warning / 0 error**，`RC=0`，`[100%] Built target evs_media`。
+  - 全新构建目录：`cmake -S . -B /tmp/evs_cfg3` → `RC=0`；`cmake --build /tmp/evs_cfg3 -j8` → `RC=0`、**0 warning**，日志里是新路径 `src/pipeline/module_{push,vi,print,vpss}/module_*.cpp.o` + `module_record/{mp4_muxer,module_record}.cpp.o`（证明改名已进 CMake、无旧缓存掩盖）。
+  - 符号：`nm -D out/lib/libpipeline_api.so` → `U av*@LIBAV*` **16 条**、`_Z…av` **0 条**；`LD_LIBRARY_PATH=out/lib:install/rk3588/lib ldd -r out/lib/libpipeline_api.so` → 未定义符号 **0**。
+  - 残留扫描：`git grep -n 'moudle'` → **0 处**；`grep -rn 'moudle'`（排除 `out/ build/ install/ 3rdparty/ .git`）→ 仅本文与 HANDOFF 里描述「历史错拼」的 3 处叙述（HANDOFF §2.2 第 1 条、附录 B 本节、TESTLOG 本节），代码与配置 0 处。
+  - 冒烟：`timeout 15 make run-media`（默认 `config/node.json`，摄像头 `dev:/dev/video0` 1080p@30 + 3 路文件）→ 4 条链路建成、`[rec0] 开始录像: recordings/ch0_20261130_141854.mp4 (1920x1080, h265, 30fps)`、`rec0` 0.02–0.22 ms·帧⁻¹、`[builder] 汇总: 建成 4 条, 失败 0 条`；SIGTERM → 逐链正序停止 → `[MemManager] FreeMem: 释放 50 块 / 150 个槽位` + `[main] FreeMem 完成，进程正常退出`，`RC=124`（`timeout` 预期）。
+  - 落盘复核：`3rdparty/rk3588/ffmpeg/bin/ffprobe`（`LD_LIBRARY_PATH=install/rk3588/lib`）→ `codec_name=hevc` / `1920x1080` / `format_name=mov,mp4,…` / `duration=13.695333`，495 KB，说明改名未影响录像链路。
+- 未测 / 已知限制：
+  1. 仅验证了默认配置的单路录像冒烟；`max_files` / 水位 / 多段滚动分支沿用 §5.28 的结论，本次未重跑。
+  2. `T6`（通信）/`T7`（升级）与 pipeline 无耦合，本次未重跑；如需全量回归仍用 `BUILD=out ./scripts/tests/run_t6_comm.sh` / `run_t7_upgrade.sh`。
+  3. 本地 `.vscode/c_cpp_properties.json` 里有一条早已失效的 `src/pipeline/moudleRtsp/**`（该目录根本不存在，文件被 `.gitignore` 忽略），本次不动。
+- 结论：✅ 改名彻底且可构建可运行；工作树仍未提交（HEAD `45466ae`，分支 `rk3588`）。
+
+### 5.30 L2 · 录像节点新增 `format`：`fmp4` / `es` / `nv12` 三种落盘（2026-11-30）
+
+- 目的：录像原来只会封装 fMP4，需求是要能按场景选落盘形态 —— 长期归档用 fmp4、抓原始码流/省 CPU 用 es、给算法回灌/短时留存用 nv12。三种格式共用同一套分段、保留、水位与原子收口逻辑，配置项只加一个 `format`。
+- 改动（`src/pipeline/module_record/{module_record.h,module_record.cpp}`、`config/node.json`）：
+  1. `RecordNode::Format{FMP4,ES,NV12}` + `ParseFormat`（大小写不敏感，别名 `mp4`/`raw`/`annexb`/`bitstream`/`yuv`/`rawvideo`；非法值 `format 取值非法: xyz（只认 fmp4 / es / nv12），保留 fmp4` 后沿用原值）+ `FormatName`（日志/配置回显）。
+  2. `wants_encoded_packet()`：`nv12` 返回 false → `PushNode` 不再把每帧 Annex-B 挂到 `MemMeta`（零额外拷贝）；`run()` 按格式走 `"nv12"` 槽位（`handle_frame`）或 `"encoded"` 槽位（`handle_packet`）。
+  3. es：`open_segment` 按 `pkt.codec` 选 `.h264/.h265`；`write_es` 在段首用 `HasNalType` 检查本帧是否已带参数集，缺则补 `00 00 00 01 + VPS/SPS/PPS`，然后整包 append（零封装）。
+  4. nv12：`handle_frame` 直接写帧，`segment_seconds` 到点按帧边界切段；`write_nv12` 在 `stride[0]==width && stride[1]==width` 时直写，否则逐行剥 padding 落紧凑 NV12；`write_sidecar` 写同名 `.json`（`format`/`pixel_format`/`width`/`height`/`frames`/`bytes`/`duration_seconds`/`fps_estimated`/`segment_seconds`/`start_epoch`/`file`/`play`，其中 fps 用单调毫秒算，`play` 是可直接粘贴的 `ffplay -f rawvideo -pixel_format nv12 -video_size WxH [-framerate N]`）。
+  5. `close_segment` 改为三格式共有：fmp4 走 `Mp4Muxer::close_and_commit`；es/nv12 走 `fsync → close →（nv12 先写 sidecar）→ rename → FsyncDir`，任一步失败则删 `.tmp` 与 `.json`（视频与元数据要么都留要么都不留）；`abort`（内存/磁盘/写失败）只删 `.tmp`。
+  6. 保留与磁盘水位从「只认 `.mp4`」改成 `IsRecordingName`（`.mp4/.h264/.h265/.nv12`）+ `RemoveRecording`（删 `.nv12` 时连带删 `.json`），换格式后旧格式留下的文件也会被 `max_files` / `retention_days` 正常收掉；`make_final_path(ext)` 支持三种后缀，同秒冲突仍追加 `_001`。
+  7. `config/node.json` 的 `record` 段新增 `"format": "fmp4"`，并把 `_comment` 改写成三种格式的取舍与限制。
+- 验证（aarch64 板端，2026-11-30）：
+  - `make`（全量 `all`）→ **RC=0、0 warning**（`module_record.cpp.o` 重新编译，其余 target 未受影响）。
+  - 冒烟配置：`config/node.json` 只保留 ch1（文件源 `/mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4`，1024x576@24），在 `push` 与 `print` 之间插 `record`，`segment_seconds=2`、`min_free_mb=64`、内存水位关；`cd out && timeout -s INT 7~9 ./bin/evs_media /tmp/rec_<fmt>.json`。
+  - **fmp4**：2 段 → `[rec1] 录像分段完成: … (92 帧, 376 KB, fmp4)`；`ffprobe` → `codec_name=hevc` / `1024x576` / `duration=3.838667`；`ffmpeg -i … -f null -` → `FMP4_DECODE_OK`。
+  - **es**：2 段 `.h265`（82 KB / 386 KB，首段 `nb_read_frames=120`）；段首 `xxd` → `00 00 00 01 40 01 …`（VPS）`00 00 00 01 42 01 …`（SPS）`00 00 00 01 44 01 …`（PPS）再接 IDR；两段各自 `ffmpeg -f hevc -i … -f null -` → `ES_DECODE_OK`（证明段首补参数集生效，第二段不靠第一段也能解）。
+  - **nv12**：4 段，日志 `开始录像: … (1024x576, nv12 裸帧, 单帧 864 KB)`、每段 47~49 帧 / 2.02~2.03 s（末段 20 帧 / 0.796 s 为 SIGINT 收口）；文件字节数 = 帧数 × 884736 精确相符；`ffmpeg -f rawvideo -pixel_format nv12 -video_size 1024x576 -framerate 24 -i … -f null -` → `NV12B_OK`；sidecar 内容正确（`frames=49`/`duration_seconds=2.027`/`fps_estimated=24`/`play=ffplay -f rawvideo … -framerate 24 …`）；`max_files=2` 生效且被删段的 `.json` 一并消失（目录里只剩 2 个 `.nv12` + 2 个 `.json`，无孤儿）。
+  - 配置兜底：`"format": "mp4"` → 启动日志 `format=fmp4`，落 `.mp4`（2 段，120 帧 / 44 帧）；`"format": "xyz"` → `[RecordNode] format 取值非法: xyz（只认 fmp4 / es / nv12），保留 fmp4`，随后照常落 `.mp4`。
+- 未测 / 已知限制：
+  1. `stride != width` 的剥 padding 分支只做了代码走查：本机 1024x576 / 1920x1080 的 stride 都等于宽度，没有真实触发数据。
+  2. nv12 接在 `vpss` 之后、`push.enable=false` 下三种格式、4 路并发录像、`retention_days` / `min_free_mb` / 内存水位暂停分支仍未构造场景（沿用 §5.28 的结论）。
+  3. es 无时间戳/索引，播放器只能顺序解码、不能拖进度（这是格式本身的取舍，不是 bug）；fmp4/es 的实际段长仍受 MPP `gop=120` 限制（24fps → 5 s），`nv12` 才是严格按 `segment_seconds` 切。
+  4. `ffplay` 命令依赖播放端有 nv12 rawvideo 支持（ffmpeg 系默认有）；sidecar 里的 `fps_estimated` 是「帧数 ÷ 实测时长」，不是编码器标称值。
+- 结论：✅ 三种格式都能构建、能落盘、能被 `ffprobe`/`ffmpeg` 正确解码；切段、保留、原子收口与配置兜底行为一致。改动仍在工作树（HEAD `45466ae`，分支 `rk3588`）。
+
+### 5.31 L2 · `format` 改造后的代码检查与边界补测（2026-11-30）
+
+- 目的：§5.30 只验了「三种格式能录能解」。本次是**检查分析**：把代码按数据来源、所有权、失败分支走一遍，再用实测去证伪/证实，发现的问题当批修掉。
+- 代码检查（读代码得到的结论，不是猜）：
+  1. **nv12 的帧在异步线程里是安全的**：`MemQueue::push` → `MemPool::pushBlock` 给下游队列 `addUser(name)`，只有 `userCnt()==0` 才 `reset()` 回 `free_list_`（`MemPool.cpp:109-121` / `199-213`）。`RecordNode::run()` 持有块引用，`ViNode` 提前 `release` 也不会让 MPP DRM 缓冲被下一帧覆盖 —— 这条是 nv12 敢零拷贝的前提。
+  2. **不存在「运行中改 format」的风险**：`set_data()` 只在 `PipelineBuilder::build()` 里调用（`pipeline_builder.cpp:153`），契约写死在 `pipeline_builder.h:19`「必须在 `start()` 之前」；`close_segment()` 里用 `format_` 判分支因此不会和已打开的段错配。
+  3. **`push.enable=false` 仍会编码**：`PushNode::run()` 的 `encoder_ready` 只取决于 `enc.open()`，`enable_` 只影响 `init_zlm_push()` 是否起 RTSP 服务（`module_push.cpp:231-236` / `279-300`）。所以 §5.28「enable=false 也能录」成立，`publish_encoded_packet()` 也照样挂包。
+- 发现并修掉的问题（`module_record.{h,cpp}`）：
+  1. **磁盘不足时 nv12 每帧刷日志 + 每帧 `statvfs`/`opendir`**（实测 4 s 内 93 行 `磁盘剩余空间低于 min_free_mb=…`）：`handle_frame` 逐帧尝试开段 → `prepare_segment` 每次都 `EnsureDir` + `disk_has_room`（内部还 `ListRecordings`）。修法：新增 `io_retry_after_ms_`，目录/磁盘检查失败后 **5 s 内直接返回 false**（`kIoRetryMs`），日志带「5s 内不再重试」。修后同样场景只有 **1 行**。
+  2. **es 会落下「看起来成功、其实不可独立解码」的段**：`open_segment` 从不校验参数集，若首个 IDR 既没带参数集、之前也没收到参数集包，段首就没有 VPS/SPS/PPS。修法：es 分支先查 `sps_/pps_`（h265 还要 `vps_`），不齐就 `return false` 等下一帧，并只告警一次（`warned_no_param_sets_`）。fmp4 不需要（`Mp4Muxer::open` 自己校验 extradata）。
+  3. **0 帧段会留空文件**：`stop()` 前刚开盘就收到 SIGINT 时，es/nv12 会留下 0 字节 `.h265/.nv12` + `frames=0` 的 sidecar，fmp4 会留下空 mp4。修法：`close_segment(commit=true)` 时若 `frames_==0` 按 `abort` 处理（删 `.tmp`，不计段数、不写 sidecar）。
+  4. **同秒多段的删除顺序不确定**：`ByMtimeAsc` 只比 `mtime`，`std::sort` 不稳定，`max_files` 可能删到「不是最旧」的那一段。修法：mtime 相同用 `path` 兜底（`ch0_YYYYmmdd_HHMMSS_001` 天然按时间有序）。
+  5. **sidecar 的 `play` 在本机不可执行**（`3rdparty/rk3588/ffmpeg/bin` 只有 `ffmpeg`/`ffprobe`，无 `ffplay`）：保留 `play`，新增 `"decode"` = `ffmpeg -f rawvideo -pixel_format nv12 -video_size WxH [-framerate N] -i <file> -f null -`。
+  6. 日志口径：内存水位告警现在打印实际阈值（`低于阈值 N MB（总内存 M MB，min_free_mem_percent=…%，min_free_mem_mb=…）`），不再只提百分比（只配 `min_free_mem_mb` 时原来读起来像「阈值为 0%」）；暂停文案改成「恢复后继续；fmp4/es 从下一个关键帧起新段」（nv12 无关键帧概念）。
+- 补测（aarch64 板端，`cd out && timeout --preserve-status -s INT N env LD_LIBRARY_PATH="lib:../install/rk3588/lib" ./bin/evs_media <cfg>`，文件源 `build/file/test1.mp4` 1024x576@24）：
+
+  | # | 配置 | 结果 |
+  | --- | --- | --- |
+  | T1 | `vi → record(nv12) → print`（**无 push**） | `RC=0`；`rec0` 3.4 ms·帧⁻¹；5 段，48/48/… 帧、字节数 = 帧数×884736；sidecar 含新 `decode` 字段，原样执行 → `48 帧 / 2.00 s / -f null` 全解 ✅（证明 nv12 不依赖 push） |
+  | T2 | `vi → push(enable=false) → record(fmp4)` | `RC=0`；`[PushNode] enable=false，跳过推流初始化` 但 `encoder opened: 1024x576 h265`；3 段 `.mp4`（120 帧/段，受 `gop=120`）✅ |
+  | T3 | nv12，`segment_seconds=1`、`max_files=2`，12 s | `RC=0`；12 段，删除顺序严格「最旧先删」（`150113 → 150114 → 150115 …`），`.json` 一并删，无孤儿 ✅ |
+  | T4 | nv12，`min_free_mb=99999999`（必然不足） | `RC=0`；**告警 1 行**（修复前 93 行/4 s），无文件产生、无崩溃 ✅ |
+  | T5 | nv12，`min_free_mem_percent=99` | `RC=0`；`内存不足，暂停录制…` 只 1 行，目录根本没创建（首帧即暂停）✅ |
+  | T6 | `vi → record(es)`（**无 push**） | `RC=0`；`块上没有编码包（enc 槽位为空）…本段不录像` 只告警一次，不崩、不产文件 ✅（es/fmp4 必须接 push 的负向验证） |
+  | T7 | `vi → push(enable=false) → record(es)`，9 s | `RC=0`；2 段 `.h265`（120 帧 / 92 帧），两段 `xxd` 均以 `00 00 00 01 40 01`（VPS）开头，各自 `ffmpeg -f hevc -i … -f null -` 独立解码 120 / 92 帧 ✅（新增的参数集门槛没有误伤正常链路） |
+
+  另外：`make` → `RC=0`、0 warning；默认配置冒烟 `timeout -s INT 7 ./bin/evs_media ../config/node.json` → `RC=0`、4 条链路建成、`rec0` 格式 fmp4、正常收尾；`git diff --check` → `RC=0`。
+- 未测 / 已知限制（相对 §5.30 更新）：
+  1. `stride != width` 的剥 padding 分支仍只走代码（本机 1024x576 / 1920x1080 的 stride 都等于宽度）。
+  2. 「0 帧段丢弃」这条改动没有构造出真实时序（需要「开段瞬间收到 SIGINT」），只做了代码走查；T5 走的是「还没开段就暂停」的分支。
+  3. 崩溃残留的 `*.tmp` / `*.json.tmp` 目前**不会**被自动清理（`IsRecordingName` 只认最终后缀）。要清得靠运维脚本或后续加「启动时清理本 stream 的陈旧 `.tmp`」。
+  4. 4 路并发 nv12、`retention_days` 分支、nv12 接在 `vpss` 之后仍未构造场景。
+  5. `ffplay` 不在本机依赖里：`play` 字段需要装了 ffplay 的环境，本机用 `decode`。
+- 结论：✅ 检查发现的 6 项问题已修，7 个补测场景全 PASS；工作树仍未提交（HEAD `45466ae`，分支 `rk3588`）。
+- 归档：面试问法（原因 + 解决措施）已写进 `docs/interview/INTERVIEW.md` §4.13–§4.19；原理档案 `docs/history/BUG_CASES.md` §2.16（B16：提交判据缺失）/ §2.17（B17：帧驱动重试）/ §2.18（B18：比较器非全序），方法论补 M11–M13。
+
+### 5.32 L2 · `make delete-record`：一键清 `out/recordings`（2026-11-30）
+- 代码基线：`rk3588 @ 2ac9cd7` + 工作树（录像节点本身仍未提交）
+- 目的：录像跑完留在 `out/recordings` 的分段会一直堆着（默认 `max_files=0` = 不按段数回收，只靠 `retention_days=7`），开发期需要一条命令清干净，不用记路径。
+- 落盘目录的真相（改目标前先确认）：`RecordNode` 写到「**进程 cwd** / config 的 `record.dir`」，`make run-media` / `make run-all` 都在 `out/` 里起进程 → `out/recordings`；从仓库根直接跑 `./out/bin/evs_media config/node.json` 则落 `./recordings`。
+- 命令：
+  ```bash
+  make help | grep -A3 录像        # 目标已进 help
+  make info | grep REC_DIR         # REC_DIR = out/recordings（不存在）
+  make -n delete-record            # 展开的 shell（确认只删 REC_DIR）
+  # —— 真实数据：默认配置跑 14 s 后 SIGINT 收口一段 ——
+  ./bin/evs_media ../config/node.json    # cwd=out，16 s 后 kill -INT
+  make delete-record ; make delete-record ; make delete-record REC_DIR=/
+  ```
+- 结果摘要：
+  ```text
+  delete-record: out/recordings 共 1 个文件 / 2.4M，例如：
+      out/recordings/ch0_20261130_154523.mp4
+  delete-record: 已删除目录（下次开录时 RecordNode 自动重建）   RC=0，目录已消失
+  delete-record: 没有 out/recordings，无需删除                  RC=0（幂等）
+  delete-record: REC_DIR='/' 非法，拒绝执行                     RC=2（守卫生效）
+  ```
+  另用伪造数据验过：`ch0_….mp4` + 残留 `ch0_….part.tmp` → 计数 2 个文件 / 12K，前 3 个文件名逐条列出；仓库根有 `recordings/` 时只打印提示、**不**代删。
+- 结论：✅ 通过（`Makefile` 仅新增目标/变量/help/info 文案，`src/` 与 CMake 未动；`make` 行为不变）。
+- 未做 / 限制：① 只清 `REC_DIR`（`rm -rf` 整个目录），不区分保留哪些段——要按 `retention_days` 精细清得靠节点自己的保留策略；② 没做 `--dry-run`（要预览用 `make info | grep REC_DIR` 或 `ls out/recordings`）；③ 删除前不二次确认（这是本目标的目的；误删风险由「只认 `REC_DIR`」+ 非法值守卫控制）；④ 若同时有 `evs_media` 在录，删目录会让当前段写失败（`prepare_segment` 会 `EnsureDir` 重建，但正在写的 fd 指向已 unlink 的 inode）——**先停进程再清**。
 
 ## 6. 维护约定
 

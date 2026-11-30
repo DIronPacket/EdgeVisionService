@@ -49,10 +49,10 @@ EdgeVisionService/
 │   │   └── rtsp/               # ZLMediaKit C API 封装（RTSP 服务 + 推流）
 │   ├── pipeline/
 │   │   ├── pipeline_node.h/.cpp# PipelineNode（裸指针、MemQueue）
-│   │   ├── moudle_vi/          # 采集源节点 ViNode
-│   │   ├── moudle_push/        # 编码推流节点 PushNode
-│   │   ├── moudle_vpss/        # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
-│   │   └── moudle_print/       # 耗时打印节点 PrintNode（流水线终点）
+│   │   ├── module_vi/          # 采集源节点 ViNode
+│   │   ├── module_push/        # 编码推流节点 PushNode
+│   │   ├── module_vpss/        # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
+│   │   └── module_print/       # 耗时打印节点 PrintNode（流水线终点）
 │   └── main/                   # 进程入口（2026-11-14 拆分）
 │       ├── CMakeLists.txt      # EVS_PROCESS=all|media|comm|media,comm（未选中的 target 仍存在）
 │       ├── media/              # evs_media：main_media.cpp（入口）+ media_service.cpp（编排真源）
@@ -237,7 +237,7 @@ PrintNode（独立线程）    getBlock → 取 profiler → 按 print.interval 
 
 ### 4.3 命名与目录规范
 
-- 目录统一小写复数：`modules/`、`pipelines/`、`platform/`；修正 `moudle` → `module`。
+- 目录统一小写复数：`modules/`、`pipelines/`、`platform/`；修正 `module` → `module`。
 - 头文件 guard 使用 `EVS_<MODULE>_<FILE>_H`，避免跨目录冲突。
 - 公共类型放 `common/`，平台相关实现放 `platform/<backend>/`，业务节点放 `pipeline/nodes/<name>/`。
 - 对外接口不暴露第三方类型（FFmpeg/MPP 结构体），统一转换为内部 `FrameBuffer`。

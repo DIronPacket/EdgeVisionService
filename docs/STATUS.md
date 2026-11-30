@@ -20,7 +20,7 @@
 | MPP 解码 | `decoder/rk_mpp_decoder.*` | 🔴 35% | 流程草稿；回调前未分配 `FrameBuffer` 内存即 `memcpy`，会崩溃；未接入流水线 |
 | FFmpeg 解码 | `decoder/ffmpeg_decoder.*` | 🔴 15% | 使用已删除的 `avcodec_register_all()`；引用不存在的 `FrameBuffer::linesize/pixel_fmt`；未编译 |
 | RTSP 推流封装 | `platform/rtsp/zlm_push_server.*` | 🟡 65% | 一键起服务/建流、送 H.264/H.265、停止释放；存在停止 key 不匹配、空指针解引用等问题 |
-| 流水线节点 | `pipeline/pipeline_node.*`、`moudle_vi`、`moudle_push`、`moudle_print`、`node_factory.*`、`pipeline_builder.*` | 🟡 80% | Vi→Push→Print 单链路可演示；推流分辨率/编码/协议/fps/码率已由配置驱动；各节点耗时已可采集并周期打印；**T5 新增 `NodeFactory`（type→节点）与 `PipelineBuilder`（拓扑校验 + 装配 + 连线 + 批量启停）**，装配不再靠手写（TESTLOG §5.8）；**T6 接入真实入口** —— `main_node.cpp` 只做「配置 → 进程资源 → builder → SIGINT 优雅退出」，`config/node.json` 单独决定跑几条链，SIGINT 后正序 `stop_all` + `FreeMem` + 退出码 0 已实测（TESTLOG §5.9）；**T7 采集源已配置化** —— `ViNode` 按 `vi.src` 前缀选 V4L2/FFmpeg，`config/node.json` 四路（1 摄像头 + 3 mp4）同时出帧实测 29.96 / 23.96 / 23.93 / 23.94fps（TESTLOG §5.10）；编码 QP 未配置化、错误路径丢块、无多分支引用计数 |
+| 流水线节点 | `pipeline/pipeline_node.*`、`module_vi`、`module_push`、`module_print`、`node_factory.*`、`pipeline_builder.*` | 🟡 80% | Vi→Push→Print 单链路可演示；推流分辨率/编码/协议/fps/码率已由配置驱动；各节点耗时已可采集并周期打印；**T5 新增 `NodeFactory`（type→节点）与 `PipelineBuilder`（拓扑校验 + 装配 + 连线 + 批量启停）**，装配不再靠手写（TESTLOG §5.8）；**T6 接入真实入口** —— `main_node.cpp` 只做「配置 → 进程资源 → builder → SIGINT 优雅退出」，`config/node.json` 单独决定跑几条链，SIGINT 后正序 `stop_all` + `FreeMem` + 退出码 0 已实测（TESTLOG §5.9）；**T7 采集源已配置化** —— `ViNode` 按 `vi.src` 前缀选 V4L2/FFmpeg，`config/node.json` 四路（1 摄像头 + 3 mp4）同时出帧实测 29.96 / 23.96 / 23.93 / 23.94fps（TESTLOG §5.10）；编码 QP 未配置化、错误路径丢块、无多分支引用计数 |
 | 主程序 | `main/main.cpp` | 🔴 5% | 仅打印；真实入口在 `main/test/main_node.cpp`（T6 后已是 builder 驱动的配置编排：正序停止、退出码 0、无 `while(1)`） |
 | 节点配置管理 | `common/configmgr/*` | 🟢 90% | v1 `node.json` 解析 + 字段级校验（错误带字段路径）+ `${global.*}` 引用展开 + 默认值合并 + v0 `push.json` 单链路适配；`PipelineBuilder`（T5）与真实入口 `main_node.cpp`（T6）已能消费，**入口不再手写装配**（TESTLOG §5.8 / §5.9），`global.pool.blocks/queue_depth/quota_per_channel` 仍未被内存池读取（T10a）。`config/node.json` 已按 4 路定稿（ch0 摄像头 1080p@30 + ch1~ch3 三个 mp4 实测 1024×576@24），T3 验收 `passes=104`（TESTLOG §5.7），**4 路同时出帧已实测（TESTLOG §5.10，T7）**，mp4 播完不重播待 T7b |
 | 通信层（T6，2026-11-14） | `src/comm/{comm_types,comm_base,udp_comm,mqtt_comm,comm_manager}.{h,cpp}` | 🟡 60% | 抽象基类 `CommBase`（模板方法 + 接收线程 + 状态机 + `last_error()`）+ `UdpComm`（POSIX socket/poll，**零第三方依赖**；server 记住最近对端，client connect）+ `MqttComm`（libmosquitto C API + pimpl，`NO_CONN`/`CONN_LOST` 重连并重订阅，通配订阅时发布主题落到 `evs/v1/comm/evt/*`）+ 全局单例 `CommManager`（工厂/注册表/统一回调）。★ MQTT 的 `kServer` 是**订阅端角色**，broker 是独立进程（libmosquitto 只有客户端 API）。验收 `scripts/tests/run_t6_comm.sh` → 43 项 PASS（MQTT 分支真起 broker 跑通 pub/sub）。**未接主链路、无 TLS、无协议分帧**，见 `src/comm/README.md` §9 |
@@ -69,17 +69,17 @@
 | # | 问题 | 位置 | 影响 |
 | --- | --- | --- | --- |
 | 1 | x86 配置强制从 `install/x86_64` 找 FFmpeg，但仓库只有 `install/rk3588` | `cmake/FindFFMPEG.cmake:11-15` | `cmake -S . -B build` 直接失败，x86 无法开发/调试 |
-| 2 | ✅ **P0-2 已修复**（T7，TESTLOG §5.10）：`ViNode` 曾固定创建 `CAPTURE_V4L2`，x86 下工厂返回 `nullptr` | `pipeline/moudle_vi/moudle_vi.cpp::run` | 随后 `m_capture->open()` 空指针崩溃；现采集实现由 `vi.src` 前缀选择（`dev:`→V4L2、`file:`/网络流→FFmpeg），工厂返回 `nullptr` 时明确报错并退出该节点线程（不崩、不拖垮其它链路） |
-| 3 | ✅ 已修复（`d158eca`）：`read_frame()` 失败时直接 `continue`，未归还已取的 `MemBlock` | `pipeline/moudle_vi/moudle_vi.cpp::run` | 配置 fps 高于采集帧率时反复失败，池子几十帧内耗尽，整条链路静默停摆 |
-| 4 | ✅ 已修复（`283bab5`）：`enc.open()` 失败时 `continue`，未归还 `MemBlock` | `pipeline/moudle_push/moudle_push.cpp::run` | 同上，且编码器会反复重试失败 |
+| 2 | ✅ **P0-2 已修复**（T7，TESTLOG §5.10）：`ViNode` 曾固定创建 `CAPTURE_V4L2`，x86 下工厂返回 `nullptr` | `pipeline/module_vi/module_vi.cpp::run` | 随后 `m_capture->open()` 空指针崩溃；现采集实现由 `vi.src` 前缀选择（`dev:`→V4L2、`file:`/网络流→FFmpeg），工厂返回 `nullptr` 时明确报错并退出该节点线程（不崩、不拖垮其它链路） |
+| 3 | ✅ 已修复（`d158eca`）：`read_frame()` 失败时直接 `continue`，未归还已取的 `MemBlock` | `pipeline/module_vi/module_vi.cpp::run` | 配置 fps 高于采集帧率时反复失败，池子几十帧内耗尽，整条链路静默停摆 |
+| 4 | ✅ 已修复（`283bab5`）：`enc.open()` 失败时 `continue`，未归还 `MemBlock` | `pipeline/module_push/module_push.cpp::run` | 同上，且编码器会反复重试失败 |
 | 5 | ✅ **P0-5 核实为非缺陷**（2026-11-10）：引用计数是**完整**的 —— `MemPool::acquire` → `addUser`、`MemQueue::push` → `MemPool::pushBlock` → `addUser`、`release` → `subUser`，四个节点（vi/vpss/push/print）均为 `push_input_pipe(block)` 与 `m_queue.release(block)` 成对；`git log -S` 显示该链路自首个提交 `787edbd` 就存在（不是后补的补丁）。原判断「第一个下游释放后块被复用」不成立。**但多分支拓扑当前不可达**：`pipeline_builder.cpp:156-159` 只连 `i→i+1`，故 fan-out 相关隐患并入 §4.2 第 24 条重新立项 | ~~`pipeline/pipeline_node.cpp:28-38`~~ | 现网不会出现该问题；真正的风险是"多下游路径从未被执行过"，等配置支持 `next:[]` 时需补用例 |
 | 6 | ✅ 已修复（T1）：`zlm_rtsp_stop()` 曾用 `bind_ip + port` 拼流 key（`bind_ip` 从未赋值 → `":8550"` ≠ 注册时的 `"8550"`），服务 key 同样不一致；现由 ctx 自带 `key`，`ServerKey` / `StreamKey` 为唯一生成入口。**同修 ref_cnt 泄漏**：重复注册分支 `ref_cnt++` 后直接 `return`，最后一个流 stop 时计数归不到零、`mk_stop_all_server()` 永不执行 | `platform/rtsp/zlm_push_server.cpp` | 找不到流直接 return，`mk_media` 不释放，服务引用计数无法归零 |
 | 7 | ✅ 已修复（T1）：`!out_code` 判断移到函数最前并直接返回，不再"先判空、后解引用" | `platform/rtsp/zlm_push_server.cpp` | 传 `nullptr` 直接崩溃 |
 | 8 | `MppDecoder` 回调前未分配 `FrameBuffer` 内存就 `memcpy` | `platform/decoder/rk_mpp_decoder.cpp:104-106` | `fb.data` 为空，必现段错误 |
 | 9 | ✅ **P0-9 已修复**（TESTLOG §5.13）：`MemInit()` 里 `new MemBlock` 后未使用已删；`FrameBuffer` 增加 `owned_mem` + `Release()`；`FreeMem()` 按槽 `Release()` → `delete frame`，再删 `NodeProfiler` / `MemMeta` / `MemBlock` ；`Allocate()` 失败改为 `delete frame` + `continue` 并报错 | `common/MemManager/MemManager.cpp::MemInit/FreeMem`、`common/frame_buffer.h::Release` | 修复前每轮 `MemInit(2)+FreeMem()` 净增 12.44 MB 且永不归还；修复后 init 12.52 MB → free 回落 82 kB、6 轮零累积（残余 128 B/轮 `MemSlot` 归第 11 条） |
 | 10 | ⚠️ **部分修复**（`FrameBuffer` 生命周期，2026-11-10）：`owned_mem` + `Release()` 让 `Allocate()` 的堆内存可回收；**同日补 RAII**（TESTLOG §5.15）：`~FrameBuffer()` 调 `Release()`、拷贝/赋值 `= delete`，于是「① 可拷贝 → 两份 `owned_mem` 双释放」「② 无析构 → 靠调用方记得 `Release()`」两条关闭，`MemMeta` 里的 `slot_free<FrameBuffer*>` 特化随之删除（`delete frame` 一句即归还）；**仍存在**：③ `capacity` 恒为 `w*h*3`（1080p NV12 实需 2.97 MB、实分 6.22 MB），且 `BindMemory()` 会把它重算成 `w*h*3`，掩盖真实分配大小 | `common/frame_buffer.h:17-135` | 跨链路只能传 `FrameBuffer*`（拷贝已编译期禁止），双释放/漏释放路径关闭；容量语义错误仍使 >1080p 链路失去越界保护 |
-| 11 | ✅ **P0-11 已修复**（TESTLOG §5.14）：`MemMeta` 原本用 `unordered_map<string, void*>` 存 `MemSlot<T>*` —— `void*` 既 `delete` 不得（UB 且不调析构），也就永远走不到 `freeObj()`：`set_ptr()` 覆盖同名时旧槽位直接丢（实测 32 B/次）、`VpssNode::ensure_dst_frame()` 挂到 `out_slot_`（默认 `vpss_out`）的帧无人回收、`FreeMem()` 只能按 `imgMap` 点名。现 `MemSlot` 继承 `MemSlotBase`（虚析构）+ `~MemSlot(){ freeObj(); }`；`MemMeta` 改存基类指针，补 `clear()` / 析构 / 删拷贝，`set_ptr` 覆盖前先释放旧槽位（同一指针重复登记则保留在用的对象）；`slot_free<FrameBuffer*>` 先 `Release()` 再 `delete`（该特化已于当日稍晚随 `~FrameBuffer()` RAII 删除，见第 10 条 / TESTLOG §5.15）；`FreeMem()` 统一调 `clear()` | `common/MemManager/MemMeta.h`、`common/MemManager/MemManager.cpp::FreeMem`、`pipeline/moudle_vpss/moudle_vpss.cpp` | 修复前每轮 `MemInit(2)+FreeMem()` 残留 128 B（2 块 × 2 槽位），且节点自建槽位的 6.22 MB 整帧漏收；修复后 6 轮恒定 82,080 B，四路 `testnode` SIGINT 打印 `FreeMem: 释放 50 块 / 100 个槽位` 后正常退出 |
-| 12 | ✅ 已修复（`9678e42`）：`ViNode` / `PushNode` 的 `std::atomic<bool> running_` 未初始化（C++14 默认构造不写值） | `moudle_vi.cpp::ViNode`、`moudle_push.cpp::PushNode` | 内存脏值时 `start()` 里 `running_.exchange(true)` 直接返回，节点线程根本不起，整条链路静默堵死 |
+| 11 | ✅ **P0-11 已修复**（TESTLOG §5.14）：`MemMeta` 原本用 `unordered_map<string, void*>` 存 `MemSlot<T>*` —— `void*` 既 `delete` 不得（UB 且不调析构），也就永远走不到 `freeObj()`：`set_ptr()` 覆盖同名时旧槽位直接丢（实测 32 B/次）、`VpssNode::ensure_dst_frame()` 挂到 `out_slot_`（默认 `vpss_out`）的帧无人回收、`FreeMem()` 只能按 `imgMap` 点名。现 `MemSlot` 继承 `MemSlotBase`（虚析构）+ `~MemSlot(){ freeObj(); }`；`MemMeta` 改存基类指针，补 `clear()` / 析构 / 删拷贝，`set_ptr` 覆盖前先释放旧槽位（同一指针重复登记则保留在用的对象）；`slot_free<FrameBuffer*>` 先 `Release()` 再 `delete`（该特化已于当日稍晚随 `~FrameBuffer()` RAII 删除，见第 10 条 / TESTLOG §5.15）；`FreeMem()` 统一调 `clear()` | `common/MemManager/MemMeta.h`、`common/MemManager/MemManager.cpp::FreeMem`、`pipeline/module_vpss/module_vpss.cpp` | 修复前每轮 `MemInit(2)+FreeMem()` 残留 128 B（2 块 × 2 槽位），且节点自建槽位的 6.22 MB 整帧漏收；修复后 6 轮恒定 82,080 B，四路 `testnode` SIGINT 打印 `FreeMem: 释放 50 块 / 100 个槽位` 后正常退出 |
+| 12 | ✅ 已修复（`9678e42`）：`ViNode` / `PushNode` 的 `std::atomic<bool> running_` 未初始化（C++14 默认构造不写值） | `module_vi.cpp::ViNode`、`module_push.cpp::PushNode` | 内存脏值时 `start()` 里 `running_.exchange(true)` 直接返回，节点线程根本不起，整条链路静默堵死 |
 | 13 | ✅ **P0-13 已修复**（TESTLOG §5.11）：`MppEncoder::encode()` 把 `fb->data[0]` 起 `data_size` 字节**一次性 `memcpy`** 进 MPP buffer；而 `FrameBuffer::data[1]`（UV）的偏移由 `BindDataPointers()` 按**池块分辨率**算（`data[1] = base + stride[0] * 池块高`），不等于 `stride[0] * 本帧高` | `platform/encoder/rk_mpp_encoder.cpp::encode` | 本帧比池块小时（1024×576 的 mp4 跑在 1920×1080 池块上）UV 拷到的是本帧 Y 之后的内存残影（上一帧 / 其它链路数据）→ 播放端 **Y 正常、UV 大块绿斑与花屏**。T7 起四路出现不同分辨率才暴露。现 Y、UV 分别从 `data[0]` / `data[1]` 拷贝，UV 紧接 Y 之后 |
 | 14 | ✅ **P0-14 已修复**（TESTLOG §5.12）：`MemMeta` 里的 `FrameBuffer` 是**块级共享视图**（`data[0]/data[1]/width/height/stride` 存在块上，四路共用同一个全进程池），`FfmpegCapture::transfer_frame()` 写完自己那帧就把视图改成自己的分辨率（1024×576 / `hw_stride=1024`）再随块归还池子；`V4l2Capture::read_frame()` 取到这种块后**直接沿用** `frame->stride[0]` 去开 `sws_scale`，视图过期时行宽与 `data[1]`（UV）偏移都是错的 | `platform/capture/v4l2_source/v4l2_capture.cpp::read_frame`、`platform/capture/ffmpeg_source/ffmpeg_capture.cpp::transfer_frame` | 四路（1 摄像头 1920×1080 + 3 路 1024×576 mp4）并发时 1080p 路**下半屏（约 47% 以下）全绿、上半屏正常**，且随块复用**间歇出现**（单跑 ch0 时 176 帧全好）。`stride=1024` 写 1080 行只覆盖 `1024×1080` 字节 = 576 行×1920。现两个采集后端**写块前都按自己的输出分辨率重绑视图**（V4L2 固定 NV12 + `sws_scale` 行数校验失败即丢帧），实测四路并发 ch0 坏帧 **0/166**、ch1 **0/73** |
 
@@ -87,7 +87,7 @@
 
 | # | 问题 | 位置 | 建议 |
 | --- | --- | --- | --- |
-| 1 | `pipeline_api` 未链接 `rtsp` / `common_api`，`zlm_rtsp_*` 符号无提供者 | `pipeline/CMakeLists.txt:26-29`、`moudle_push.h:6` | 显式 `target_link_libraries(pipeline_api PUBLIC common_api rtsp)` |
+| 1 | `pipeline_api` 未链接 `rtsp` / `common_api`，`zlm_rtsp_*` 符号无提供者 | `pipeline/CMakeLists.txt:26-29`、`module_push.h:6` | 显式 `target_link_libraries(pipeline_api PUBLIC common_api rtsp)` |
 | 2 | ✅ 已修复（2026-11-12，随「默认构建目录改 `out/`」）：`option(BUILD_RTSP_MODULE "..." ON)` 已补，新构建目录也会编 `rtsp`。历史上它靠 `build/CMakeCache.txt` 手工值掩盖，关掉时 `pipeline` 因缺 `avformat.h` / `zlm_push_server.h` 编译失败 | `platform/CMakeLists.txt:34` | — （验证见 TESTLOG §5.18） |
 | 3 | V4L2 非阻塞 `DQBUF` 未用 `poll/select`，失败仅 `usleep(2ms)` | `v4l2_capture.cpp:163-169` | 使用 `poll()` + 超时，避免忙等与固定延迟 |
 | 4 | V4L2 输入固定 YUYV，输出宽高固定 1920×1080，忽略池块实际容量 | `v4l2_capture.cpp:67-90`、`183-192` | 用 `VIDIOC_S_FMT` 返回的实际宽高；输出前校验 `capacity/data_size` |
@@ -97,16 +97,16 @@
 | 8 | x86 软编/软解与接口不一致，且使用已移除 API | `ffmpeg_encoder.h:16`、`ffmpeg_decoder.cpp:6,67-69` | 对齐 `CodingType`、`data[]/stride[]/fmt`，删除 `avcodec_register_all()` |
 | 9 | `MemPool` 在无锁状态下读取 `free_list_.size()` | `MemPool.cpp:158`、`176` | 把 size 判断移入 `free_mtx_` |
 | 10 | ✅ 已修复（2026-11-10，随 P0-11）：`MemMeta::data<T>()` 改用 `dynamic_cast<MemSlot<T>*>` 校验，类型写错返回空并打一行 `[MemMeta] 槽位 "x" 的类型不是 …` 日志，不再是 UB | `MemMeta.h::data` | — |
-| 11 | ✅ 已修复（`283bab5`）：推流参数硬编码——端口 8550、`live/ch0`、1920×1080、H.265 已改由 `config/push.json` 驱动；`gop` 仍未透传 | `moudle_push.cpp::set_data` / `init_zlm_push` | 已按通道下发；剩余项见 ROADMAP |
-| 12 | ✅ 已修复（`283bab5`）：编码 PTS 用文件级全局 `frame_index_`，多实例/多通道共享 | `moudle_push.cpp::sendFrame` | 已改为每实例成员，步长按配置 fps |
-| 13 | 首帧只打开编码器、不编码 | `moudle_push.cpp::run` | 打开后同帧继续编码，减少一帧延迟 |
-| 14 | ZLMediaKit 发送加全局锁，且逐帧 `printf` + `fflush` | `zlm_push_server.cpp:145-158`、`moudle_push.cpp::sendFrame` | 按流加锁或无锁队列；日志分级并限流 |
+| 11 | ✅ 已修复（`283bab5`）：推流参数硬编码——端口 8550、`live/ch0`、1920×1080、H.265 已改由 `config/push.json` 驱动；`gop` 仍未透传 | `module_push.cpp::set_data` / `init_zlm_push` | 已按通道下发；剩余项见 ROADMAP |
+| 12 | ✅ 已修复（`283bab5`）：编码 PTS 用文件级全局 `frame_index_`，多实例/多通道共享 | `module_push.cpp::sendFrame` | 已改为每实例成员，步长按配置 fps |
+| 13 | 首帧只打开编码器、不编码 | `module_push.cpp::run` | 打开后同帧继续编码，减少一帧延迟 |
+| 14 | ZLMediaKit 发送加全局锁，且逐帧 `printf` + `fflush` | `zlm_push_server.cpp:145-158`、`module_push.cpp::sendFrame` | 按流加锁或无锁队列；日志分级并限流 |
 | 15 | `mk_media_input_h264/265` 返回值为实际消费长度，封装层始终返回 `ZLM_ERR_OK` | `zlm_push_server.cpp:148-158` | 校验返回值，处理半包/失败 |
 | 16 | ✅ 已修复（`29ab58b`，T6，TESTLOG §5.9）：`main_node.cpp` 在停止逻辑前 `while(1)` 永久阻塞，`stop()` 永不执行 | `main_node.cpp` | 已删除死循环，改为 `SIGINT/SIGTERM → stop_all（正序）→ FreeMem → return 0` |
 | 17 | `main_testpool.cpp` 使用不存在的 `GlobalMemManager` 与旧 `FrameBuffer*` | `main_testpool.cpp:62,141-143` | 按当前 `MemBlock`/`MemPool` API 重写或删除 |
 | 18 | 软编/软解未注册工厂（`create_decoder()` 只有声明） | `platform/include/decoder_interface.h:45` | 增加 `create_encoder/create_decoder` 实现与平台选择逻辑 |
-| 19 | `ffmpeg_capture` 以固定 30fps 覆盖源帧率，`ViNode` 再按配置 fps 节流 | `moudle_vi.cpp::run` | 以源帧率为准，节流只做补偿，避免双重限速 |
-| 20 | `MemQueue::Size()` 不加锁读 `user_queue.size()`，与 `push()`/`pull()` 并发是数据竞争；`moudle_print` 每帧 `printf` 无节流 | `MemPool.cpp::Size/push/pull`、`moudle_print.cpp::run` | `Size()` 内加锁（或用原子计数）；日志按级别限流（如每 N 帧一行） |
+| 19 | `ffmpeg_capture` 以固定 30fps 覆盖源帧率，`ViNode` 再按配置 fps 节流 | `module_vi.cpp::run` | 以源帧率为准，节流只做补偿，避免双重限速 |
+| 20 | `MemQueue::Size()` 不加锁读 `user_queue.size()`，与 `push()`/`pull()` 并发是数据竞争；`module_print` 每帧 `printf` 无节流 | `MemPool.cpp::Size/push/pull`、`module_print.cpp::run` | `Size()` 内加锁（或用原子计数）；日志按级别限流（如每 N 帧一行） |
 | 21 | `MemBlock::reset()` 不重置 `user_cnt` / `user_list`；成员 `void *owner` 从未赋值也从未使用 | `MemPool.cpp::MemBlock::reset`、`MemPool.h:62` | `reset()` 归零计数与列表；删掉 `owner` 或真正用它标识持有者 |
 | 22 | `MemBlock::subUser(name)` 按名 `remove` **全部**同名项却只 `--user_cnt`（同名 `addUser` 两次后计数与列表不一致） | `MemPool.cpp::MemBlock::subUser` | 改成"找到第一个就 `erase` 并返回"，或用 `unordered_map<name,cnt>` 记计数 |
 | 23 | `MemQueue::getBlock(uint64_t timeout)` 的 `timeout` 是无符号，函数内却判 `timeout < 0`（死分支），也无法表达"永久阻塞" | `MemPool.cpp::MemQueue::getBlock` | 改 `int64_t`（`-1` = 永久等待）或改用枚举；删死分支 |
@@ -117,7 +117,7 @@
 - `config/`、`scripts/` 为空；`docs/` 已有架构/现状/路线图三份文档，但缺少独立的构建与排错文档。
 - 日志混用 `printf`、`std::cout`、`std::cerr`，无时间戳/级别/模块名，难以定位板端问题。
 - 无单元测试与 CI；`out/`（默认构建）与历史 `build/` 产物与源码同仓（均被 `.gitignore` 忽略，但本地残留旧缓存/旧产物易误用，见 HANDOFF §1.5）。
-- 命名不统一：`moudle_*`（拼写错误）、`ZlmServerStreamHandle` / `MppEncoder` 风格混用。
+- 命名：节点目录已统一为 `module_*`（2026-11-30 全仓改名）；仍有 `ZlmServerStreamHandle` / `MppEncoder` 风格混用。
 - 大量注释掉的配置代码（MPP CBR/VBR/QP、安全发包等）增加阅读成本，建议移到配置或文档。
 
 ## 5. 优化建议

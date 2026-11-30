@@ -22,6 +22,7 @@
 #   make run-upgrade     # 起 evs_upgrade（ARGS="--status" / "--check" 等一次性动作）
 #   make run-all         # ★ 三个进程一起跑（开发态；日志 out/logs/*.log，Ctrl+C 一次全收）
 #   make logs            # tail -f out/logs/*.log（配合 run-all）
+#   make delete-record   # 删掉 out/recordings 下的录像产物（分段 + .json + 残留 .tmp）
 #   make run-node        # 起 testnode（历史调试入口，需先打开 add_subdirectory(test)）
 #   make test            # 依次跑 scripts/tests/run_t*.sh
 #   make clean           # 清编译产物（保留 run.sh）
@@ -51,6 +52,9 @@ UPGRADE_CFG ?= ../config/upgrade.json
 PROC        ?= all
 ARGS        ?=
 FORCE       ?= 0
+# 录像产物目录：record 节点把分段写到「进程 cwd / record.dir」，
+# make run-* 都在 $(BUILD)/ 里起进程，config/node.json 的 dir=recordings → $(BUILD)/recordings
+REC_DIR     ?= $(BUILD)/recordings
 
 # $(BUILD)/run.sh 干的两件事：cwd 切到 $(BUILD)/、导出 $(BUILD)/lib 与 install/<平台>/lib
 RUN_ENV = LD_LIBRARY_PATH="$(abspath $(BUILD)/lib):$(abspath install/$(PLATFORM)/lib):$$LD_LIBRARY_PATH"
@@ -64,7 +68,7 @@ RUN_ENV = LD_LIBRARY_PATH="$(abspath $(BUILD)/lib):$(abspath install/$(PLATFORM)
 #   被测程序后，make 的直接子进程就是程序本身（正常退出 0），这一行就消失了。
 
 .DEFAULT_GOAL := all
-.PHONY: all build configure reconfigure rebuild clean distclean \
+.PHONY: all build configure reconfigure rebuild clean distclean delete-record \
         media comm upgrade proc run run-app run-media run-comm run-upgrade run-all logs run-node run-sh \
         test test-t5 info help
 
@@ -131,6 +135,30 @@ distclean:
 	fi
 	@rm -rf $(BUILD)
 	@echo "distclean: 已删除 $(BUILD)/（run.sh 需按 docs/HANDOFF.md §1.5 重建）"
+
+# ------------------------------------------------------------ 录像产物清理
+# record 节点的落盘目录 = 「进程 cwd / config 里的 record.dir」，不是源码目录：
+#   make run-media / run-all 在 $(BUILD)/ 里起进程 → $(BUILD)/recordings
+#   从仓库根直接跑 ./out/bin/evs_media config/node.json → ./recordings（本目标只提示，不删）
+# 目录内容全是产物（fmp4/es/nv12 分段 + nv12 的 .json + 掉电/崩溃残留 .tmp），
+# 删掉不影响构建与配置；下次开录时 RecordNode 会自己重建目录。
+# 清别的位置：make delete-record REC_DIR=/abs/path/recordings
+delete-record:
+	@case "$(REC_DIR)" in ""|"/"|"."|"..") \
+		echo "delete-record: REC_DIR='$(REC_DIR)' 非法，拒绝执行"; exit 1;; esac
+	@if [ -d "$(REC_DIR)" ]; then \
+		n=$$(find "$(REC_DIR)" -type f 2>/dev/null | wc -l); \
+		sz=$$(du -sh "$(REC_DIR)" 2>/dev/null | cut -f1); \
+		echo "delete-record: $(REC_DIR) 共 $$n 个文件 / $$sz，例如："; \
+		find "$(REC_DIR)" -type f 2>/dev/null | head -3 | sed 's/^/    /'; \
+		rm -rf "$(REC_DIR)"; \
+		echo "delete-record: 已删除目录（下次开录时 RecordNode 自动重建）"; \
+	else \
+		echo "delete-record: 没有 $(REC_DIR)，无需删除"; \
+	fi
+	@if [ -d recordings ]; then \
+		echo "提示: 仓库根还有 recordings/（曾从仓库根直接起进程时产生），需要时 rm -rf recordings"; \
+	fi
 
 # ------------------------------------------------------------------ 运行
 # 等价 $(BUILD)/run.sh：切到 $(BUILD)/、导出两个库路径、起 bin/<name>；
@@ -216,6 +244,10 @@ info:
 		grep '^EVS_PROCESS:' $(BUILD)/CMakeCache.txt | cut -d= -f2; \
 	else echo "(未 configure，默认 all)"; fi
 	@echo "CFG         = $(CFG)"
+	@printf "REC_DIR     = %s" "$(REC_DIR)"; \
+		if [ -d "$(REC_DIR)" ]; then \
+			echo "（$$(find "$(REC_DIR)" -type f 2>/dev/null | wc -l) 个文件，$$(du -sh "$(REC_DIR)" 2>/dev/null | cut -f1)）"; \
+		else echo "（不存在）"; fi
 	@echo -n "CMAKE       = "; $(CMAKE) --version 2>/dev/null | head -1 || echo "未安装"
 	@echo -n "CXX         = "; $(CXX) --version 2>/dev/null | head -1 || echo "未安装"
 
@@ -247,6 +279,10 @@ help:
 	@echo "    make run-upgrade     起 $(UPGRADE)（UPGRADE_CFG=$(UPGRADE_CFG)，ARGS=\"--status\"/\"--check\"）"
 	@echo "    make run-all         ★ 三个进程一起跑（日志 $(BUILD)/logs/*.log，Ctrl+C 一次全收）"
 	@echo "    make logs            tail -f $(BUILD)/logs/*.log"
+	@echo ""
+	@echo "  录像产物（record 节点，落盘目录 $(REC_DIR)）"
+	@echo "    make delete-record   删掉 $(REC_DIR)（分段 + .json + 残留 .tmp）"
+	@echo "    make delete-record REC_DIR=/abs/path/recordings   清别的位置"
 	@echo ""
 	@echo "  测试 / 信息"
 	@echo "    make test            依次跑 scripts/tests/run_t*.sh"

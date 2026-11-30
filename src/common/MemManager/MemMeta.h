@@ -21,7 +21,7 @@
 //      不方便加析构的（malloc/free、new[]、C 库句柄），在**该类型旁边**特化 slot_free<T*>；
 //   3) 只借用别人内存的视图（栈对象、BindMemory 帧）**不要放进槽位**：
 //      槽位即所有权，clear()/析构会无条件 delete 它。
-// 注：这里保留 frame_buffer.h 的 include —— MemPool.h 的使用者（moudle_push.cpp 等）
+// 注：这里保留 frame_buffer.h 的 include —— MemPool.h 的使用者（module_push.cpp 等）
 //     靠这条链拿到 FrameBuffer 的完整定义（data<FrameBuffer*> 需要完整类型）。
 // ==========================================
 template <typename T> inline void slot_free(T t) { delete t; }

@@ -33,6 +33,10 @@ public:
 
   void push_input_pipe(pool::MemBlock* block);
 
+  // 下游是否需要本帧的编码包（录制节点用）。默认 false：
+  // PushNode 只有在本链存在录制节点时才会额外拷贝一份码流，没有录制时零开销。
+  virtual bool wants_encoded_packet() const { return false; }
+
   std::list<PipelineNode*> next_nodes_;
   std::list<PipelineNode*> parent_nodes_;
 protected:

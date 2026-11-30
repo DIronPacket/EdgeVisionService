@@ -1,5 +1,5 @@
-#ifndef MOUDLE_VI_H
-#define MOUDLE_VI_H
+#ifndef MODULE_VI_H
+#define MODULE_VI_H
 #include "capture_factory.h"
 #include "frame_buffer.h"
 #include "pipeline_node.h"

@@ -15,7 +15,7 @@ namespace
 {
 // mpp_buffer_get / mpp_buffer_group_get 内部虽然有自己的锁，但「懒建组」这一段
 // 必须自己串起来：MemInit 里是单线程，但 VpssNode 会在运行期给槽位新建输出帧
-// （moudle_vpss.cpp ensure_dst_frame → Allocate），跟 FreeMem 的收尾可能撞上。
+// （module_vpss.cpp ensure_dst_frame → Allocate），跟 FreeMem 的收尾可能撞上。
 std::mutex g_mem_mutex;
 
 #if defined(EVS_FRAME_MEM_MPP)

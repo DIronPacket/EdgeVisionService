@@ -1,7 +1,8 @@
-#ifndef MOUDLE_PUSH_H
-#define MOUDLE_PUSH_H
+#ifndef MODULE_PUSH_H
+#define MODULE_PUSH_H
 
 #include "pipeline_node.h"
+#include "encoded_packet.h"
 #include "rk_mpp_encoder.h"
 #include "zlm_push_server.h"
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <vector>
 
 class PushNode : public PipelineNode {
 public:
@@ -29,6 +31,9 @@ public:
 private:
   // 内部工作线程函数
   void run();
+
+  // 把本帧编码包挂到块上（本链没有录制节点时是空操作）
+  void publish_encoded_packet(pool::MemBlock *block, FrameBuffer *fb);
 
   // 初始化 ZLM 推流句柄
   void init_zlm_push();
@@ -75,6 +80,12 @@ private:
 
   // 分辨率不一致只告警一次，避免逐帧刷日志
   bool warned_size_mismatch_ = false;
+
+  // ---- 编码包发布（给下游录制节点）----
+  bool publish_encoded_ = false;          // start() 时扫下游得出
+  std::vector<uint8_t> pending_encoded_;  // 本帧回调累积的 Annex-B 码流
+  CodingType pending_codec_ = VIDEO_CodingH265;
+  uint64_t pending_pts_us_ = 0;
 };
 
 #endif

@@ -43,7 +43,7 @@ src/
 │   ├── pipeline_node.{h,cpp}      节点基类：线程 + 输入/输出队列 + link_to
 │   ├── node_factory.{h,cpp}       type 字符串 → 节点实例（注册表，未知 type 返回 nullptr）
 │   ├── pipeline_builder.{h,cpp}   配置 → 已连线链路；拓扑校验 R1~R5；start_all 倒序 / stop_all 正序
-│   └── moudle_vi / moudle_vpss / moudle_push / moudle_print   四个具体节点（**目录名保留历史拼写 moudle**）
+│   └── module_vi / module_vpss / module_push / module_print   四个具体节点（目录与源文件同名：`module_vi/module_vi.cpp`）
 ├── platform/               平台层：抽象接口 + 按平台选实现
 │   ├── include/            capture/decoder/encoder/processor_interface.h（纯虚接口，上层只认这些）
 │   ├── capture/            capture_factory + v4l2_source（dev:）/ ffmpeg_source（file:/rtsp://…）/ desktop_source（空）
@@ -98,7 +98,7 @@ src/
                           └─────────────────┘
 ```
 
-三条不可违反的方向：① `common` 不许 include `pipeline`/`platform`；② `platform` 只暴露 `include/*_interface.h` 的纯虚接口给上层，`moudle_*` 里不直接 `#include "v4l2_capture.h"`；③ 节点之间不直接调用，只通过队列传 `MemBlock`。④ `comm` 是**独立旁路层**：只依赖 `Threads` + `mosquitto`，不 include `pipeline`/`platform`/`common`；唯一使用者是通信进程 `src/main/comm/`（`evs_comm`）。媒体进程 `evs_media` 只**链**了 `comm_api`，尚未真正收发（`media_service.cpp` 不建通道）。
+三条不可违反的方向：① `common` 不许 include `pipeline`/`platform`；② `platform` 只暴露 `include/*_interface.h` 的纯虚接口给上层，`module_*` 里不直接 `#include "v4l2_capture.h"`；③ 节点之间不直接调用，只通过队列传 `MemBlock`。④ `comm` 是**独立旁路层**：只依赖 `Threads` + `mosquitto`，不 include `pipeline`/`platform`/`common`；唯一使用者是通信进程 `src/main/comm/`（`evs_comm`）。媒体进程 `evs_media` 只**链**了 `comm_api`，尚未真正收发（`media_service.cpp` 不建通道）。
 
 ## 4. 一帧数据的流动（最短路径）
 
@@ -120,9 +120,9 @@ src/
 | 取/还内存块 | `MemManager::getInstance().acquire(name)` / `MemPool::release()` | 池是进程级单例（D9 方案 A：共享池 + 每路配额，配额尚未接线 T10a） |
 | 描述一块数据 | `FrameBuffer`（`common/frame_buffer.h`） | 非拥有视图；`Allocate()/Release()` 走 `frame_mem.*`，RAII 于 `15cf975` 收口（拷贝/赋值 `= delete`） |
 | 写一个节点 | `PipelineNode`（`pipeline/pipeline_node.h`） | 覆写 `create/set_data/run/stop`；`run` 里循环 `pop` → 处理 → `push` |
-| 加一种节点 | `NodeFactory::RegisterBuiltins()` + `moudle_xxx/` | type 字符串 → creator；未知 type 必须返回 `nullptr` 并写 `last_error()` |
+| 加一种节点 | `NodeFactory::RegisterBuiltins()` + `module_xxx/` | type 字符串 → creator；未知 type 必须返回 `nullptr` 并写 `last_error()` |
 | 读配置 | `NodeConfigManager::getInstance()` | 单例 + 不可变快照；失败带字段路径；`load_with_fallback()` 支持 v0 |
-| 采集后端 | `CaptureInterface` + `CreateCapture(type)` | `vi.src` 前缀决定后端（`dev:`→V4L2；`file:`/`rtsp://`/…→FFmpeg），映射在 `moudle_vi.cpp::ResolveSrc()` |
+| 采集后端 | `CaptureInterface` + `CreateCapture(type)` | `vi.src` 前缀决定后端（`dev:`→V4L2；`file:`/`rtsp://`/…→FFmpeg），映射在 `module_vi.cpp::ResolveSrc()` |
 | 崩溃取证 | `common/crash/crash_handler.h` | `InstallCrashHandler()` 要早于任何线程；`SetCrashTag()` 把业务信息带进报告 |
 | 看每帧耗时 | `common/profiler/{block,node}_profiler.h` | 头文件实现，无 .cpp；`print` 节点按 `interval` 输出 |
 | 发/收通信消息（UDP / MQTT） | `CommManager::getInstance()`（`comm/comm_manager.h`） | `Create(CommConfig)` → `Start()` → `Send*()`；收包走 `SetReceiveCallback`（带通道名）。**不要在回调里 Stop/Destroy**（自 join 卡死）。语义见 `comm/README.md` §3：MQTT 的"server"是订阅端角色，broker 是独立进程 |
@@ -132,9 +132,9 @@ src/
 | 我要改 | 去哪 | 配套必做 |
 | --- | --- | --- |
 | 推流参数（分辨率/编码/协议/端口） | `config/*.json`（不用改代码） | 跑 `scripts/tests/run_t3_node_json.sh` |
-| 采集行为（新增源类型 / 打开参数） | `platform/capture/**` + `moudle_vi.cpp::ResolveSrc()` | `capture_interface.h` 契约不能破 |
+| 采集行为（新增源类型 / 打开参数） | `platform/capture/**` + `module_vi.cpp::ResolveSrc()` | `capture_interface.h` 契约不能破 |
 | 编码器参数 | `platform/encoder/rk_mpp_encoder.*` | `encoder_interface.h` |
-| 新增节点类型 | `pipeline/moudle_xxx/` + `node_factory.cpp` 注册 | 拓扑规则 R1~R5（`pipeline_builder.cpp`） |
+| 新增节点类型 | `pipeline/module_xxx/` + `node_factory.cpp` 注册 | 拓扑规则 R1~R5（`pipeline_builder.cpp`） |
 | 配置字段 / 校验规则 | `common/configmgr/node_config_manager.cpp` | `run_t2_node_config.sh`（53 断言）必跑 |
 | 内存池 / 块生命周期 | `common/MemManager/**`、`common/frame_mem.*` | 红线 5；改完按 `docs/history/TESTLOG.md` 记 L2 |
 | 加通信后端 / 改通信行为 | `src/comm/{comm_base,udp_comm,mqtt_comm,comm_manager}.cpp` | 新后端：`CommType` 加枚举 + `CommManager::Create` 加分支 + 实现 5 个钩子；`run_t6_comm.sh` 必跑 |
@@ -148,7 +148,7 @@ src/
 
 ## 8. 命名与风格约定（照抄，别创新）
 
-- 目录 `moudle_*` 是历史拼写，**不重命名**（HANDOFF §2 红线 2）。
+- 节点目录统一为 `module_*`（2026-11-30 全仓改名，见 HANDOFF §2.2 第 1 条）；新增节点沿用该规则。
 - 库名：`common_api` / `pipeline_api` / `platform_api` + 子库 `capture` `decoder` `encoder` `rtsp`。
 - 头文件保护：`EVS_<模块>_<文件>_H`（如 `EVS_NODE_CONFIG_H`）。
 - 命名空间：`evs::common` / `evs::config`，节点类在全局（历史遗留，新增代码沿用现有文件的风格）。

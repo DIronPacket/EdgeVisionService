@@ -8,11 +8,11 @@
 // 不做：灌配置（set_data）、连线（link_to）、起线程（start）—— 那些在
 //       PipelineBuilder 里，顺序不能变（见 pipeline_builder.h 顶部说明）。
 //
-// 为什么是「集中注册」而不是 DESIGN 草案里的「各 moudle 的 cpp 里静态注册」：
+// 为什么是「集中注册」而不是 DESIGN 草案里的「各 module 的 cpp 里静态注册」：
 //   pipeline_api 默认编成 .so（顶层 CMakeLists 的 BUILD_SHARED_MODULE=ON），
 //   但同一份源码也可能被配成 STATIC。静态库形态下，某个 .cpp 里的静态
 //   注册对象若没有任何符号被引用，链接器会整块丢掉该目标文件，注册就
-//   静默失效（现象是"类型明明注册过却报未知类型"）。由本文件 include 四个
+//   静默失效（现象是"类型明明注册过却报未知类型"）。由本文件 include 五个
 //   节点的头并显式注册，两种库形态行为一致，也不依赖静态初始化顺序。
 //
 // 新增一种节点类型时改两处：
@@ -61,7 +61,7 @@ private:
   NodeFactory(const NodeFactory &);
   NodeFactory &operator=(const NodeFactory &);
 
-  // 内置四类节点：vi / vpss / push / print
+  // 内置五类节点：vi / vpss / push / print / record
   void register_builtin();
 
   mutable std::mutex mtx_;
