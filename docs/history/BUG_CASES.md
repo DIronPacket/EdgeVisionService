@@ -32,6 +32,7 @@
 | B17 | 磁盘不足时 4 s 刷 **93 行**同样的告警，且每帧一次 `statvfs` + `opendir` | 重试节奏被绑在帧上：`run()` 每帧调 `prepare_segment()`，失败即「一次系统调用 + 一行日志」，帧率多高就重试多快 | 工作树（2026-11-30，`module_record.cpp`） | §2.17 |
 | B18 | `max_files` / 磁盘水位删掉的**不是最旧**的段，甚至删掉刚写好的段 | 比较器只比**秒级** `mtime`，同秒多段的相对顺序由**不稳定**的 `std::sort` 随意决定 → 「最旧」是随机的 | 工作树（2026-11-30，`module_record.cpp`） | §2.18 |
 | B19 | broker 没起时通道**永久**停在 `error`，进程却一直打印「运行中」，MQTTX/命令全不通 | 重连逻辑写在**接收线程**里，而线程只在 `DoStart` 成功后才创建 → 启动期失败 = 场上根本没有重连者；状态机把 `kError` 当终态，没有回到 `kRunning` 的迁移，主循环又不看 state | 工作树（2026-11-30，`main_comm.cpp` + `evs-comm.service`） | §2.19 |
+| B20 | 纯 MQTT 客户端 `evs_comm` / OTA 代理 `evs_upgrade` 一启动就打印 `mpp[..]: mpp_platform: client 12 driver is not ready!` | 帧内存池 `frame_mem.cpp` 编在 `common_api` 里 → `libcommon_api.so` 对 `librockchip_mpp.so` 产生 `DT_NEEDED`；MPP 的 `INIT_ARRAY` 在 `main()` 之前就跑。改 `PUBLIC`→`PRIVATE` **无效**（`NEEDED` 是链接期事实，与传递性无关） | 工作树（2026-11-30，拆 `frame_pool_api` + T8 守卫） | §2.20 |
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 
@@ -609,6 +610,67 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
   都要问一句：失败期谁负责？我们的修法是把重试放在**进程层**（库保持 `Start()` 的失败语义），
   systemd 侧用 `Wants=` + `Before=` 表达顺序（**不用 `Requires=`**，否则 broker 一停就把通信连坐停掉），
   两条腿互补：顺序保证减少失败概率，退避重试保证失败可恢复。」
+
+## 2.20 B20 · `evs_comm` 启动就碰 MPP：库边界按目录划，依赖就漏到无关进程（2026-11-30）
+
+**现象**：`evs_comm`（MQTT 客户端，只链 `common_api` + `comm_api`）和 `evs_upgrade`（OTA 代理）启动时，
+日志最前面多一行 `mpp[64446]: mpp_platform: client 12 driver is not ready!`。功能完全正常，
+`evs_comm` 照常连 broker、`evs_upgrade --status` 照常 `exit=0` —— 也就是说**没有任何失败信号**，
+只有"一个不碰视频的进程加载了板端硬件编解码库"这一件事本身。
+
+**位置**：
+- `src/common/frame_mem.cpp` —— `pool::FrameMemAlloc/Free/Deinit/Usage/IsMpp` 的**唯一实现**：
+  `#if defined(EVS_FRAME_MEM_MPP)` 下 `#include "rockchip/mpp_buffer.h"` 并调用
+  `mpp_buffer_group_get_internal / mpp_buffer_get / mpp_buffer_get_ptr / mpp_buffer_put / mpp_buffer_group_clear`。
+- `src/common/CMakeLists.txt`（拆分前）：
+  `add_library(common_api SHARED … ${CMAKE_CURRENT_SOURCE_DIR}/frame_mem.cpp …)` +
+  `target_link_libraries(common_api PUBLIC ${MPP_LIBRARIES})`（rk3588 分支）。
+- 触发点不在函数调用：`librockchip_mpp.so` 的 **`INIT_ARRAY`**（动态库构造函数）在进程 `main()` 之前执行，
+  里面做平台探测并直接写 stderr。用"只 `-lrockchip_mpp` 的空 `main()`"复现同一行即可证明它**与业务代码无关**。
+  `client 12` 是 MPP 内部平台表下标，不是错误码（MPP 源码里 `mpp_platform` 的 `client` 字段）。
+
+**根因原理（三层，缺一层都解释不完）**：
+1. **`DT_NEEDED` 是库级、链接期的事实**：只要 `common_api` 的**任意一个** TU 引用了 `mpp_*`，
+   `libcommon_api.so` 的 dynamic section 就会写一条 `NEEDED librockchip_mpp.so.1`。这与"谁调用 FrameMemAlloc"无关。
+2. **`PUBLIC` / `PRIVATE` 只控制传递性**（编译 include 路径、链接行是否往下传），**不会回头改已经生成的 `NEEDED`**。
+   实测：把 `PUBLIC` 改成 `PRIVATE` 后 `readelf -d libcommon_api.so` 里 `librockchip_mpp.so.1` 仍在 —— 这条直觉修法在本题上**无效**。
+3. **加载顺序**：动态链接器先按 `NEEDED` 递归加载依赖库（跑各自的 `INIT_ARRAY`），再跳 `main()`。
+   所以"进程根本没用到 MPP"也挡不住它被加载 —— 依赖是从**链接图**继承来的，不是从**调用图**。
+
+**修复（按"谁真的分配帧"划库，而不是按目录划）**：
+1. 新增 `frame_pool_api` = `MemManager/MemPool.cpp` + `MemManager/MemManager.cpp` + `frame_mem.cpp`；
+   MPP **PRIVATE** 链它、`EVS_FRAME_MEM_MPP` 宏也只给它。`common_api` 里删掉这三个文件，
+   回归"崩溃处理 / 配置 / 预处理(OSD)"这类与硬件无关的公共设施。
+2. 头文件**不搬家**（仍在 `src/common/MemManager/`、`src/common/frame_mem.h`），两个库都 PUBLIC 暴露同样的搜索路径 →
+   `#include "MemPool.h"` 一行都不用改。**依赖方向单向**：`frame_pool_api` 不反向依赖 `common_api`
+   （`block_profiler.h` 只用 `MemBlock` 的类型 + `MemMeta::data<>` 模板，不碰非内联成员），所以没有环。
+3. 使用者按需链：`pipeline_api`（节点 `MemQueue::getBlock/pushFrame`、`FrameBuffer::Allocate`）、
+   `evs_media`（`MemManager::MemInit/FreeMem`）、`decoder`（`ffmpeg_decoder.cpp:62` / `rk_mpp_decoder.cpp:104`
+   栈上 `FrameBuffer`，**析构**就要 `FrameMemFree`）—— 这一条最容易漏：只用 `FrameBuffer*` 参数的采集/编码不需要，
+   但凡在栈上**构造**一个就要。
+4. **把约束变成可执行断言**：`scripts/tests/run_t8_deps.sh`（12 条）——
+   `libcommon_api.so` 无 MPP 的 `NEEDED` / 无未定义 `mpp_*` / 不定义 `FrameMemAlloc`；
+   `libframe_pool_api.so` 导出 5 个 `FrameMem*` 且 rk3588 上带 MPP；`libcomm_api.so` 不链 frame_pool；
+   `libpipeline_api.so` 必须链；`evs_comm`/`evs_upgrade` 的 `ldd` 递归不含 MPP/FFmpeg/ZLM/frame_pool；
+   `evs_media` 必须含 frame_pool + mpp。并做过**负向实验**（把 frame_pool 的 .so 冒充 common_api → 6 条 FAIL），
+   确认守卫能抓回退。
+5. **不做**的两件事：`dlopen` 延迟加载（把链接期错误推到运行期，板端不值得）；
+   给 `evs_media` 过滤那行 mpp 日志（它**真的**用 MPP，属正常信息）。
+
+**为什么难发现**：
+- 这一行长得很像"驱动没就绪"的**错误**，第一反应是查驱动/DTS/vendor 库版本，而不是问"我这个进程为什么加载 MPP"。
+- 它是"多加载一个库 + 一行噪音"，没有功能影响 → 没有失败信号，永远排不上优先级；直到 broker 联调时**逐行读 `evs_comm` 日志**才发现。
+- `PUBLIC → PRIVATE` 是最顺手、最像对的修法，改完 `cmake` 也过、`ldd` 也不报错，容易"以为好了"（必须用 `readelf -d` 验证）。
+- 拆库时"谁需要 `frame_pool_api`"很容易只按"谁 include 了 MemPool.h"判断，漏掉**只构造栈对象**的使用者（decoder）——
+  这类漏会在链接期以 `undefined reference to pool::FrameMemFree` 暴露，属于"晚到但明确"的失败。
+
+**面试怎么讲**：*"这是**依赖泄漏**：库的边界按目录划（`src/common` 全塞一个 `.so`），而不是按**消费者集合**划，
+于是 `frame_mem.cpp` 的 MPP 依赖被整个通信/升级进程继承。定位三步：`readelf -d` 看 `DT_NEEDED` → 追是哪个 target 链的 MPP →
+确认 `PUBLIC→PRIVATE` 无效（`NEEDED` 是链接期事实）。修法是按'谁真的需要'拆出 `frame_pool_api`、保持单向依赖，
+再用 `readelf`/`nm -D`/`ldd` 断言把边界固化在 CI 里 —— **架构约束不能只写在文档里，要能被执行器验证**，
+否则下一个人把文件挪回去就静默复发。"*
+
+---
 
 ## 3. 沉淀下来的排查方法论（比单个 bug 更值钱）
 

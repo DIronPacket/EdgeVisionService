@@ -47,6 +47,7 @@ target_link_libraries(${TARGET_NAME} PRIVATE ${FFMPEG_LIBRARIES})
 # ==========================================
 target_link_libraries(${TARGET_NAME} 
     PUBLIC 
-    common_api    # T5：pipeline_builder 读 NodeConfigManager（符号 + configmgr 头路径）
-    platform_api  # <--- 直接链接你之前定义的平台总库
+    common_api      # T5：pipeline_builder 读 NodeConfigManager（符号 + configmgr 头路径）
+    frame_pool_api  # 节点热路径：MemQueue::getBlock/pushFrame、FrameBuffer::Allocate（模块里编进去的）
+    platform_api    # <--- 直接链接你之前定义的平台总库
 )

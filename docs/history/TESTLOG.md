@@ -1150,6 +1150,37 @@
 - 结论：✅ 通过（`broker 先起 + comm 后起`、`comm 先起 + broker 后起`、`broker 中途重启` 三条时序都有兜底；systemd 侧靠 `Wants=`+`Before=` 表达顺序，代码侧靠退避重试）。
 - 未做 / 限制：① systemd 未实装（`--dry-run` 只验证渲染与语法）；② broker 首期**允许匿名**且监听 `0.0.0.0`，对外部署前必须换 `password_file`/`acl_file`/TLS（`persistence false` 也已按 eMMC 取舍）；③ 上行 bridge 只写了注释模板，没有平台地址/证书，未验证；④ `evs_comm` 仍**只收不发**（`Send` 未接命令路由，见 `src/comm/README.md` §9）；⑤ 测试宿主里「后台任务的 SIGINT 被 bash 设为 ignore」导致 `trap INT` 不触发（改 SIGTERM 验证，属**测试伪影**，交互式 `make run-all` 的 Ctrl+C 早在 §5.27 验过）。
 
+### 5.34 L2 · 拆出 `frame_pool_api`：把 MPP 从 `common_api` 剥离 + T8 依赖守卫（2026-11-30）
+- 代码基线：`rk3588 @ 55b7627`（broker 集成）+ 本轮工作树。
+- 起因：broker 联调时看 `evs_comm` 的日志，第一行是
+  `mpp[NNN]: mpp_platform: client 12 driver is not ready!` —— 一个**纯 MQTT 客户端**在碰 MPP。
+  用「空程序只链 MPP」复现同一行，确认它来自 `librockchip_mpp.so` 的 `INIT_ARRAY`（在 `main()` 之前跑、走 stderr），
+  真源是 `libcommon_api.so` 的 `DT_NEEDED librockchip_mpp.so.1`：`frame_mem.cpp` 编在 common_api 里，
+  且 `target_link_libraries(common_api PUBLIC ${MPP_LIBRARIES})`。`evs_upgrade` 同样中招。
+  （把 `PUBLIC` 改 `PRIVATE` **无效**：`NEEDED` 是链接期事实，与传递性无关。`client 12` 是 MPP 内部平台表下标，不是错误码。）
+- 方案（按「谁真的分配帧」划库，而不是按目录划）：
+  | 文件 | 内容 |
+  | --- | --- |
+  | `src/common/CMakeLists.txt` | 新增 `frame_pool_api`（`MemManager/MemPool.cpp` + `MemManager/MemManager.cpp` + `frame_mem.cpp`），MPP 改 **PRIVATE** + `EVS_FRAME_MEM_MPP` 只给它；`common_api` 移除这三个源文件（只剩 crash / configmgr / preprocess） |
+  | `src/pipeline/CMakeLists.txt` | `pipeline_api` PUBLIC 链 `frame_pool_api`（节点热路径 `MemQueue::getBlock/pushFrame`、`FrameBuffer::Allocate`） |
+  | `src/main/media/CMakeLists.txt` | `evs_media` 显式链 `frame_pool_api`（`media_service` 直接调 `MemManager::MemInit/FreeMem`） |
+  | `src/platform/decoder/CMakeLists.txt` | `decoder` 链 `frame_pool_api`（`ffmpeg_decoder.cpp:62` / `rk_mpp_decoder.cpp:104` 栈上 `FrameBuffer`，析构要 `FrameMemFree`） |
+  | `scripts/tests/run_t8_deps.sh`（新） | 12 条静态断言：`libcommon_api.so` 无 `librockchip_mpp` 的 `NEEDED`、无未定义 `mpp_*`、不定义 `FrameMemAlloc`；`libframe_pool_api.so` 导出 5 个 `FrameMem*` 且（rk3588）带 MPP；`libcomm_api.so` 不链 `frame_pool_api`；`libpipeline_api.so` 必须链；`evs_comm`/`evs_upgrade` 的 `ldd` 递归不含 MPP/FFmpeg/ZLM/frame_pool；`evs_media` 必须含 frame_pool + mpp；顺带检 `ldd` 的 `not found` |
+  | `scripts/tests/README.md` | 清单加 T8（`make test` 按 `run_t*.sh` glob 自动纳入，无需改 Makefile） |
+- 关键验证（不是"看 CMakeLists 觉得对"）：
+  1. **根因证据**：`nm -D --undefined-only libcommon_api.so` 拆前有 `mpp_*`、拆后为空；`readelf -d libcommon_api.so | grep NEEDED` 拆后只剩 `libstdc++/libgcc_s/libc/ld-linux`。
+  2. **`PUBLIC`→`PRIVATE` 无效的实测**：改后 `readelf -d libcommon_api.so` 仍有 `librockchip_mpp.so.1` —— 所以只能搬文件，不能改可见性。
+  3. **拆后归属**：`readelf -d libframe_pool_api.so | grep NEEDED` → `librockchip_mpp.so.1`；`nm -D --defined-only` → `FrameMemAlloc/Free/IsMpp/Usage/Deinit` 5 个 `T`。
+  4. **进程面**：`ldd out/bin/evs_comm | grep -iE 'mpp|frame_pool|avcodec|avformat|mk_api'` → 空；`evs_upgrade` 同；`evs_media` 有 `libframe_pool_api.so` + `librockchip_mpp.so.1`。
+  5. **行为面**：`evs_comm`（`timeout 6`）日志首行直接是 `[crash] 崩溃处理已安装…`，**不再有 mpp 行**，正常 `running` → SIGINT → `通道已清理`；`evs_upgrade --status` 无 mpp 行、`exit=0`。
+  6. **T8**：`bash scripts/tests/run_t8_deps.sh` → `PASS=12 FAIL=0 SKIP=0`、`T8_RC=0`、末行 `T8 DEPS: ALL PASS`。
+  7. **T8 灵敏度（负向实验）**：把 `libframe_pool_api.so` 复制成 `libcommon_api.so` 后重跑 → 断言 1/2/3/9/10/11 共 **6 条 FAIL**、`PASS=6 FAIL=6`；还原（`md5sum` 与备份一致）后复跑 12/12 PASS。**证实守卫能抓回退**，不是摆设。
+  8. **回归**：`bash scripts/tests/run_t6_comm.sh`（有 broker，MQTT 真跑）→ 43 项全 PASS、`T6_RC=0`。
+  9. **media 冒烟**（链接面改动的功能验证）：`make run-media` → `[FrameMem] backend: MPP DRM buffer group (mpp_buffer_get + mmap)`、4 链路持续出帧（跑到 frame#2880）、SIGINT → 各节点 `Stopped` → `[MemManager] FreeMem: 释放 50 块 / 100 个槽位` → `[main] FreeMem 完成，进程正常退出`、无残留。**说明帧内存池搬到新库后 MPP 分配/回收路径一切照旧。**
+  10. `cmake -S . -B out` → `frame mem: MPP DRM buffer (...) → frame_pool_api(PRIVATE)`；`cmake --build out -j8` → `MAKE_RC=0`。
+- 结论：✅ 通过。`common_api` 恢复成「与硬件无关的公共设施」，MPP 只剩 `libframe_pool_api.so` 一处；依赖意图由 T8 固化成可执行断言。
+- 未做 / 限制：① `evs_media` 启动仍会打印那行 mpp（它**真的**用 MPP，属正常信息，可按需过滤日志，不为它重构）；② 未加 `EVS_WITH_MPP=OFF` 的桩后端（x86 构建已天然走堆分配，板端不需要）；③ 未引入 `dlopen` 延迟加载（会把链接期错误推到运行期，板端不值得）；④ T8 是静态断言，不覆盖运行期 `dlopen` 场景（当前没有）。
+
 ## 6. 维护约定
 
 

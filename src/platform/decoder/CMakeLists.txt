@@ -19,6 +19,10 @@ if(TARGET_PLATFORM STREQUAL "x86_64")
     target_link_libraries(${TARGET_NAME} PRIVATE ${FFMPEG_LIBRARIES})
 endif()
 
+# 解码器在栈上构造 FrameBuffer（ffmpeg_decoder.cpp:62 / rk_mpp_decoder.cpp:104），
+# 析构会调 pool::FrameMemFree —— 该符号在 frame_pool_api 里（不在 common_api）。
+target_link_libraries(${TARGET_NAME} PRIVATE frame_pool_api)
+
 if(TARGET_PLATFORM STREQUAL "rk3588")
     find_package(MPP REQUIRED)
     target_include_directories(${TARGET_NAME} PRIVATE ${MPP_INCLUDE_DIRS})

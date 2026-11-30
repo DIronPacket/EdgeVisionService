@@ -11,7 +11,8 @@
 | `out/bin/evs_comm` | 可执行 | `src/main/comm/main_comm.cpp` | **通信进程（进程 2）**：读 `config/comm.json` → `CommManager` 建通道（UDP/MQTT）→ 统一收包/状态回调打印 → 信号 → `StopAll`+`Clear`。只链 `common_api`+`comm_api` |
 | `out/bin/evs_upgrade` | 可执行 | `src/main/upgrade/{main_upgrade.cpp,upgrade_service.cpp}` | **升级进程（进程 3，2026-11-15 骨架）**：`--check/--apply/--rollback/--on-media-started/--verify=/--status`（不带 = 常驻订阅 `upgrade/cmd/#`）；状态机真源 `upgrade_service.cpp`。解包 / `systemctl` / 帧率仍是桩（`E_NOTIMPL`）。只链 `common_api`+`comm_api`+`upgrade_api` |
 | `out/bin/EdgeVisionService` | 可执行 | `src/main/main.cpp` | **历史兼容壳**：与 `evs_media` 调同一个 `evs::media::Run()`，只差崩溃报告里的程序名（`make run` 仍可用） |
-| `out/lib/libcommon_api.so` | SHARED | `src/common/**` | 内存池 + 帧内存分配边界 + 配置模型/管理器 + 预处理 + 崩溃采集 |
+| `out/lib/libcommon_api.so` | SHARED | `src/common/{crash,configmgr,preprocess}/**` | 配置模型/管理器 + 预处理(OSD) + 崩溃采集 —— **与硬件无关，不带 MPP**（帧内存池已拆到 `frame_pool_api`，见下） |
+| `out/lib/libframe_pool_api.so` | SHARED | `src/common/MemManager/**` + `src/common/frame_mem.cpp` | **帧内存池**：`MemPool` / `MemManager` / `FrameMem*`（rk3588 上 = MPP DRM 缓冲）。**唯一带 MPP 的公共库**；`pipeline_api` / `evs_media` / `decoder` 才链它，`evs_comm` / `evs_upgrade` 不链（边界由 `run_t8_deps.sh` 守卫） |
 | `out/lib/libpipeline_api.so` | SHARED | `src/pipeline/**` | 流水线节点 + 节点工厂 + 装配器 |
 | `out/lib/libcomm_api.so` | SHARED | `src/comm/**` | 通信层：`CommBase` 抽象基类 + `UdpComm`/`MqttComm` 两种后端 + 全局单例 `CommManager`（依赖 `install/<平台>/lib/libmosquitto.so`） |
 | `out/lib/libupgrade_api.so` | SHARED | `src/upgrade/**` | 升级对象库：`upgrade_types`（状态码）+ `manifest`（清单/semver/兼容性）+ `verifier`（SHA-256 + Ed25519）+ `fetcher`（file/http 取数）+ `slot_manager`（releases/current/previous 原子切换）+ `health_check`（RTSP 探活）。依赖 `OpenSSL::Crypto`（**必须取 `install/<平台>` 的 3.5.4**） |
@@ -30,7 +31,8 @@
 src/
 ├── CMakeLists.txt          add_subdirectory：common → pipeline → platform → comm → main
 │                           （algorithm / streamer 两行仍被注释，见 §7）
-├── common/                 → common_api（被所有人依赖，自己不依赖业务层）
+├── common/                 → common_api（与硬件无关，被业务层依赖）
+│                              + frame_pool_api（帧内存池，**唯一带 MPP**；只有 pipeline/media/decoder 链它）
 │   ├── MemManager/         内存池：MemPool / MemMeta / MemManager / media_define
 │   ├── frame_buffer.h      帧视图（数据指针 + 宽高/fmt + stride + 所属池块）
 │   ├── frame_mem.{h,cpp}   帧内存的唯一分配边界（rk3588: MPP DRM 缓冲；其他: new[]）
@@ -55,7 +57,7 @@ src/
 │   ├── media/              → evs_media（进程 1）
 │   │   ├── main_media.cpp          入口：argv → app_name="evs_media" → evs::media::Run()
 │   │   ├── media_service.{h,cpp}   编排真源（配置 → MemInit → build_all → 信号 → stop_all → FreeMem，日志前缀 [main]）
-│   │   └── CMakeLists.txt          链 common_api + comm_api + pipeline_api + platform_api，-rdynamic
+│   │   └── CMakeLists.txt          链 common_api + frame_pool_api + comm_api + pipeline_api + platform_api，-rdynamic
 │   ├── comm/               → evs_comm（进程 2）
 │   │   ├── main_comm.cpp           读 config/comm.json → CommManager 建通道 → 收包/状态打印 → 信号 → StopAll+Clear
 │   │   └── CMakeLists.txt          只链 common_api + comm_api（不碰 pipeline/platform）
@@ -92,10 +94,10 @@ src/
                         │                  └───────────┬─────────────┘
                         └──────────┬───────────────────┘
                                    ▼
-                          ┌─────────────────┐
-                          │ common_api      │  ← 被上面两层依赖，自己**不**反向依赖
-                          │ 池/帧/配置/预处理 │
-                          └─────────────────┘
+                    ┌──────────────────┐   ┌─────────────────┐
+                    │ frame_pool_api   │──▶│ common_api      │  ← 单向，不反向依赖
+                    │ 池/帧（MPP PRIVATE）│   │ 配置/预处理/崩溃 │
+                    └──────────────────┘   └─────────────────┘
 ```
 
 三条不可违反的方向：① `common` 不许 include `pipeline`/`platform`；② `platform` 只暴露 `include/*_interface.h` 的纯虚接口给上层，`module_*` 里不直接 `#include "v4l2_capture.h"`；③ 节点之间不直接调用，只通过队列传 `MemBlock`。④ `comm` 是**独立旁路层**：只依赖 `Threads` + `mosquitto`，不 include `pipeline`/`platform`/`common`；唯一使用者是通信进程 `src/main/comm/`（`evs_comm`）。媒体进程 `evs_media` 只**链**了 `comm_api`，尚未真正收发（`media_service.cpp` 不建通道）。
@@ -149,7 +151,7 @@ src/
 ## 8. 命名与风格约定（照抄，别创新）
 
 - 节点目录统一为 `module_*`（2026-11-30 全仓改名，见 HANDOFF §2.2 第 1 条）；新增节点沿用该规则。
-- 库名：`common_api` / `pipeline_api` / `platform_api` + 子库 `capture` `decoder` `encoder` `rtsp`。
+- 库名：`common_api`（与硬件无关的公共设施：崩溃/配置/预处理）/ `frame_pool_api`（帧内存池，**唯一带 MPP**）/ `pipeline_api` / `platform_api` + 子库 `capture` `decoder` `encoder` `rtsp`。
 - 头文件保护：`EVS_<模块>_<文件>_H`（如 `EVS_NODE_CONFIG_H`）。
 - 命名空间：`evs::common` / `evs::config`，节点类在全局（历史遗留，新增代码沿用现有文件的风格）。
 - **C++14**：不用 `std::any` / `if constexpr` / 结构化绑定 / `std::optional`。

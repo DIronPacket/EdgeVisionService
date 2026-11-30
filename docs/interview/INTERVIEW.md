@@ -432,6 +432,49 @@ sidecar（同名 `.json`）给的是 `width/height/frames/bytes/duration_seconds
 
 ---
 
+### 4.21 纯 MQTT 客户端 `evs_comm` 启动就加载了 MPP —— 库边界该怎么划，怎么防止它退回去？
+
+**现象**：`evs_comm`（只链 `common_api` + `comm_api`）与 `evs_upgrade` 启动时，日志最前面有一行
+`mpp[..]: mpp_platform: client 12 driver is not ready!`；功能一切正常，`evs_comm` 能连 broker、`evs_upgrade --status`
+`exit=0`。`Evs_media` 打印这行是合理的（它真的用 MPP），问题在于**不碰视频的进程也在加载硬件编解码库**。
+
+**根因原理（到函数级/文件级）**
+- `src/common/frame_mem.cpp` 的 `pool::FrameMemAlloc/Free/Deinit` 在 `#if defined(EVS_FRAME_MEM_MPP)` 下调用
+  `mpp_buffer_group_get_internal / mpp_buffer_get / mpp_buffer_put / mpp_buffer_group_clear`；
+  拆分前它编进 `common_api`，且 `src/common/CMakeLists.txt` 写的是
+  `target_link_libraries(common_api PUBLIC ${MPP_LIBRARIES})`。
+- 于是 `libcommon_api.so` 的 dynamic section 有 `NEEDED librockchip_mpp.so.1`。
+  **`DT_NEEDED` 是库级、链接期事实**：只要有一个 TU 引用了 `mpp_*`，整库就带上这条依赖，
+  "谁调用 FrameMemAlloc"和它无关。
+- `PUBLIC`/`PRIVATE` 只控制 CMake 的**传递性**（include 路径、链接行是否传给使用者），
+  **不会重写已生成的 `NEEDED`** —— 实测改成 `PRIVATE` 后 `readelf -d` 里那条仍在，这条"教科书修法"在本题无效。
+- 动态链接器先按 `NEEDED` 递归加载（跑各库的 `INIT_ARRAY`），再进 `main()`。MPP 的平台探测就在 `INIT_ARRAY` 里，
+  所以"进程没调用 MPP"挡不住它被加载：依赖继承自**链接图**，不是**调用图**。
+  验证方式：一个只 `-lrockchip_mpp` 的空 `main()` 也会打印这行（证明与业务代码无关；`client 12` 是平台表下标不是错误码）。
+
+**解决措施**
+1. 按"谁真的分配帧"重新划库（不是按目录）：新增 `frame_pool_api` = `MemManager/MemPool.cpp` + `MemManager/MemManager.cpp` + `frame_mem.cpp`，
+   MPP 用 **PRIVATE**、`EVS_FRAME_MEM_MPP` 只给它；`common_api` 只留 crash / configmgr / preprocess。
+2. 头文件不搬家（仍是 `src/common/MemManager/`、`src/common/frame_mem.h`），两库都 PUBLIC 暴露同样搜索路径 → 调用方 include 零改动；
+   依赖单向（`frame_pool_api` 不依赖 `common_api`：profiler 是 header-only）。
+3. 使用者按需链：`pipeline_api`（`MemQueue::getBlock/pushFrame`、`FrameBuffer::Allocate`）、`evs_media`（`MemManager::MemInit/FreeMem`）、
+   `decoder`（`rk_mpp_decoder.cpp:104` / `ffmpeg_decoder.cpp:62` **栈上** `FrameBuffer`，析构就要 `FrameMemFree`）。
+   **判据不是"include 了 MemPool.h"，而是"这个 TU 里有没有构造 `FrameBuffer` / 调 Allocate / 用 MemQueue"**。
+4. 加 `scripts/tests/run_t8_deps.sh`（12 条静态断言，`readelf`/`nm -D`/`ldd`），并入 `make test`；
+   并做了负向实验（用 `libframe_pool_api.so` 冒充 `libcommon_api.so` → 6 条 FAIL），证明守卫**真能抓回退**。
+5. 结果：`libcommon_api.so` 的 `NEEDED` 只剩 `libstdc++/libgcc_s/libc/ld-linux`；`evs_comm`/`evs_upgrade` 的
+   `ldd` 递归无 MPP/FFmpeg/ZLM/frame_pool；`evs_comm` 日志首行直接是 `[crash] 崩溃处理已安装…`；
+   `evs_media` 仍有 `[FrameMem] backend: MPP DRM buffer group …` + `FreeMem: 释放 50 块 / 100 个槽位`（功能未受影响）；
+   T6 43 项、T8 12 项全 PASS。
+
+**面试怎么讲**：*"这是**依赖泄漏**：库边界按目录划，不按消费者集合划，结果帧内存池的 MPP 依赖被通信/升级进程继承。
+定位三步：`readelf -d` 看 `DT_NEEDED` → 追是哪个 target 链了 MPP → 确认 `PUBLIC→PRIVATE` 无效（`NEEDED` 是链接期事实，
+改可见性只影响传递性）。修法是按'谁真的需要'拆库 + 单向依赖，再把这条边界写成 `readelf`/`nm -D`/`ldd` 断言放进 CI。
+一句话结论：**架构约束不能只写在文档和 `PUBLIC/PRIVATE` 上，要能被构建产物验证**，否则下一个人把文件挪回去就静默复发。
+另外注意用 `dlopen` 根治不是免费的：那是把链接期错误推迟到运行期，板端上不值得。"*
+
+---
+
 ## 5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）
 
 ### 5.1 一句话结论

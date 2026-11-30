@@ -22,7 +22,8 @@ target_include_directories(evs_media PRIVATE
 
 target_link_libraries(evs_media
 PRIVATE
-    common_api      # MemManager / NodeConfigManager / crash_handler
+    common_api      # NodeConfigManager / crash_handler
+    frame_pool_api  # media_service 直接调 MemManager::MemInit / FreeMem（帧内存池）
     comm_api        # 媒体进程要上报 media/evt/*（尚未接线，依赖先打通）
     pipeline_api    # PipelineBuilder / 各节点
     platform_api    # 采集与编码后端（头路径也由它 PUBLIC 传播）
