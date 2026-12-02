@@ -33,6 +33,11 @@
 | B18 | `max_files` / 磁盘水位删掉的**不是最旧**的段，甚至删掉刚写好的段 | 比较器只比**秒级** `mtime`，同秒多段的相对顺序由**不稳定**的 `std::sort` 随意决定 → 「最旧」是随机的 | 工作树（2026-11-30，`module_record.cpp`） | §2.18 |
 | B19 | broker 没起时通道**永久**停在 `error`，进程却一直打印「运行中」，MQTTX/命令全不通 | 重连逻辑写在**接收线程**里，而线程只在 `DoStart` 成功后才创建 → 启动期失败 = 场上根本没有重连者；状态机把 `kError` 当终态，没有回到 `kRunning` 的迁移，主循环又不看 state | 工作树（2026-11-30，`main_comm.cpp` + `evs-comm.service`） | §2.19 |
 | B20 | 纯 MQTT 客户端 `evs_comm` / OTA 代理 `evs_upgrade` 一启动就打印 `mpp[..]: mpp_platform: client 12 driver is not ready!` | 帧内存池 `frame_mem.cpp` 编在 `common_api` 里 → `libcommon_api.so` 对 `librockchip_mpp.so` 产生 `DT_NEEDED`；MPP 的 `INIT_ARRAY` 在 `main()` 之前就跑。改 `PUBLIC`→`PRIVATE` **无效**（`NEEDED` 是链接期事实，与传递性无关） | 已提交（2026-11-30 `14c00ab`：拆 `frame_pool_api` + T8 守卫） | §2.20 |
+| B21 | 同一个 RGA 句柄，`imcrop` 1:1 全成功且像素一致；`imfill` / `imrectangle` / `imblend` / `imcvtcolor` 对 NV12 帧**全部 EIO**，`wrapbuffer_virtualaddr` + `imfill` 直接在库内 SIGSEGV | 把「库调用」当成「同一条驱动路径」：`imcrop` 走 direct bitblt，填充/混合/CSC 在 RGA3 上要额外 `rga_mm_map_dma_buffer`，在 MPP DRM 池块上映射失败 → dmesg `Failed to map attachment, ret[-5]`（是映射错，不是参数错） | 工作树（2026-12-02，`module_osd.h` 成本表 + `DESIGN_OSD.md` §2） | §2.21 |
+| B22 | 半透明遮挡块（`alpha=128`）颜色明显**偏深**：NV12 下应有 U=109，实测 96；4x4 块里四个色度单元一块比一块深 | 4:2:0 的 UV 由 2x2 像素**共享**，而混合循环是**行优先逐像素**写的 → 同一个色度单元被复合 alpha 2~4 次（`1-(1-a)^n`），亮度却只混 1 次 → 色度比亮度"更不透明" | 工作树（2026-12-02，`frame_drawer.cpp` 改「色度单元优先遍历」） | §2.22 |
+| B23 | `scale=2` 时文字底条只有字宽的一半，右半截字压在原画面上（`scale=1` 完全正常） | 同一份"文本宽度"有两个口径：`text_width()` 返回 **1x** advance 之和，`draw_text()` / `draw_glyph()` 按 `advance * scale` 步进；`draw_banner()` 用前者算底框、后者画字 → 只在 `scale=1` 时两者相等 | 工作树（2026-12-02，`osd_renderer.cpp` 的 `draw_banner()`） | §2.23 |
+| B24 | 改了 `node_config_manager.cpp`（新增 `include` 展开），T3 自检 8 项新断言**全 FAIL**，而真程序 `evs_media` 行为完全正确 | 验收脚本硬编码 `-L build/lib -rpath $ROOT/build/lib`，`build/` 是几周前的历史构建树 → 链接到**旧** `libcommon_api.so`；`NEEDED`/rpath 是链接期事实，源码改了自检仍跑老行为（假绿灯） | 工作树（2026-12-02，`scripts/tests/run_t{2,3}_*.sh`） | §2.24 |
+| B25 | PiP 的 RGA 搬移：落点永远在 (0,0)；128×64 测试帧上 `imcrop` 必失败（dmesg 说「内存 > 4G」，其实是参数） | ① `imcrop(src,dst,rect)` 的 rect **只约束源**，目标固定落原点（S0 探针 dst 与 src 同尺寸 → 假象成立）；② RGA3 的 rect **宽 < 68 一律 FAILED**（与高/缓冲/stride 无关）；③ 中转缓冲 **stride 必须 16 对齐**（68 不 padding 失败、补到 80 通过） | 工作树（2026-12-02，`osd_rga.{h,cpp}` + `draw_pip`/`ensure_pip_buf`） | §2.25 |
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 
@@ -672,7 +677,280 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 
 ---
 
-## 3. 沉淀下来的排查方法论（比单个 bug 更值钱）
+## 2.21 B21 · RGA 能 `imcrop` 却不能 `imfill` / `imblend`：同句柄不等于同一条驱动路径（2026-12-02）
+
+**现象**：OSD 节点板端能力探针，同一个 `rga_buffer_t`（`wrapbuffer_fd` + 内存池 dma-buf fd + `im2d` 1.9.1，
+`imcheckHeader()=1`，HW `RGA_2_Enhance RGA_3`）：
+
+| 调用 | 结果 | 耗时（30 次平均，两次实测） |
+| --- | --- | --- |
+| `imcrop` 1:1 320×180 / 640×360 / 1280×720 / 1920×1080 | **成功**，像素逐行比对一致 | 0.073/0.103 · 0.124/0.210 · 0.368/0.567 · 0.775/1.269 ms |
+| `imfill` / `imfillArray` / `imrectangle(thk=-1)` / `imrectangle(thk=2)` / `imrectangleArray` | **EIO**（6 个变体全失败） | — |
+| `imblend` RGBA→NV12 | **EIO**（RGBA→RGBA 成功，但对 NV12 帧无意义） | — |
+| `imcvtcolor` NV12↔RGBA | **EIO** | — |
+| `wrapbuffer_virtualaddr` + `imfill` | **libRGA 内 SIGSEGV** | — |
+
+**位置**：一次性探针（`/tmp` 下，不入库）；结论固化在 `src/pipeline/module_osd/module_osd.h` 顶部成本表注释、
+`docs/design/DESIGN_OSD.md` §2，对应节点侧 `OsdNode::draw_frame()`（`src/pipeline/module_osd/module_osd.cpp`）。
+
+**根因（原理）**
+- `dmesg` 直接给出证据：`rga: Failed to map attachment, ret[-5]` 紧跟 `rga_mm_map_dma_buffer core[4]`。
+  `-EIO` 来自 **dma-buf attachment 映射失败**；参数校验失败会是 `-EINVAL` 且库侧先打 `Invalid parameters`。
+  也就是说 fd 合法、格式合法、句柄合法，是**这条驱动路径吃不下这张 buffer**。
+- 为什么"同一个句柄有的能跑有的不能"：`imcrop`/`imcopy` 走 direct 模式的普通 bitblt（源→目标搬移），
+  只需要源/目标各一次基础映射；而 `imfill`/`imrectangle`（本地填充）、`imblend`（RGBA 混合）、
+  `imcvtcolor`（CSC）在 RGA3 上会落到带 CSC/混合端口的通路，需要**额外的 attachment 或虚拟地址映射**，
+  于是多走一次 `rga_mm_map_dma_buffer`，在 MPP `mpp_buffer_group_get_internal` 的 group buffer 上失败。
+  —— 关键认知：**`im2d` 的 API 名不对应单一驱动路径**，能不能跑取决于 buffer 支持哪种 attachment。
+- `wrapbuffer_virtualaddr` 崩溃与此同源：拿不到 `dma_buf` 时库内对 `va` 的兜底不完整（`imcheck` 通过后仍进映射流程），
+  属**库内崩溃**而非调用方越界。所以不能把"试试别的 API"写成运行期降级逻辑。
+
+**修复 / 处置**
+1. 结论变成约束：**只有 PiP（1:1 `imcrop`）走 RGA，文字/框/十字/半透明混合全部 CPU 直写 NV12**；
+   `engine.blend` 的 `auto/cpu/rga` 当前语义等价，字段保留等后续标定。
+2. PiP 定成**两段式**（`src → 私有 pip_buf → dst`）：`imcrop(src,dst,rect)` 的 `rect` 同时是源裁剪框与落位，
+   `src_rect`/`dst_rect` 重叠会读到已被覆盖的像素；两段式把重叠拆成两次不相交搬移，不赌驱动行为。
+3. 文档纠错：`ROADMAP.md` 原写"RGA 叠加 + `stb_truetype`"、"先做 PoC 验证 RGA 能否把 RGBA 叠到 NV12"——
+   实测**不能**，已改成"CPU 直写 + 只有 `imcrop` 可用"，并注明是实测约束而非偏好。
+
+**为什么难发现**
+- 返回值只有 `-EIO` 一个数字，库不打印失败阶段；不看 `dmesg` 会误判成"参数写错 / 格式不支持"，
+  从而在 stride / UV 偏移 / 对齐上反复试错（这些在 `imcrop` 已证明是对的）。
+- `imcrop` 成功会强误导：直觉是"句柄和格式都没问题，那 `imfill` 也该没问题"，
+  真相是**调用不同 → 驱动路径不同 → 对 buffer 的映射要求不同**。
+- 探针自身还有陷阱：`wrapbuffer_virtualaddr` 直接段错误，若把它写在节点里"失败就换一种试"，
+  会把一次可诊断的 EIO 变成 core dump。
+
+**面试怎么讲**：*"硬件加速能力不是二值的，是一张『调用 × 缓冲区来源』的矩阵。我用探针把它测出来才发现：
+同一张 dma-buf，`imcrop` 好、`imfill` 全 EIO。定位靠 `dmesg` ——
+`Failed to map attachment, ret[-5]` 一眼区分『我参数写错』和『这张 buffer 喂不进这条驱动路径』。
+修法不是硬绕，而是**按实测矩阵分工**：1:1 搬移交硬件（PiP），逐像素绘制交 CPU（还更快，省掉每次调用的固定开销）；
+同时把『能不能用』写成一次性探针结论 + 注释约束，避免下一个人重新踩。"
+
+---
+
+## 2.22 B22 · 半透明 OSD 偏深：4:2:0 共享色度被逐像素混合（2026-12-02）
+
+**现象**：S2 写 `pre::FrameDrawer` 的 `draw_box`，`alpha=128`、蓝底（U=90,V=240）画在灰底（U=V=128）上，
+按 `(90*128 + 128*127 + 127)/255 = 109` 断言 U —— 实测 **96**。而且不是固定偏差：色度值随绘制顺序
+单调退化。亮度的混合值（Y=126）完全正确，只有色度不对。同一块区域写 4 次像素后 U 收敛到 90（= 纯前景色），
+效果就是"半透明挡板看起来几乎不透明"。
+
+**位置**：`src/common/preprocess/frame_drawer.cpp` — `FrameDrawer::draw_box()`（半透明分支）
+与该轮最初的 `blend_pixel()`；根子在 `FrameDrawer::locate_pixel()` 表达的**色度共享规则**没在写入侧被尊重。
+
+**根因（原理）**
+
+1. NV12 / YUV420P 是 **4:2:0**：2×2 个亮度像素**共用一对 UV**（`locate_pixel()` 对 `x&~1`、`y&~1` 取单元起点，
+   所以 `(0,0)`、`(1,0)`、`(0,1)`、`(1,1)` 返回的是**同一个 `uv` 指针**）。
+2. 半透明混合是"读改写"：`out = bg + (fg-bg)*a`。对**共享的** UV 做 4 次读改写，等价于
+   `out = bg*(1-a)^4 + fg*(1-(1-a)^4)` —— **alpha 被复合 4 次**；而 Y 每个像素只混 1 次。
+   于是 δ亮度 = 0.5、δ色度 = 0.94：**同一块像素的亮度对了、色度错得很远**，肉眼看到的是颜色发闷/偏深。
+   `a=128` 时具体数字：`U: 128 → 109 → 99 → 96 → 94`（四次）。
+3. 为什么"看起来像对的"：`a` 很大（≥240）或面积很小时复合误差落在量化噪声里；只有**中等 alpha + 大块区域**
+   才肉眼可见 —— 而正是"半透明底条"这个最常用的配置命中它。
+
+**修复**
+
+- 把写入侧从"行优先逐像素"改成 **色度单元优先遍历**：外层 `cy/cx` 按单元走（各自对齐偶数），
+  内层只遍历落在绘制区域内的 2×2 像素；亮度逐点混合，**色度每单元只写一次**。
+  这样不需要"记住哪些单元写过了"的状态/集合（那种去重表在跨行、跨 span 时会漏 —— 第一版就漏了：
+  一行最后一个单元是 `uv[2]`、下一行第一个单元是 `uv[0]`，指针比较判不出"已经混过"）。
+- 拆分私有原语，让"共享"这件事在函数签名上显式化：
+  `put_pixel()` 只碰 Y（BGR888 目标则整像素三通道）、`put_chroma()` 只碰 UV 且**契约写明"每单元只调一次"**。
+  不透明路径继续走 `fill_span()`（同单元重复写同值幂等，可以逐行整段写，最快）。
+- blit 的单元色度取"本单元第一个被画到的像素"的颜色/alpha（RGBA 源同单元内颜色可能不同，
+  UV 只有一份 —— 取首像素是**可预期**的近似，写进 DESIGN/TESTLOG）。
+
+**为什么难发现**
+
+- 断言只写"返回 OK"或"像素被写过了"时**完全发现不了**：值确实被写了，只是写得不对。
+  是靠"期望值算到个位数"（109 / 184）才暴露的 —— 这也是 T9 J 段坚持断言具体数值的原因。
+- 混合公式本身是对的，问题在**循环顺序 + 存储布局**的交叉点：两个模块各自正确、组合起来错。
+- 该缺陷天然"自愈"于小面积/高 alpha 场景，容易在手工冒烟里被当成"颜色调得深一点"。
+
+**面试怎么讲**：*"半透明的 OSD 底条画出来偏深，我先怀疑混合公式，算了一遍发现公式没错；
+接着意识到 NV12 的 UV 是 2x2 共享的 —— 我的循环按行、按像素走，同一对 UV 被读了改、改了再读，
+四次读改写相当于 alpha 复合四次，而亮度只混一次。判据很硬：U 应该 109，实测 96，而且随写入次数单调变。
+修法不是加个`visited`集合（跨行会漏），而是把遍历顺序改成**色度单元优先**：外层单元、内层 2x2 像素，
+既让每个单元天然只写一次，又不引入状态。顺带把原语拆成`put_pixel`只写 Y、`put_chroma`只写 UV，
+把'共享'这个约束写进函数契约。教训是：**凡是'几个像素共享一个存储单元'的格式（NV12/NV21/YUV420P），
+读改写型操作都必须以单元为粒度，不能以像素为粒度。**"*
+
+
+
+## 2.23 B23 · `scale=2` 的底条只有字宽一半：测量口径与绘制口径不同源（2026-12-02）
+
+**现象**：`pre::OsdRenderer::draw_banner()` 画"整行底条 + 文字"。`scale=1` 一切正常；
+把 `style.scale` 调成 2 之后，**底条只有字形宽度的一半**，右半截字直接压在原画面上（深色/杂背景
+下几乎读不出）。字的位置、大小、颜色都对，只有背景条宽度不对。
+
+**位置**：`src/common/preprocess/osd_renderer.cpp` — `OsdRenderer::draw_banner()`：
+`const int w = text_width(text) + pad * 2;`（漏乘 `scale`）。
+
+**根因（原理）**
+
+1. 同一份"文本尺寸"在代码里有两个口径：
+   - **排版口径** `text_width()`：`glyph.advance` 求和，单位是"1x 像素"；
+   - **绘制口径** `draw_text()` / `draw_glyph()`：`x += glyph.advance * scale`，按放大倍数步进。
+2. `draw_banner()` 拿排版口径算底框宽、拿绘制口径画字 —— 两个口径**只在 `scale=1` 时相等**。
+   高度那行原本就是 `font_height() * scale + pad * 2`（正确），宽度漏乘，两个方向不一致本身就是线索。
+3. 为什么难发现：`scale` 默认 1；"底条略短"在浅色背景上像是有意为之（紧贴文字）。只有
+   **`scale>=2` + 深/杂背景 + 真去看画面** 三个条件同时成立才可见。断言若只查"底条存在/返回 OK"，
+   永远不报。
+
+**修复**
+
+- 宽度改成 `text_width(text) * scale + pad * 2`，与 `draw_text()` 回到同一口径；
+  就地写注释说明"必须乘 scale，否则 scale>1 时底条比字窄"，防止下次被"简化"回去。
+- 顺带把逐字形底块的 alpha 从硬编码 255 改成读 `style.bg_alpha`（S3 新增字段），
+  让"半透明底条"在 `draw_text(bg=true)` 与 `draw_banner()` 两条路径上行为一致。
+
+**为什么难发现**
+
+- 单元测试只断言"字形像素被写到了"，没有断言**底条与字形的相对尺寸**；
+- 默认参数（`scale=1`）下数学上恒等，回归测试天然覆盖不到；
+- 发现途径是 S4 的**帧级目视验收**（录 `.nv12` 逐像素采样 + 看 bbox，TESTLOG §5.37），
+  不是编译器/断言。
+
+**面试怎么讲**：*"跑 S4 目视验收时发现 `scale=2` 的文字底条只有字宽一半。查下去是同一份文本宽度
+有两个口径：测量函数返回 1x 宽度，绘制函数按 `scale` 步进笔位置，而我用测量口径算底框、用绘制口径
+画字 —— `scale=1` 时两者恰好相等，所以测不出来，只有放大才露。修法是把底框宽乘回 `scale`，让
+尺寸与绘制回到同一口径，并在原地注释写死原因。教训：**凡是既有'测量'又有'绘制'的几何量，
+两边必须来自同一个口径**；默认参数下能对上不代表口径一致。"*
+
+
+## 2.24 B24 · 验收脚本链接历史构建目录：源码改了，自检仍是旧行为（假绿灯，2026-12-02）
+
+**现象**：给 `NodeConfigManager` 加了 `include` 展开（`config/node.json` 里 osd 节点只写
+`{"include": "osd.json"}`），重新 `cmake --build out` 后**真实程序行为完全正确**
+（`[configmgr] 节点 pipelines[0].nodes[2].config 的配置来自外部文件 ../config/osd.json ← channels["0"]`
+两行都在、`osd0`/`osd1` 照常画）。但 `scripts/tests/run_t3_node_json.sh` 里新增的 B2 段 8 条断言
+**全部 FAIL**，症状是 `config_json` 里 `include` 还在（等于没展开），而同一份断言在
+`out/bin/evs_media` 的日志证据面前明显自相矛盾。
+
+**位置**：`scripts/tests/run_t3_node_json.sh`（第 64~69 行，修前）：
+
+```bash
+g++ -std=c++14 -O2 "scripts/tests/t3_node_json.cpp" \
+    -I src/common -I src/common/configmgr \
+    -L build/lib -lcommon_api \                 # ← 历史构建树
+    -Wl,-rpath,"$ROOT/build/lib" \              # ← 且 rpath 写死
+    -lpthread -o "$OUT_DIR/t3_node_json"
+```
+
+（`run_t2_node_config.sh` 同样写死 `build/`。）
+
+**根因（原理）**
+
+1. 仓库在 `45a070c`（2026-11-12）把**默认构建目录**从 `build/` 改成了 `out/`，但 T1/T2/T3/T5 四个验收脚本
+   没跟着改。`build/` 目录还在（历史产物没删），所以脚本**不报错**——它只是链到了几周前的
+   `build/lib/libcommon_api.so`。
+2. 动态库是**链接期绑定**的：编译产物里记的是 `DT_NEEDED libcommon_api.so` + `DT_RUNPATH=/…/build/lib`。
+   只要 `build/lib` 里存在同名库，加载器就**不会**去 `out/lib` 找。于是"源码改了、`make` 也过了"
+   与"自检跑的是哪份代码"是两件互不相关的事。
+3. 更容易误导的是：`t3_node_json.cpp` 的**旧断言**（节点数、vi.src、端口）用旧库也全 PASS ——
+   假绿灯只在我新增**依赖新代码**的断言上才暴露。若这次没有新增断言，这套脚本会一直"绿"下去。
+4. 这跟 §2.20（`PUBLIC`→`PRIVATE` 改不掉 `NEEDED`）是同一类事实：**链接/加载期的信息不受源码里的
+   意图控制**，要么改产物路径，要么改 `rpath`，改注释和改可见性都没用。
+
+**修复**
+
+- 两个脚本改成可覆盖的构建目录，默认 `out/`：
+  - T3：`LIB_DIR="${LIB_DIR:-$ROOT/out/lib}"`，`-L "$LIB_DIR" -Wl,-rpath,"$LIB_DIR"`；
+  - T2：`BUILD="${BUILD:-out}"`，`cmake --build "$BUILD" --target common_api` + `-L "$BUILD/lib"`。
+- 改完 T3 → **116 项 PASS / fail=0**，T2 → `ALL PASS`；`scripts/tests/README.md` §3 把这条从
+  "已知不一致"改写成"假绿灯"警示，并给出反查手法
+  （`ldd $OUT_DIR/t2_node_config | grep common_api` 看 rpath 指向哪）。
+- 未顺手改 T1/T5（任务边界外），在 README 里标为待办。
+
+**为什么难发现**
+
+- **脚本退出码 0 与断言 PASS 都是真的** —— 绿的只是旧实现；没有"版本号/指纹"能证明链的是哪份库。
+- 现象方向与真实故障相反：真程序对、自检错，第一反应是"断言写错了"，很容易去改断言
+  （那就把正确行为改成错误行为，永久污染基线）。
+- 只有当"新加的断言依赖新代码"时才暴露；旧断言全绿会强化"环境没问题"的错觉。
+
+**面试怎么讲**：*"改完配置管理器加了 `include`，真程序日志明确显示两个通道分别走了
+`channels["0"]` 和 `general`，但自检脚本新加的 8 条断言全红。这里我没有先改断言 ——
+先怀疑自检环境和真实程序不是同一份库。查下来脚本写死了 `-L build/lib`，而 `build/` 是几周前的
+历史构建树，动态链接按 rpath 只认 `DT_NEEDED` 的同名 `.so`，所以我 `make out` 编出来的新库根本没被加载。
+把脚本改成 `BUILD=${BUILD:-out}` 之后 116 项全过。教训是：**验收脚本必须链接'正在构建的目录'，
+并且断言要包含至少一条'只有新代码才能满足'的项** —— 否则旧库也能全绿，你永远不知道自检到底测了谁。"*
+
+## 2.25 B25 · `imcrop` 的 `rect` 并不是「源框 + 落点」；窄框与未对齐 stride 一律 EIO（2026-12-02）
+
+**现象**（分三段暴露，都是同一条链路上的认知偏差）
+
+1. S0 探针结论写着「`imcrop` 1:1 可用」，据此以为 PiP 一次调用就能完成「源 (sx,sy) → 目标 (dx,dy)」。
+   真按这个写，落点永远是 dst 的 (0,0)：把 PiP 的 dst 挪到画面右下角时，图块出现在中转缓冲左上角。
+2. 改成两段式后用 T9 的 128×64 DRM 测试帧跑，`imcrop` 返回 `IM_STATUS_FAILED`，
+   libRGA 打印 `RGA_BLIT fail: Invalid argument`，dmesg 是
+   `RGA_MMU unsupported memory larger than 4G!` / `scheduler core[4] unsupported mm_flag[0x0]!` /
+   `job buffer map failed!` —— 看上去像"这块缓冲的物理地址在 4G 以上"，很容易误判成偶发环境问题。
+3. 换新缓冲、换 `wrapbuffer_fd` 的 stride 写法，全部照样失败；直到把 rect 宽度从 64 调到 68 才突然成功。
+
+**位置（函数级）**
+
+- `src/pipeline/module_osd/osd_rga.cpp`：`OsdRga::crop_to_origin()`（`imcrop`，rect 只约束源，
+  图像落 dst 原点）与 `OsdRga::paste_from_origin()`（`improcess`，`srect`/`drect` 各自独立）。
+- `src/pipeline/module_osd/module_osd.cpp`：`draw_pip()` 的硬件门禁（`w >= kRgaMinRectWidth`）、
+  `ensure_pip_buf()` 的 `FrameBuffer::Allocate(w, h, FMT_NV12, kPipBufStrideAlign)`。
+
+**根因（原理）**
+
+1. **`imcrop` 的语义是"裁到原点"**：`imcrop(src, dst, rect)` 里 `rect` 同时被 im2d 当作
+   *源裁剪框*，目标永远按 `(0,0)` 落。S0 的探针恰好把 dst 开成与 src 同尺寸，于是"落点等于裁剪偏移"
+   这个假象成立（`rect.x/y` 相同），没暴露矛盾。要 src/dst 偏移不同，只能用 `improcess`
+   给独立的 `srect` / `drect`（`imcrop` 的封装里没有这个自由度）。
+2. **RGA3 对 rect 宽度有下限（本板实测 68）**：宽 ≤ 66 一律 `IM_STATUS_FAILED`，与 rect 高、
+   与缓冲尺寸、与 stride 都无关。这是**驱动/硬件参数约束**，不是"缓冲不可映射"——
+   同一块缓冲把宽改成 68 就成功，正好推翻 dmesg 给出的方向（`unsupported memory larger than 4G`
+   是 job 提交失败的连带信息，不是根因）。
+3. **stride 必须 16 对齐**：中转缓冲按 `stride == w`（68）分配时 `imcrop` 失败；
+   同一批像素把 stride 补到 80（逻辑宽仍 68）就成功且逐像素一致。
+   `wrapbuffer_fd(fd, w, h, fmt, wstride, hstride)` 的 `w` 是逻辑宽、`wstride` 才是行跨度，
+   两者必须分开传 —— 混成一个值就踩这条。
+4. **两块下限叠加**才能解释"128×64 测试帧必失败"：rect 宽 64 < 68且 stride 未对齐，两条同时踩。
+5. 附带一个**验收口径**问题：K4「PiP 目标区与源区一致」在 CPU 兜底时**也成立**，
+   只用像素断言无法证明硬件路径活着（与 B24 的假绿灯同源）→ 必须暴露 `pip_stats()`。
+
+**修复**
+
+1. `osd_rga.{h,cpp}` 用 pimpl 封装 RGA，把两段语义写进接口名（`crop_to_origin` / `paste_from_origin`），
+   头文件不出现 im2d 类型；构造时 `imcheckHeader()` 挡住"头/库版本不匹配"这种静默失败。
+2. `draw_pip()` 的硬件门禁加两条硬条件：`w >= kRgaMinRectWidth(68)`、目标框整体在帧内
+   （RGA 不做裁剪，越界会写到别的内存上）；不满足直接走 CPU，**不往驱动里塞必失败的 job**。
+3. `ensure_pip_buf()` 用 `FrameBuffer::Allocate(w, h, FMT_NV12, 16)`，wrapbuffer 时把
+   `pip_buf_.stride[0]` 单独传进去；逻辑宽高保持用户配置。
+4. 失败语义：两段式任一段非 OK → `++pip_fallback_count_` + **只告警一次**（带 `last_error()`）
+   → 本帧落回 CPU，视频不断流。
+5. 验收补 `pip_stats()` / `pip_backend()` 与 L 段 19 项断言：其中 L5 把"同一份帧、同一份配置，
+   RGA 与 CPU 各画一次再整块 `memcmp`"作为判据（比肉眼/录屏更严格），L3b/L4 锁"该走 CPU 时
+   必须是 CPU"，L6 锁"68 宽 + stride 补 80 仍走硬件"（align 参数一改回 1 就红）。
+
+**为什么难发现**
+
+- 三段现象**方向互相矛盾**：先是落点错（语义理解错），再是必失败（宽度下限），
+  dmesg 又把责任指向"内存地址 > 4G"（偶发的环境味道）—— 顺着 dmesg 会去查内存布局、CMA、IOMMU，
+  而真正的判据是"宽 66 vs 68"这种参数级二分。
+- 探针之间的差异被"看起来无关"的变量掩盖：S0 用 dst 与 src 同尺寸（隐藏了 rect 语义），
+  T9 用 128×64（同时踩两条下限），probe2/3 只改缓冲尺寸（宽度一直是 32）→ 每轮都失败得"有理由"。
+- 失败分支是**功能降级**（回退 CPU 后画面完全正确），只靠"画面看着对"永远发现不了。
+
+**面试怎么讲**：*"把 OSD 的画中画从 CPU 拷贝切到 RGA 时，我以为 `imcrop` 一次就能完成
+'从源框搬到目标框'。实测才发现它的 rect 只约束源，目标永远落原点——所以我改成两段：
+先 `imcrop` 到一块私有中转缓冲，再用 `improcess` 给独立的源矩形和目标矩形贴回去。
+接着在测试里用 128×64 的 DRM 帧跑，驱动直接返回 EIO，dmesg 说'内存地址大于 4G'，很像环境偶发。
+我没有顺着 dmesg 查内存，而是先把变量拆开写探针：缓冲尺寸、stride 写法、rect 尺寸各扫一遍。
+结论是两条硬约束：rect 宽度小于 68 一定失败（高、缓冲大小、stride 都无关），
+中转缓冲的 stride 必须 16 对齐（68 宽不 padding 就失败，补到 80 就过）。
+这两条现在写成代码里的命名常量：宽度不够就直接走 CPU，不要每帧往驱动里塞一个注定失败的 job；
+中转缓冲按 16 对齐分配，但 wrapbuffer 时逻辑宽和行跨度分开传。
+验收上我特意暴露了'这次到底是硬件还是 CPU 画的'计数——因为 CPU 兜底后画面同样正确，
+只比像素的话硬件路径死了也看不出来。"*
+
+
 
 | # | 手法 | 来自 | 一句话 |
 | --- | --- | --- | --- |
@@ -690,6 +968,13 @@ target="$(printf '0x%x' "$(( 16#$sym_vaddr + 16#$off ))")"   # 查不到就退�
 | M12 | **负向场景优先于正向场景** | B16 | 「不该产出的东西有没有产出」比「能不能产出」更容易暴露判据缺失 |
 | M13 | **排序后按位置删 ⇒ 先问比较器是否全序** | B18 | 等价元素不唯一时补确定性兜底键；`stable_sort` 只遮症状 |
 | M14 | **失败期要问「自愈代码在哪跑、那时它存在吗」** | B19 | 写在「成功后才启动」的线程里的重连，等于没有重连；重试放调用方 + 顺序用 `Wants=/Before=` |
+| M15 | **硬件能力要逐 `调用 × 缓冲区来源` 实测，别按 API 名推断** | B21 | 同句柄 `imcrop` 成功、`imfill` 全 EIO；判据看 `dmesg`（映射错 `-EIO` vs 参数错 `-EINVAL`），探针跑在一次性脚本里，不写成运行期降级 |
+| M16 | **共享存储单元的格式，读改写要以单元为粒度** | B22 | NV12/420P 的 UV 是 2x2 共享；逐像素 `read-modify-write` = alpha 复合 n 次。改遍历顺序（单元优先）而不是加去重表 |
+| M17 | **测量口径与绘制口径必须同源** | B23 | 底框宽度来自 `text_width()`（1x）而字形按 `scale` 步进，`scale=1` 时恒等 → 默认参数掩盖口径不一致。尺寸一律从"最终几何"推 |
+| M18 | **绿之前先问「自检链的是哪份产物」** | B24 | 脚本写死 `-L build/lib` → 链到几周前的旧库，旧断言全绿、新断言全红。断言里必须至少有一条"只有新代码才能满足"；构建目录用 `${BUILD:-out}` |
+| M19 | **驱动报错先当线索，不当结论** | B25 | dmesg 说「内存 > 4G」，真因是 rect 宽 < 68 + stride 未对齐。把变量拆成单维探针（缓冲尺寸 / stride 写法 / rect 尺寸各扫一遍）才能二分 |
+| M20 | **有降级路径时，判据必须能区分「谁干的」** | B25 | CPU 兜底同样让像素断言全绿；暴露 `pip_stats()`（cpu/rga/fallback 计数）才能证明硬件路径活着，否则回归时"绿着死" |
+
 
 ## 4. 维护约定
 

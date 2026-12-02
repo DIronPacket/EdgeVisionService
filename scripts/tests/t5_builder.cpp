@@ -385,10 +385,18 @@ static void TestBuildAllReal(const std::string &path, std::vector<PipelineSet> &
     }
     check(edges == want_edges, "E9 连线数 = Σ(节点数 - 1)");
 
-    bool shape_ok = sets.size() == 4 && sets[0].nodes.size() == 4 &&
+    bool shape_ok = sets.size() == 4 && sets[0].nodes.size() == 6 &&
                     sets[1].nodes.size() == 3 && sets[2].nodes.size() == 3 &&
                     sets[3].nodes.size() == 3;
-    check(shape_ok, "E10 ch0 是 4 节点（含 vpss），ch1~ch3 各 3 节点（vi->push->print）");
+    check(shape_ok,
+          "E10 ch0 是 6 节点（含 vpss + osd），ch1~ch3 各 3 节点（vi->push->print）");
+
+    // ch0 的节点顺序：osd 必须在 vpss 之后、push 之前（叠加要改的是送编码的那一帧）
+    bool osd_pos_ok = sets.size() == 4 && sets[0].nodes.size() == 6 &&
+                      sets[0].nodes[1]->get_full_name() == "vpss0" &&
+                      sets[0].nodes[2]->get_full_name() == "osd0" &&
+                      sets[0].nodes[3]->get_full_name() == "rtsp0";
+    check(osd_pos_ok, "E11 ch0 里 osd 位于 vpss 之后、push 之前（下标 2）");
 
     for (size_t i = 0; i < sets.size(); ++i)
         std::printf("       %s\n", sets[i].describe().c_str());

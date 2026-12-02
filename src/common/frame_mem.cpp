@@ -68,6 +68,20 @@ bool FrameMemIsMpp()
 #endif
 }
 
+int FrameMemFd(void *native)
+{
+#if defined(EVS_FRAME_MEM_MPP)
+  if (!native)
+    return -1;
+  // MppBuffer 的 fd 在首次 mmap 时建立（mpp_buffer_impl.c mpp_buffer_mmap）；
+  // 这里调它之前 Allocate() 已经 mpp_buffer_get_ptr() 过了，所以 fd 一定就绪。
+  return mpp_buffer_get_fd(static_cast<MppBuffer>(native));
+#else
+  (void)native;
+  return -1;
+#endif
+}
+
 uint8_t *FrameMemAlloc(size_t bytes, void **native)
 {
   if (native)

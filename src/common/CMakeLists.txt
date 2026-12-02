@@ -53,11 +53,13 @@ target_compile_features(common_api PUBLIC cxx_std_14)
 # 7. OSD 矢量字体（可选）：开关 BUILD_FREETYPE_OSD 定义在顶层 CMakeLists.txt，默认 OFF。
 #    关闭时 preprocess 只用内置点阵字体（.evsfont），freetype 相关分支不参与编译；
 #    开启后 osd_renderer 的 set_truetype_font() 才可能成功。
+#    依赖走 cmake/FindFreeTypeOSD.cmake（只用 install/<平台>，与 FindRGA 同策略）：
+#    系统只有运行库、没有头文件，别让 CMake 自带的 FindFreetype 在这里瞎猜。
 if(BUILD_FREETYPE_OSD)
-    find_package(Freetype REQUIRED)
+    find_package(FreeTypeOSD REQUIRED)
     target_compile_definitions(common_api PRIVATE EVS_ENABLE_FREETYPE=1)
-    target_link_libraries(common_api PUBLIC Freetype::Freetype)
-    message(STATUS "preprocess OSD: FreeType enabled (${FREETYPE_INCLUDE_DIRS})")
+    target_link_libraries(common_api PUBLIC FreeTypeOSD::FreeTypeOSD)
+    message(STATUS "preprocess OSD: FreeType enabled (${FREETYPE_OSD_INCLUDE_DIR})")
 else()
     message(STATUS "preprocess OSD: FreeType disabled (built-in bitmap font only)")
 endif()

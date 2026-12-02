@@ -2,7 +2,7 @@
 
 > 描述当前代码的分层、目录、数据流、内存/线程模型、平台接口与扩展方式。
 > 当前现状与已知问题见 [STATUS.md](STATUS.md)；未来计划见 [ROADMAP.md](design/ROADMAP.md)；项目入口见 [README](../README.md)。
-> 最后更新：2026-11-30；适用分支：`rk3588`（代码校准点 `14c00ab`）。
+> 最后更新：2026-12-02；适用分支：`rk3588`（代码校准点 = `feat(osd)` 叠加节点 S0–S6；前一校准点 `14c00ab`）。
 > ★ **校准说明**：§1 目录图、§2.1 依赖、§3 构建现状已按 2026-11-30 现状重写（帧内存池拆出 `frame_pool_api`、
 > 三进程、录像节点、设备侧 broker）；§2.2 的 fps 实测表与 §4.2 的配置草案保留 2026-11-05 的原始数据
 > （那是当时的实测证据，不回改）。事实快照以 [HANDOFF.md](HANDOFF.md) §0 / §1.2 为准。
@@ -44,13 +44,14 @@ EdgeVisionService/
 │   │   └── rtsp/               # ZLMediaKit C API 封装（RTSP 服务 + 推流）
 │   ├── pipeline/               # → libpipeline_api.so
 │   │   ├── pipeline_node.{h,cpp}     # PipelineNode（MemQueue、wants_encoded_packet）
-│   │   ├── node_factory.{h,cpp}      # T5：type → 节点（内置 vi/vpss/push/print/record）
+│   │   ├── node_factory.{h,cpp}      # T5：type → 节点（内置 vi/vpss/push/print/record/osd）
 │   │   ├── pipeline_builder.{h,cpp}  # T5：拓扑校验 + 装配 + 批量启停
 │   │   ├── encoded_packet.h          # EncodedPacket / AnnexBHasIdr（录像节点的码流载体）
 │   │   ├── module_vi/                # 采集源节点 ViNode
 │   │   ├── module_vpss/              # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
 │   │   ├── module_push/              # 编码推流节点 PushNode（并向 MemMeta 发布 "encoded"）
 │   │   ├── module_record/            # 录像节点 RecordNode + Mp4Muxer（fmp4 / es / nv12）
+│   │   ├── module_osd/               # 叠加节点 OsdNode（text/box/crosshair/track/pip）+ OsdParams（热更/回写）
 │   │   └── module_print/             # 耗时打印节点 PrintNode（流水线终点）
 │   └── main/                   # 进程入口（2026-11-14 拆分，2026-11-15 增 upgrade）
 │       ├── CMakeLists.txt      # EVS_PROCESS=all|media|comm|upgrade（可逗号组合）
@@ -88,7 +89,7 @@ EdgeVisionService/
 
 1. `platform_api` 是 `INTERFACE` 库，本身不产生二进制，只聚合子模块与头文件路径。
 2. **"谁带 MPP" 是链接期事实**：`frame_pool_api` 里调 `mpp_buffer_get`，所以只有它（以及链它的 `pipeline_api` / `evs_media` / `decoder`）会 `DT_NEEDED librockchip_mpp`。早期 `frame_mem.cpp` 编在 `common_api` 里，导致纯 MQTT 的 `evs_comm`、纯 OTA 的 `evs_upgrade` 也在 `main()` 之前跑 MPP 的 `INIT_ARRAY`（启动打印 `mpp_platform: client 12 driver is not ready!`）；把 `PUBLIC` 改 `PRIVATE` 不管用，只能搬文件（[BUG_CASES §2.20](history/BUG_CASES.md)）。
-3. 这条边界由 `scripts/tests/run_t8_deps.sh` 的 12 条 `readelf` / `nm -D` / `ldd` 断言守住（`make test` 自动纳入）；改库依赖必须重跑。
+3. 这条边界由 `scripts/tests/run_t8_deps.sh` 的 13 条 `readelf` / `nm -D` / `ldd` 断言守住（`make test` 自动纳入；第 13 条是 `librga` 只随 `pipeline_api` 走的归属断言，S5 起）；改库依赖必须重跑。
 
 > 历史结论（已修正）：早期本文写「`pipeline_api` 只链 `platform_api`，`common_api` 在可执行文件层补链」——该问题（P1-1）随后已用显式 `PUBLIC` 链接修复，现状见上表。
 

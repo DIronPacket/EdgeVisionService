@@ -87,6 +87,14 @@
           }
         },
         {
+          "type": "osd",
+          "name": "osd",
+          "_comment": "声明式叠加节点。叠加内容**不写在这里**：config/osd.json 集中管理，本节点只 include。按通道取配置：channels[\"<本节点 channel>\"] 存在就用它（整段替换），否则用 general；两者都没有 = 空配置（enable 默认 false，纯透传）。改叠加只改 config/osd.json。必须放在 push 之前（push 编码的是叠加后的画面）。字段全集见 src/pipeline/module_osd/README.md §2。",
+          "config": {
+            "include": "osd.json"
+          }
+        },
+        {
           "type": "push",
           "name": "rtsp",
           "config": {
@@ -144,6 +152,14 @@
             "width": 1024,
             "height": 576,
             "fps": 24
+          }
+        },
+        {
+          "type": "osd",
+          "name": "osd",
+          "_comment": "文件源也叠一层：用来验证「通用通道参数」（osd.json 的 general）。ch1 没有 channels[\"1\"] 段 → 走 general。位置必须在 push 之前（push 编码的是叠加后的画面）。",
+          "config": {
+            "include": "osd.json"
           }
         },
         {

@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "_comment": [
+    "OSD（字符叠加）配置 —— 单独一份文件，与 node.json 解耦。",
+    "",
+    "用法：node.json 里的 osd 节点只写一行引用",
+    "    { \"type\": \"osd\", \"name\": \"osd\", \"config\": { \"include\": \"osd.json\" } }",
+    "NodeConfigManager 会按**该节点所属 channel** 展开本文件：",
+    "    1) channels[\"<channel>\"] 存在 → 整段用通道专属配置，**不再与 general 合并**；",
+    "    2) 否则用 general（通用通道参数）；",
+    "    3) 两者都没有 → 空配置（osd 默认 enable=false = 纯透传零开销）。",
+    "路径相对 node.json 所在目录解析（本文件与 node.json 同目录，所以直接写 \"osd.json\"）。",
+    "",
+    "改本文件不需要动 node.json；改完重启进程生效。",
+    "★ 运行期热更（S6，2026-12-02）：节点把本文件的这一段抽成『参数对象』，",
+    "  外部指令改参数后**下一个取到快照的帧**就生效，并在进程 stop() 时把参数对象",
+    "  原子写回本文件的原段（只在真被改过时写；_comment 会保留）。当前媒体进程还没接",
+    "  通信总线，接口已就绪（OsdNode::hot_*），接法见 src/pipeline/module_osd/README.md §11。",
+    "★ 元素可以写 \"id\"：热更时用它精确寻址（没写 id 的元素自动叫 \"<type>#<下标>\"）。",
+    "字段全集与语义：src/pipeline/module_osd/README.md §2；元素类型：",
+    "    text      (x,y) 左上角，支持 \\n；bg/bg_color/bg_alpha/padding = 底条",
+    "    box       rect [x,y,w,h]；filled=true 实心（隐私遮挡），alpha<255 半透明",
+    "    crosshair (x,y) 中心，size 单侧臂长，总跨度 = 2*size+1",
+    "    track     rect + label（检测框 + 标签）",
+    "    pip       src_rect → dst_rect（1:1，画中画）",
+    "颜色写 \"#RRGGBB\" 或 [r,g,b] / [r,g,b,a]（sRGB → BT.601 有限范围 YUV，配置期换算一次）。",
+    "★ 坐标是**绝对像素**，不同分辨率的通道要各自写（所以 ch0 有专属段、文件源走 general）。",
+    "★ 文字需要 FreeType：make CMAKE_FLAGS=\"-DBUILD_FREETYPE_OSD=ON\" 重新 configure；",
+    "  没编 FreeType 时文字自动跳过、框与十字照画（不会报错）。"
+  ],
+
+  "general": {
+    "_comment": "通用通道参数：未在 channels 里单独配置的通道都用这一段（当前用于 ch1~ch3 文件源 1024x576）。",
+    "enable": true,
+    "src_slot": "nv12",
+    "font": {
+      "path": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "size": 24,
+      "bitmap_path": ""
+    },
+    "engine": {
+      "blend": "auto",
+      "rga_pip": true
+    },
+    "elements": [
+      {
+        "id": "gen-title",
+        "type": "text",
+        "text": "EVS",
+        "x": 16,
+        "y": 12,
+        "color": "#FFFFFF",
+        "bg": true,
+        "bg_color": "#000000",
+        "bg_alpha": 128,
+        "padding": 4
+      },
+      {
+        "id": "gen-center",
+        "type": "crosshair",
+        "x": 512,
+        "y": 288,
+        "size": 40,
+        "color": "#00FF00",
+        "thickness": 2
+      },
+      {
+        "id": "gen-box",
+        "type": "box",
+        "rect": [16, 40, 120, 60],
+        "color": "#FFFF00",
+        "thickness": 2
+      }
+    ]
+  },
+
+  "channels": {
+    "0": {
+      "_comment": "ch0 = 摄像头 1920x1080@30（node.json 里 dev:/dev/video0）。存在本段 → 不使用 general。",
+      "enable": true,
+      "src_slot": "nv12",
+      "font": {
+        "path": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "size": 24,
+        "bitmap_path": ""
+      },
+      "engine": {
+        "blend": "auto",
+        "rga_pip": true
+      },
+      "elements": [
+        {
+          "id": "title",
+          "type": "text",
+          "text": "CAM0 1920x1080",
+          "x": 16,
+          "y": 12,
+          "color": "#FFFFFF",
+          "bg": true,
+          "bg_color": "#000000",
+          "bg_alpha": 128,
+          "padding": 4
+        },
+        {
+          "id": "center",
+          "type": "crosshair",
+          "enable":false,
+          "x": 960,
+          "y": 540,
+          "size": 40,
+          "color": "#00FF00",
+          "thickness": 2
+        },
+        {
+          "id": "pip",
+          "_comment": [
+            "画中画（S5）：把本帧左上角 640x360 原样搬到右下角 (1280,720)，白边框 2px。",
+            "src(左上) 与 dst(右下) 不重叠；即使坐标改成互相重叠也不会自覆盖 —— draw_pip 先经中转缓冲再贴回。",
+            "元素按数组顺序绘制，本元素排在 text/crosshair 之后，所以右下角那份里会带上左上角的文字和十字（目视最省事：右下出现第二份 CAM0 文字即生效）。",
+            "硬约束：src 与 dst 的宽高必须相等（1:1，本节点不做缩放）；框宽 >= 68 才走 RGA 硬件，否则自动回落 CPU 拷贝（结果一致）。",
+            "engine.rga_pip=false 可强制 CPU，用于对比；实际走了哪条路看启动日志 `[OsdNode] PiP 后端: rga|cpu`。"
+          ],
+          "type": "pip",
+          "enable":false,
+          "src_rect": [0, 0, 640, 360],
+          "dst_rect": [1280, 720, 640, 360],
+          "border_thickness": 0,
+          "border_color": "#FFFFFF"
+        }
+      ]
+    }
+  }
+}

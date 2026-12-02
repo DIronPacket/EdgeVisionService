@@ -97,6 +97,9 @@
 | 2026-11-15 | **三进程开机自启**（`scripts/deploy/` 5 个 unit + `install.sh`）+ 通信协议设计稿 `DESIGN_IPC.md` | `bash -n install.sh` rc=0；`install.sh install --dry-run` → 5/5 unit 渲染成功、`systemd-analyze verify` **0 条项目相关告警**（systemd 249，1 行系统 unit 权限噪音被过滤）；修正 `StartLimit*` 必须在 `[Unit]`（放 `[Service]` 实测告警 `Unknown key`）；**未执行真实安装**（需 sudo，属运维动作）；设计稿明确「未落代码」（见 5.26） | ✅ 通过（产物就绪，未实装） |
 | 2026-11-15 | **`make run-all`：三进程一键起停**（`scripts/run/run-all.sh` + `make run-all` / `make logs`） | `bash -n` rc=0；`make -n run-all` 展开为 `bash scripts/run/run-all.sh out`；`make run-all` → media 出帧 29.7/23.9 fps、comm/upgrade 报 broker 未起但继续 → `pkill -INT` → 三个 rc=0、`pgrep` 无残留、`MAKE_RC=0`；`kill -KILL` media → 捕获 rc=137 → `exit=1` 无残留；`make logs` 输出三份日志（见 5.27） | ✅ 通过（开发态入口；生产仍用 systemd） |
 | 2026-11-30 | **`make delete-record`**（清 `out/recordings` 录像产物） | `make -n delete-record` / `make help` / `make info` 展开符合预期（`REC_DIR = out/recordings`）；真实录 1 段 `ch0_20261130_154523.mp4`（2.4 MB，SIGINT 收口）→ `make delete-record` 打印「共 1 个文件 / 2.4M」+ 目录消失 + `RC=0`；重复执行「没有 out/recordings，无需删除」+ `RC=0`；`REC_DIR=/` → 拒绝执行 `RC=2`（见 5.32） | ✅ 通过 |
+| 2026-12-02 | **OSD 配置外置 `config/osd.json` + 通用 `include` 机制** | `cmake --build out -j8` RC=0；`run_t3_node_json.sh` **116 项 PASS / fail=0**（新增 B2 段 8 项：include 已展开 + 内容正确 + 元素数证明未合并）；`run_t9_osd.sh` **172 项 PASS**；`run_t8_deps.sh` 13/13；`run_t2_node_config.sh` ALL PASS；`evs_media` 日志两行 `[configmgr] … ← channels["0"]` / `← general`；`.nv12` 帧级采样：general 三元素全中、`channels["0"]` 的 general box 命中 **0/116**（替换而非合并）（见 5.38） | ✅ 通过 |
+| 2026-12-02 | **文档全量对齐 S6（根目录 + 索引 + 计数）**：根 `README.md`（新增「叠加（OSD）」行、自检补 T9、索引补 `module_osd/`、`config/` 行补 `osd.json`/`upgrade.json`/`mosquitto.conf`、末尾基线改 2026-12-02）、`AGENTS.md` / `.clinerules/00-handoff.md`（S0–S5 → **S0–S6**、191 → **256**、T8 12 条 → **13 条**）、`docs/README.md` + `docs/design/DESIGN_OSD.md` + `docs/design/README.md`（S0–S6）、`docs/ARCHITECTURE.md`（目录树补 `module_osd/`、T8 12→13 条）、`docs/STATUS.md`（新增叠加节点行、T1–T9 共 **722** 项、T3 104→116、T8 12→13）、`docs/ops/COMMANDS.md`（T3 期望 116、补 T9、八套）、`docs/interview/INTERVIEW.md` / `README.md`（深入 22 → **28** 题、基线改 `14c00ab` + OSD 工作树）、`scripts/tests/README.md`（T3 105→116、T9 172→256 + M 段覆盖）、`src/README.md`（节点列表六个） | 复跑取证：`run_t9_osd.sh` → `T9 OSD: ALL PASS`，`[PASS]` 行 **256 / FAIL 0**；`run_t3_node_json.sh` → `passes=116 fails=0 skips=0`；`run_t8_deps.sh` → `PASS=13 FAIL=0 SKIP=0` + `T8 DEPS: ALL PASS`。残留扫描：`grep -rn 'S0–S5\|453\|七套\|passes=104\|12 条 readelf'`（排除 `3rdparty/` 与 TESTLOG 历史小节）**0 命中** | ✅ 通过（纯文档，无 C++ / CMake / 配置改动，未重新编译） |
+
 
 
 
@@ -1181,7 +1184,534 @@
 - 结论：✅ 通过。`common_api` 恢复成「与硬件无关的公共设施」，MPP 只剩 `libframe_pool_api.so` 一处；依赖意图由 T8 固化成可执行断言。
 - 未做 / 限制：① `evs_media` 启动仍会打印那行 mpp（它**真的**用 MPP，属正常信息，可按需过滤日志，不为它重构）；② 未加 `EVS_WITH_MPP=OFF` 的桩后端（x86 构建已天然走堆分配，板端不需要）；③ 未引入 `dlopen` 延迟加载（会把链接期错误推到运行期，板端不值得）；④ T8 是静态断言，不覆盖运行期 `dlopen` 场景（当前没有）。
 
-## 6. 维护约定
+### 5.35 L2 · 叠加节点 `module_osd`：RGA 能力探针 + 声明式骨架（S0/S1，2026-12-02）
+
+**一句话**：先花一轮把 RGA 在本板**到底能干什么**测清楚（结论：只有 1:1 `imcrop` 可用），
+再照着结论写节点骨架 —— 五类元素的 JSON 解析 / 校验 / 生命周期 / 工厂注册全部落地，
+**绘制本身还没接（S2–S5）**，`config/node.json` 里 `enable=false`，链路跑起来是零开销透传。
+
+#### S0 · 板端能力探针（一次性程序，`/tmp` 下，不入库）
+
+环境：`RGA_API_VERSION 1.9.1_[4]`、`imcheckHeader()=1`、HW `RGA_2_Enhance RGA_3`；
+buffer = 内存池 MPP DRM 池块（`wrapbuffer_fd` + `mpp_buffer_get` 的 dma-buf fd），NV12。
+
+| 调用 | 结果 | 30 次平均（两次独立实测） |
+| --- | --- | --- |
+| `imcrop` 1:1 320×180 | 成功，像素逐行一致 | 0.073 / 0.103 ms |
+| `imcrop` 1:1 640×360 | 成功，像素一致 | 0.124 / 0.210 ms |
+| `imcrop` 1:1 1280×720 | 成功，像素一致 | 0.368 / 0.567 ms |
+| `imcrop` 1:1 1920×1080 | 成功，像素一致 | 0.775 / 1.269 ms |
+| `imfill` / `imfillArray` / `imrectangle(thk=-1)` / `imrectangle(thk=2)` / `imrectangleArray` | **EIO ×6** | — |
+| `imblend` RGBA→RGBA | 成功（对 NV12 帧无意义） | — |
+| `imblend` RGBA→NV12 / `imcvtcolor` NV12↔RGBA | **EIO** | — |
+| `wrapbuffer_virtualaddr` + `imfill` | **libRGA 内 SIGSEGV** | — |
+
+- 根因证据（`dmesg`）：`rga: Failed to map attachment, ret[-5]` + `rga_mm_map_dma_buffer core[4]`
+  → **dma-buf attachment 映射失败**，不是参数错（参数错是 `-EINVAL`）。完整剖析见 BUG_CASES §2.21。
+- 结论落成约束：**PiP 走 RGA（两段式），文字 / 框 / 十字 / 半透明混合走 CPU**；
+  `engine.blend` 的 `auto/cpu/rga` 当前语义等价。`DESIGN_OSD.md` §2 收录整张矩阵。
+
+#### S1 · 骨架（`src/pipeline/module_osd/`）
+
+| 文件 | 内容 |
+| --- | --- |
+| `module_osd.h`（新） | `OsdElement` / `OsdConfig` / `OsdNode` / `static ParseConfig()`；顶部成本表注释 = S0 结论（带实测数字与 dmesg 依据） |
+| `module_osd.cpp`（新） | 严格解析 + 校验（错误串带 `elements[2].rect:` 定位前缀）、颜色 sRGB→BT.601 YUV 配置期换算、五类元素、生命周期、`run()` 主循环、profiler 钩子、`draw_frame()`（**诚实桩**：只校验帧可写 + 打一行提示，不写像素） |
+| `README.md`（新） | 字段全集 + 默认值 + 失败语义 + S0 结论表 |
+| `src/pipeline/CMakeLists.txt` | 加源文件 + `test_osd`；`librga` 由 `pipeline_api` **PRIVATE** 链（`FindRGA.cmake` 改用 `install/<平台>` 且加 0 字节头文件守卫） |
+| `node_factory.cpp` | 注册 `"osd"` |
+| `config/node.json` | ch0 链路插 `osd`（下标 2：`vi0 → vpss0 → osd0 → rtsp0 → rec0 → print0`），`enable=false` |
+| `scripts/tests/t9_osd.cpp` + `run_t9_osd.sh`（新） | T9 验收（A 段级校验 / B 字体与 engine / C 通用字段 / D 颜色 / E~H 五类元素 / I 节点行为与工厂） |
+| `scripts/tests/t5_builder.cpp` | E10 期望从「ch0 = 4 节点」改为 6 节点；新增 **E11** 断言 `osd` 位于 `vpss` 之后、`push` 之前（下标 2） |
+| `scripts/tests/t3_node_json.cpp` | 6 节点 / 15 个队列名 |
+
+#### 实测（全部本机 aarch64 板端）
+
+1. **构建**：`cmake -S . -B out && cmake --build out -j8` → `BUILD_RC=0`。
+2. **T9**：`bash scripts/tests/run_t9_osd.sh` → **104 项 PASS / 0 FAIL**、末行 `T9 OSD: ALL PASS`、`T9_RC=0`。
+   覆盖：空串 / 坏 JSON / 缺 `osd` 段 / 类型错被拒；默认 `enable=false`、`src_slot=nv12`、元素空；
+   `color` 三种写法（`#RRGGBB`、`[r,g,b]`、`[r,g,b,a]`）与越界 / 非十六进制被拒；`thickness=0` 合法但空心框 / 十字要求 ≥1、
+   `filled=true` 时才允许 0；元素数 > 64 被拒；PiP `src_rect.w/h != dst_rect.w/h` 被拒；
+   非法配置 → 节点关闭且帧透传；`create(3,"osd")` → 节点名 `osd3`。
+3. **T8 依赖守卫**：`PASS=13 FAIL=0 SKIP=0`、`T8 DEPS: ALL PASS` —— 新增第 13 条：
+   `libcommon_api.so` / `evs_comm` / `evs_upgrade` 的 `ldd` 递归**不含 `librga`**，
+   `evs_media` 必须含（`librga` 只随 `pipeline_api` 走）。
+4. **T3 node.json**：`passes=105 fails=0 skips=0`（6 节点 / 15 队列名 / `osd` 位置正确）。
+5. **T5 builder**：`passes=65 fails=0 skips=2`、`T5_RC=0`（新增 E11）。★ **注意**：
+   `run_t5_builder.sh` 本身仍按历史约定走 `build/`，而 `test_builder` 目标所在的
+   `src/main/test/` 在 `src/main/CMakeLists.txt:103` 被**有意注释关闭** → 脚本直接 `--target test_builder` 报
+   `No rule to make target`（`T5_RC=2`）。这是**既有问题（`scripts/tests/README.md` §3 已登记），非本次改动引入**；
+   本次用同一份 `t5_builder.cpp` 手工 `g++` 编译到 `/tmp` 并显式 `-rpath out/lib` 后跑出上述结果。
+6. **media 冒烟**（30 s，`timeout 30 make run-media`）：链路打印
+   `ch0[0] vi0 -> vpss0 -> osd0 -> rtsp0 -> rec0 -> print0`，`[osd0] Osd Node 透传（enable=false）` →
+   `[osd0] Osd Node Started.`，4 路持续出帧；`SIGTERM` 后各节点 `Stopped` →
+   `[MemManager] FreeMem: 释放 50 块 / 100 个槽位` → `[main] FreeMem 完成，进程正常退出`，**无残留**。
+   `MEDIA_RC=124`（`timeout` 到期，属预期）。
+7. **profiler / 队列**：`osd0` 队列类型 `USER`（与 vpss / push / print / record 一致），队列名计入 T3 的 15 个。
+
+#### 结论 / 未做
+
+- ✅ 通过（S0 + S1 的验收项全部达成）。
+- ❌ **不承诺"能画"**：`draw_frame()` 是诚实桩，一个像素都不写；节点默认 `enable=false`。
+  故意不写"画了一半"的中间实现 —— 宁可在 README / DESIGN 里写明"未接"，也不让配置看起来生效却没有输出。
+- 下一步（`DESIGN_OSD.md` §6）：S2 `FrameDrawer` 像素基元 → S3 `OsdRenderer` 文字排版 →
+  S4 元素绘制（抓 `.nv12` 转 PNG 肉眼验收）→ S5 PiP 两段式 RGA（与 CPU 路径像素级比对）。
+- 遗留不一致（未深挖）：2026-11-11 探针（§5.17）曾观察到 colorfill 到达驱动，本次 DRM 池块路径下 `imfill` 全 EIO；
+  两次实验有两处变量不同（buffer/句柄类型、库来源），**未做二分**，所以不宣称"RGA 一定不能填充"。
+
+### 5.36 L2 · `pre::FrameDrawer` 像素基元（OSD S2，2026-12-02）
+
+**一句话**：把 S2 的三个绘制原语从 `ERR_NOT_IMPL` 桩换成真实现（`draw_box` / `blit` /
+`fill_span`），T9 新增 J 段 **47 项像素级断言**（校验具体数值，不是只比返回码），
+过程中抓到一个真缺陷：**4:2:0 共享色度被逐像素混合导致 alpha 复合**（详见 BUG_CASES §2.22）。
+
+#### 改了什么
+
+| 位置 | 内容 |
+| --- | --- |
+| `src/common/preprocess/preprocess_define.h` | `BoxStyle` 新增 `uint8_t alpha = 255`（255 = 覆盖，<255 = 与底色线性混合） |
+| `src/common/preprocess/frame_drawer.h` | 私有新增 `put_pixel`（逐像素：Y / BGR888 三通道）、`put_chroma`（逐色度单元：UV） |
+| `src/common/preprocess/frame_drawer.cpp` | 匿名命名空间新增 `BlendU8`（整数 `(fg*a+bg*(255-a)+127)/255`）、`Clampi`、`YuvToBgr`（BT.601 有限范围逆变换，仅 BGR888 用）；实现 `draw_box` / `blit` / `fill_span`；`put_pixel` / `put_chroma` |
+| `scripts/tests/t9_osd.cpp` | 新增 `TestFrame` 助手（vector 支撑 + `FrameBuffer::BindMemory`，`Y/U/V/Bgr` 取值器）与 **J 段** J1–J14、J7b |
+
+实现口径（改代码时别破坏）：
+
+1. **一律裁剪不报错**：与帧无交集直接返回 `OK`（贴边字幕是常态）；空帧 / 缺源指针才 `ERR_INVALID_ARG`。
+2. **写 YUV 必须同时写色度**，否则框只有亮度变化、看着发灰 —— J1 / J12 显式断言。
+3. **线宽归一**：`thickness<=0` → 1；`2*thickness >= w或h` 或 `filled=true` → 退化为实心。
+4. **blit 只用整数最近邻**（反向映射 `sx=(x-dx)*src_w/dw`），保证每个目标像素都落在源图内，不插值。
+5. **BGR888 不走 `locate_pixel`**：单独 3 字节/像素 + YUV→BGR 分支（J11 断言 B=0/G=1/R=255）。
+6. **半透明走「色度单元优先遍历」**：外层 `cy/cx`（对齐偶数），内层单元内 2x2 像素；
+   亮度逐点混合、色度每单元只混一次（原因见下）。
+
+#### 实测（本机 aarch64 板端）
+
+1. **构建**：`cmake --build out -j8 --target test_osd` → `BUILD_RC=0`，0 warning；全量 `cmake --build out -j8` → `FULL_BUILD_RC=0`。
+2. **T9**：`bash scripts/tests/run_t9_osd.sh` → **151 项 PASS / 0 FAIL**、`T9 OSD: ALL PASS`、`T9_RC=0`
+   （S1 的 104 项 + 新增 J 段 47 项）。
+3. **T8 依赖守卫**：`PASS=13 FAIL=0 SKIP=0`、`T8 DEPS: ALL PASS`（未动依赖图，回归确认）。
+4. **T3 node.json**：`passes=105 fails=0 skips=0`、`T3_RC=0`。
+5. **T5 builder**：`T5_RC=2`（`No rule to make target 'test_builder'`）—— 既有问题，与本次改动无关：
+   目标所在的 `src/main/test/` 在 `src/main/CMakeLists.txt:103` 被有意注释关闭。**本轮未复跑 T5 断言**
+   （S1 轮是手工 `g++` 编到 `/tmp` 跑的，本次节点侧代码未改，判定无回归风险）。
+6. **media 冒烟**（`timeout 25`）：`[FrameMem] backend: MPP DRM buffer group` →
+   `ch0[0] vi0 -> vpss0 -> osd0 -> rtsp0 -> rec0 -> print0` →
+   `[osd0] Osd Node 透传（enable=false）` → `[osd0] Osd Node Started.`，4 路持续出帧
+   （`print0` 实测 29.74 fps / `print1~3` 23.8~24.0 fps），`MEDIA_RC=124`（`timeout` 到期，预期）。
+
+#### J 段断言覆盖（`scripts/tests/t9_osd.cpp`）
+
+| 组 | 断言点（关键数值） |
+| --- | --- |
+| J1 实心框 | 对角像素 Y 已写；**对应色度单元同步写入**（不是灰框）；框外未动 |
+| J2 空心框 | 上/下边两角 + 左右竖边着色；**内部像素不被填充** |
+| J3 粗边框 | `thickness*2 >= h` → 内部被填满（退化为实心） |
+| J4/J5 裁剪 | 负坐标只画帧内部分、不越界串行；完全在帧外 → 内容不变且返回 `OK` |
+| J6 `alpha=0` | 像素与色度都不变，返回 `OK` |
+| J7 `alpha=128` | Y = 126 `(235*128+16*127+127)/255`；U = 109、V = 184；**4 个色度单元 U 全为 109**（无 alpha 复合） |
+| J7b 半透明空心框 | 内部单元保持 128；边框所在单元 109 |
+| J8 MASK8 2× | 源 `(1,0)=255` → 目标 `(2,0)` 画上；源 `(0,0)=0` → 目标 `(0,0)` 不变（最近邻映射正确） |
+| J9 blit 裁剪 | 负坐标目标只画可见部分，区域外像素不变 |
+| J10 RGBA 源 | 源 `alpha=0` 跳过；源 `alpha=255` 目标 == `rgb_to_yuv(255,0,0)`（RGB→YUV 生效） |
+| J11 BGR888 | 通道顺序 B=0/G=1/R=255；框外保持 0 |
+| J12 YUV420P | Y/U/V 三个独立平面都被写入 |
+| J13 非法参数 | 空帧 `draw_box` → `ERR_INVALID_ARG`；`blit` 缺 `src` → `ERR_INVALID_ARG` |
+| J14 性能冒烟 | 320×180 整帧填充 `0.13 ms/帧`（阈值 20 ms） |
+
+#### 结论 / 未做
+
+- ✅ S2 完成：`draw_box` / `blit` / `fill_span` 三个原语有真实现且被数值断言锁住。
+- ⚠️ **`draw_frame()` 仍是诚实桩**：S2 只交付"原语"，节点还没调用它们；`enable=false` 不变。
+- ⚠️ **半透明色度是逐单元近似**：同一单元内不同 alpha/颜色的像素（如抗锯齿字形边）共用一次 UV 混合，
+  取「本单元第一个被画到的像素」的颜色与 alpha（blit）或统一颜色（box）。要精确到逐像素需先转 RGBA 合成，
+  而 S0 已实测本板 RGA 的 NV12↔RGBA 转换 EIO（§5.35）。
+- 下一步：S3 `OsdRenderer` 文字排版 → S4 接 `draw_frame()` 并抓 `.nv12` 转 PNG 肉眼验收 → S5 PiP 两段式。
+
+
+
+### 5.37 L2 · OSD S3+S4：FreeType 文字 + 五类元素接线 + 帧级目视验收（2026-12-02）
+
+**一句话**：`OsdNode::draw_frame()` 从诚实桩改成真绘制（text / box / crosshair / track / pip 全部
+走 S2 的 `pre::FrameDrawer`），`config/node.json` 的 osd 从 `enable=false` 打开；验收不再只看返回码，
+而是**录一段 `.nv12` 逐像素采样**（五类元素的颜色是否真上屏 + PiP 是否逐像素拷贝），并用
+`enable=false` 做**负向对照**，证明判据不是"视频本来就长这样"。
+
+#### 改了什么
+
+| 位置 | 内容 |
+| --- | --- |
+| `src/pipeline/module_osd/module_osd.h` | 新增公开入口 `draw_once(FrameBuffer&)`（run() 与 T9 K 段共用）；私有 `draw_element` / `draw_text_element` / `draw_pip`；成员 `pre::FrameDrawer drawer_`、`std::vector<uint8_t> pip_scratch_`、5 个"每种失败只打一次"的标志 |
+| `src/pipeline/module_osd/module_osd.cpp` | `draw_once()` = `enable_ && !elements_.empty()` 判断 + `draw_frame()`（把"该不该画"从 run() 里提出来，便于断言）；`draw_frame()` 逐元素累加，`drawn==0` 时告警一次；`draw_element()` 只做"配置 → `pre::` 结构体"的翻译（**不写第二套 YUV 循环**，否则裁剪/色度口径必然与 `FrameDrawer` 漂移）；`draw_text_element()` 走 `pre::OsdRenderer`；`draw_pip()` 帧内 1:1 拷贝（源/目标坐标偶数对齐、整块先落 `pip_scratch_` 再回写、源越界整块跳过） |
+| `src/common/preprocess/preprocess_define.h` | `TextStyle` 新增 `uint8_t bg_alpha = 255`（底条不透明度，128 ≈ 半透明黑） |
+| `src/common/preprocess/osd_renderer.cpp` | 逐字形底块改用 `style.bg_alpha`；`draw_banner()` 底条宽度按 `text_width() * scale + pad*2`（漏乘 scale → 底条比字窄，见 BUG_CASES §2.23） |
+| `config/node.json` | osd `enable: true`；ch0 = `vi0 → vpss0 → osd0 → rtsp0 → rec0 → print0`，元素 = 1 text（CAM0）+ 1 crosshair |
+| `scripts/tests/t9_osd.cpp` | 新增 **K 段 21 项**断言（`draw_once` 接线，见下表）；文件头覆盖清单补第 8 条 |
+
+实现口径（改代码别破坏）：
+
+1. **元素分发只做翻译**：`draw_element()` 里不许出现 YUV 循环，全部落到 `pre::FrameDrawer`。
+2. **PiP 三件事**：偶数对齐（4:2:0 的 UV 由 2×2 共享，奇坐标会串色 —— BUG_CASES §2.22）、
+   源区域**必须整块在帧内**否则整块跳过（宁可少画，不许读越界）、目标区域可裁剪。
+   整块先进 `pip_scratch_` 再回写，因为同帧内 src/dst 可能重叠。
+3. **缺字体是正常分支**：没编 FreeType / 字体路径不对 → 文字类元素跳过 + 告警一次，
+   **同帧的框、十字、PiP 照画**（K7/K8 锁住）。
+4. **逐帧路径不打日志**：每种失败只允许打一次（`warned_*` 标志），否则 30 fps 会把日志刷爆。
+5. **`draw_once()` 是唯一入口**：run() 不再自己判 `enable_`，判断与绘制同处一地。
+
+#### K 段断言（`scripts/tests/t9_osd.cpp`）
+
+| 组 | 断言点 |
+| --- | --- |
+| K1 | 空心红框：`draw_once` 返回 true；框角 `(2,2)` 的 Y/U/V == `rgb_to_yuv(255,0,0)`；框内 `(4,4)` 仍为原值 |
+| K2 | `enable=false`：返回 false 且 **`memcmp` 全帧 0 差异**（透传是"一个字节都不动"） |
+| K3 | 十字 `(8,8) size=3`：中心与两臂端点 `(11,8)`/`(8,11)` 都是绿色；臂外 `(4,4)` 不变 |
+| K4 | PiP `src[0,0,8,8] → dst[16,8,8,8]`：目标 64 像素与源区域**逐像素一致**；目标外不变 |
+| K5 | PiP 源越界（`src[24,8,16,16]` 于 32×16 帧）：返回 false、帧 `memcmp` 0 差异、不崩 |
+| K6 | BGR888 帧：返回 false（叠加只支持 NV12），帧不被改 |
+| K7 | 缺字体：text 元素跳过但同帧 box 仍被画（返回 true） |
+| K8 | track 无字体：边框照画、label 跳过（边框颜色 == 指定色） |
+
+
+
+
+
+#### 实测（本机 aarch64 板端）
+
+1. **构建（FreeType）**：`cmake -S . -B out -DBUILD_FREETYPE_OSD=ON && cmake --build out -j8` →
+   `RC=0`、0 warning；FreeType 取自 `install/rk3588`（CMake 自带 `FindFreetype` 找不到：
+   板端只有 `libfreetype.so.6`，没有头文件）。
+2. **构建（默认，不带 FreeType）**：`cmake -S . -B /tmp/cline/build_noft && cmake --build /tmp/cline/build_noft -j8`
+   → `NOFT_RC=0`、0 warning；该构建目录下的 `test_osd` 直接跑也 **172 项 PASS**
+   （K7/K8 正是"缺字体只跳文字"的分支，两种构建下都成立）。文字降级为"跳过"，框/十字照画。
+3. **T9**：`bash scripts/tests/run_t9_osd.sh` → **172 项 PASS**（S1 104 + S2 47 + S4 的 K 段 21）、
+   `T9 OSD: ALL PASS`、`T9_RC=0`。
+4. **T8 依赖守卫**：`PASS=13 FAIL=0 SKIP=0`、`T8 DEPS: ALL PASS`。
+5. **T3 node.json 自检**：`passes=105 fails=0 skips=0`、`T3_RC=0`（`enable: true` 后仍通过）。
+6. **帧级目视验收**：临时配置（单链路 `file:test1.mp4` 1024×576 → osd（五类元素）→ `record{nv12}`），
+   `timeout -s INT 10` → 237 帧 `ch1_*.nv12`；取第 60 帧逐像素采样（BT.601 有限范围 YUV→RGB，
+   按颜色分类统计命中数与 bounding box）：
+
+   | 元素 | 期望位置 | 命中像素 | 实测 bbox |
+   | --- | --- | --- | --- |
+   | box `#FF0000` rect[200,150,320,180] | 200..520 / 150..330 | 976 | (200,150)-(518,328) |
+   | crosshair `#00FF00` (512,288) size 40 | 471..551 / 247..327 | 156 | (472,248)-(550,326) |
+   | track `#FFFF00` rect[600,300,200,120] | 600..800 / 300..420 | 471 | (600,300)-(798,418) |
+   | pip 边框 `#00FFFF` dst[740,20,256,144] | 740..996 / 20..164 | 396 | (740,20)-(994,162) |
+   | text "CAM1 OSD"（DejaVu Sans 24，白字） | 左上 (16,12) 起 | 149 | (18,18)-(142,34) |
+   | PiP 1:1 拷贝（dst 内部 ring=4 vs src） | 逐像素相等 | 33728 像素 **0 差异** | — |
+   | 文字底条（`bg_alpha=128`） | 区域整体变暗 | 4312 中 3655 像素 Y<100 | — |
+
+   全部 PASS（`OSD VISUAL: ALL PASS`）。
+7. **负向对照**：同配置 `enable=false` → 上表前五行命中**全为 0**、PiP 区域差异 14.7%、
+   日志 `[osd1] Osd Node 透传（enable=false）`。说明判据不是"视频里本来就有这些颜色"。
+   ⚠️ 最后一行"文字底条变暗"在负向对照里也成立（素材偏暗），它是**辅助**观察项，不作为主判据。
+8. **真实配置 1080p**（`config/node.json`，ch0 摄像头 1920×1080@30，2 个元素，`timeout -s INT 18`）：
+   `[osd0] 字体: FreeType ...` → `osd0` 单帧 **0.94~1.54 ms**（`print0` frame#30~#300 采样），
+   链路 **29.2~30.4 fps**（另三路 23.8~24.1 fps），无 osd 告警，`MEDIA_RC=124`（`timeout` 到期，预期）。
+
+#### 结论 / 未做
+
+- ✅ **S3（FreeType 文字）与 S4（五类元素接线）完成**：`enable=true` 下五类元素都能真的画到画面上，
+  且被 21 项 K 段断言 + 帧级像素采样双锁。
+- ⚠️ **PiP 仍是 CPU 1:1 拷贝**（`engine.rga_pip=true` 时只告警一次"RGA 两段式属 S5"）：
+  S0 探针实测本板只有 `imcrop` 可用，且要一次私有中转缓冲，属 S5。
+- ⚠️ **半透明色度是逐单元近似**（§5.36 遗留）：同一单元内不同 alpha 的字形边缘共用一次 UV 混合。
+- ⚠️ **文字依赖 `BUILD_FREETYPE_OSD=ON`**：默认构建下 text 元素被跳过（`node.json` 里 CAM0 那行不会出现）。
+- 本轮顺带修掉 `draw_banner()` 底条宽度漏乘 `scale`（BUG_CASES §2.23）。
+- 下一步：S5（RGA `imcrop` 两段式 + CPU 兜底）。
+
+
+### 5.38 L2 · OSD 配置外置到 `config/osd.json` + 通用 `include` 机制（2026-12-02）
+
+**需求**：OSD 的 `elements` 长在 `node.json` 里，把主配置撑得很长；而多路共用一份参数时又要整段复制
+（元素坐标是绝对像素，1080p 的准星套不到 576p 上）。要求：**抽成 `config/osd.json`，含 `general`
+（通用通道参数）+ `channels["<id>"]`（通道专属覆盖），命中的通道整段替换 general**，
+并由配置管理器提供**通用**的 `include` 能力（不限 osd 节点）。
+
+**改动**（`git status`：`M config/node.json`、`A config/osd.json`、`M src/common/configmgr/node_config_manager.cpp`、
+`M scripts/tests/{t3_node_json.cpp,run_t3_node_json.sh,run_t2_node_config.sh,README.md}`）：
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/common/configmgr/node_config_manager.cpp` | 新增 `DirOf()` / `JoinPath()`：include 路径**相对主配置文件所在目录**解析（不是 cwd，`out/` 里跑 `../config/node.json` 与仓库根等价）；新增 `ExpandInclude(json&, channel, base_dir, where, err, used)`；`ParseV1` 增 `base_dir` 形参，`Load()` 用 `DirOf(origin)` 传入；节点循环里先 `ExpandInclude`，**仅内联配置**再 `ExpandRefs`（外部文件已按自身根展开过，`from_include` 标志） |
+| `config/osd.json`（新） | `general` = ch1~ch3（1024x576）：text "EVS" + crosshair(512,288) + box；`channels["0"]` = ch0（1920x1080）：text "CAM0 1920x1080" + crosshair(960,540)（**无 box**，用于证明"替换不合并"）；顶层 `_comment` 写清用法 |
+| `config/node.json` | ch0 的 osd 配置改为 `{"include": "osd.json"}`；ch1 **新增** osd 节点（`vi → osd → push`，走 `general`），两处都带 `_comment` 说明为什么在 `push` 之前 |
+| `scripts/tests/t3_node_json.cpp` | 新增 B2 段 8 项断言 + 节点数（ch1 3→4）；`run_t3_node_json.sh` / `run_t2_node_config.sh` 的链接目录 `build/lib` → `BUILD="${BUILD:-out}"`（见下"假绿灯"） |
+
+**`include` 规则**（写进 `config/README.md` §5.7）：独占（`include` 只能是该段唯一键，`_comment` 除外，
+与其它键混写直接拒）；外部文件两种形态（普通对象 = 内联等价；`{general, channels}` = 按节点 `channel` 选）；
+不递归；外部文件里的 `${...}` 按该文件根展开；加载时打印
+`[configmgr] 节点 <where> 的配置来自外部文件 <path> ← <general|channels["N"]>`。
+
+#### 验收证据
+
+1. **编译**：`cmake --build out -j8` → `BUILD_RC=0`、0 warning（`tail -5` 末行为 `[100%] Built target test_osd`）。
+2. **T3**（`bash scripts/tests/run_t3_node_json.sh`）→ `passes=116 fails=0 skips=0`、`T3_RC=0`；
+   B2 段逐项：`ch0 osd 的 include 已展开` / `ch0 osd.enable = true（channels["0"]）` /
+   `ch0 用通道专属配置（首个元素文本 = CAM0 1920x1080）` / `ch0 osd 元素数 = 2` /
+   `ch1 osd.enable = true（走 general）` / `ch1 用通用配置（首个元素文本 = EVS）` / `ch1 osd 元素数 = 3`。
+3. **T9** `run_t9_osd.sh` → `172 [PASS]`、`T9 OSD: ALL PASS`（节点侧解析/绘制未被配置来源改动影响）。
+4. **T8** `run_t8_deps.sh` → `PASS=13 FAIL=0`（`librga` 仍只在 `evs_media` 依赖闭包里）。
+5. **T2** `run_t2_node_config.sh` → `ALL PASS (fails=0)`（`ParseV1` 增参未破坏 v0/v1 回退语义）。
+6. **真实配置**（`out/bin/evs_media ../config/node.json`，`timeout -s INT 4`）：
+   `[configmgr] 节点 pipelines[0].nodes[2].config 的配置来自外部文件 ../config/osd.json ← channels["0"]`、
+   `[configmgr] 节点 pipelines[1].nodes[1].config 的配置来自外部文件 ../config/osd.json ← general`，
+   链路 `ch0[0] vi0 → vpss0 → osd0 → rtsp0 → rec0 → print0` / `ch1[1] vi1 → osd1 → rtsp1 → print1`，
+   `[osd0]`/`[osd1]` 都加载到 FreeType 字体、无配置告警。
+7. **帧级采样（general 路径）**：临时配置 `/tmp/osdchk/{node.json,osd.json}`（ch1 + `record{format=nv12}`），
+   取第 20 帧（1024×576）：
+   | 项 | 期望 | 实测 |
+   | --- | --- | --- |
+   | crosshair 竖臂 x=512, y∈[250,326]（避中心 ±2） | 绿色 chroma | **71/71 命中**，meanY=145.0（绿 luma≈150），对照 x=540 meanY=17.0 |
+   | box 上边 y=40, x∈[18,134] | 黄（Cb<60, Cr>120） | **116/116 命中** |
+   | 文字区域 x∈[12,200], y∈[8,46] | 白字 + 黑底条 | 亮像素 454 / 暗像素 6552（视频本身在窗口内比对无此特征） |
+8. **帧级采样（`channels["0"]` 路径，证明"替换不合并"）**：同法录 ch0（1920×1080，`max_files=1`），
+   取 14 帧文件中的第 5 帧：
+   | 项 | 期望 | 实测 |
+   | --- | --- | --- |
+   | crosshair 竖臂 x=960, y∈[502,578] | 绿色 chroma | **71/71 命中**，meanY=145.0，对照 x=1080 meanY=103.6 |
+   | **general 的 box 上边 y=40**（ch0 专属段没有 box） | **不应出现** | **黄像素 0/116** ✅（合并的话这里必然命中） |
+   | 文字区域 | 白字 | 亮像素 927（背景偏亮 → 暗像素 0，仅作辅助观察） |
+
+#### 本轮踩到的坑：验收脚本链接旧构建目录 → **假绿灯**
+
+先跑 T3 时新增的 8 项 include 断言**全 FAIL**，而 `out/bin/evs_media` 的真实日志显示展开完全正常。
+原因：`run_t3_node_json.sh` 硬编码 `-L build/lib -Wl,-rpath,$ROOT/build/lib`，而 `build/` 是 11-12 之前的历史
+构建树 —— 链接到的是**几周前的 `libcommon_api.so`**，源码改了而自检跑的是旧行为。改成
+`LIB_DIR="${LIB_DIR:-$ROOT/out/lib}"`（T2 同法）后 116 项全 PASS。细节见 BUG_CASES §2.24 / INTERVIEW §4.25，
+`scripts/tests/README.md` §3 已改成本条警示。
+
+#### 遗留
+
+- `run_t1_zlm_rtsp_key.sh` / `run_t5_*.sh` 仍写死 `build/`（未在本任务范围内改，已在 `scripts/tests/README.md` §3 标为待办）。
+- `include` 只做了"独占 + 替换 + 不递归"；**深合并 / 多层 include / 通配通道（`"default"`）均未做**（无需求）。
+- 配置仍不支持热更：改 `osd.json` 后要重启进程（与 `node.json` 一致）。
+
+### 5.39 L2 · OSD S5：PiP 换 RGA 两段式（`imcrop` → 中转缓冲 → `improcess`）+ 三条实测下限（2026-12-02）
+
+**需求**：S4 的 PiP 是 CPU 1:1 拷贝（`pip_copy_cpu`）。1080p 下搬一块 480×270 是 0.39 MB/帧、
+纯 `memcpy` 量级但全占一个核；既然 S0 已证明 `imcrop` 在池块上可用，就把 PiP 切到硬件，
+**配置与接口不变**，只换实现，且必须有可验证的 CPU 兜底。
+
+**先纠正一个 S0 时的理解（本轮探针第一件事）**
+
+S0 记录的是「`imcrop` 1:1 可用」，但没说清 `imcrop(src, dst, rect)` 里的 `rect` 约束谁。
+探针 `/tmp/rga_s5_probe.cpp`（640×360 池块、`rect = {100,50,256,144}`）实测：
+
+| 调用 | 结果 | 结论 |
+| --- | --- | --- |
+| `imcrop(src, dst_small, {100,50,256,144})`（dst 只有 256×144） | **SUCCESS** | `rect` **只约束源**，图像永远落到 dst 的 **(0,0)** |
+| `imcrop(src, dst_same_size, {100,50,256,144})` | SUCCESS，像素**落在 (100,50)** | 上一条的错觉来源：dst 与 src 同尺寸时"落点"看起来等于裁剪偏移 |
+| `improcess(src, dst, {}, {100,50,…}, {300,120,…}, …, IM_SYNC)` 两段式 | SUCCESS，Y/UV **0 不一致** | `srect` / `drect` 可以各自独立 → 真正的 PiP 落位 |
+| 1080p：`{640,320,480,270}` → 中转 → `{1200,700,480,270}` | SUCCESS，0 不一致 | 真实 PiP 尺寸可用 |
+
+所以 PiP 必然是**两段**：① `imcrop` 把源框裁到中转缓冲原点；② `improcess` 把中转缓冲贴到目标偏移。
+中转缓冲同时解决"源与目标在同一帧里重叠"的自我覆盖（CPU 路径本来也靠 `pip_scratch_`）。
+
+**本轮新发现的两条硬下限（都是探针逼出来的，不写进代码就会每帧撞一次 EIO）**
+
+第一版实现直接拿 T9 的 128×64 测试帧跑，`imcrop` 返回 `IM_STATUS_FAILED`，日志刷出
+`RGA_BLIT fail: Invalid argument` + dmesg `RGA_MMU unsupported memory larger than 4G!` /
+`job buffer map failed`。为定位变量做了 4 个探针（全部一次性脚本，不入库）：
+
+| 探针 | 变量 | 结果 |
+| --- | --- | --- |
+| probe2 + probe3 | src/dst **缓冲**尺寸（32×32 … 640×360）、stride 显式 vs 默认 | 全 FAILED；**换个新缓冲也一样** → 不是"某块缓冲地址落到 4G 以上"的偶发问题 |
+| probe4 | rect **尺寸**扫描（宽 16/32/48/64/80/96/128/160/192 × 高 16…108，src/dst 都是 640×360） | **宽 ≤ 64 全 FAILED；宽 ≥ 80 全 SUCCESS**（与 rect 高无关） |
+| probe5 | 宽 66 / 68 / 70 / 72 / 76 / 80；dst stride 320 / 640 / 1280 | **66 FAILED、68 SUCCESS**；与 stride、与 rect 高都无关 → 绝对下限 **rect 宽 ≥ 68** |
+| probe6 | 中转缓冲 stride：68（不 padding）vs 80（补齐到 16 的倍数，逻辑宽仍报 68） | **stride=68 FAILED**（`IM_STATUS_OTHER`）；**stride=80 SUCCESS 且 Y/UV 0 不一致**，第二段 `improcess` 到 (400,200) 也是 0 不一致 |
+
+两条结论直接落进代码（`module_osd.cpp` 顶部的命名常量）：
+
+```cpp
+const int kRgaMinRectWidth = 68;      // rect 宽 < 68 → 一律 CPU，不往驱动塞必失败的 job
+const int kPipBufStrideAlign = 16;    // 中转缓冲 stride 必须 16 对齐（Allocate 的 align 参数）
+```
+
+> 与历史记录的呼应：`DESIGN_OSD §2.3` 早记录过 2026-11-11 的「矩形宽度 < 68 被驱动拒、68 起通过」，
+> 当时是 `imrectangle`（colorfill）路径，本轮在 `imcrop` 上测出同一个 68 边界 —— 两条路径的
+> 参数检查里都有这个下限。据此把它当成**驱动约束**写死，而不是再猜。
+
+
+
+**改动**
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/pipeline/module_osd/osd_rga.{h,cpp}`（新） | RGA 的 pimpl 封装：头文件不出现任何 im2d 类型（与 MPP 只在 `frame_mem.cpp` 里一个政策）；`EVS_ENABLE_RGA` 宏切换 CPU/RGA 两套编译结果；构造时 `imcheckHeader()` 查「编译期头版本 vs 运行期 .so 版本」，不匹配直接 `backend()="cpu(version-mismatch)"` 并给出原因；`crop_to_origin()`（`imcrop`）/ `paste_from_origin()`（`improcess`，`srect`/`drect` 独立）各带参数自检（偶数宽高、stride ≥ 宽、源/目标在缓冲内） |
+| `src/pipeline/module_osd/module_osd.cpp` | `draw_pip()` 改为 RGA 优先：`engine.rga_pip && fb.fd()>=0 && rga_.ready() && w>=68 && dst 整体在帧内 && ensure_pip_buf()` → 两段式；任一段失败 → `++pip_fallback_count_` + 告警一次（带 `rga_.last_error()`）→ 落回 CPU；原 S4 的搬移体抽成 `pip_copy_cpu()`（逻辑一字未改）；新增 `ensure_pip_buf()`（`FrameBuffer::Allocate(w,h,NV12,16)` 懒分配、尺寸变化才重分配）、`pip_stats()`、`pip_backend()`；配置加载时若含 pip 元素打印 `[osd0] PiP 后端: rga（…）` |
+| `src/pipeline/module_osd/module_osd.h` | 新增 `PipStats{cpu,rga,fallback}`、`pip_stats()`、`pip_backend()`、`ensure_pip_buf()`、`pip_copy_cpu()`、成员 `OsdRga rga_` / `FrameBuffer pip_buf_` / 三个计数器 / `warned_pip_rga_fail_`、`warned_pip_buf_` |
+| `src/pipeline/CMakeLists.txt` | `osd_rga.cpp` 加入 `pipeline_api` 源；`TARGET_PLATFORM==rk3588 AND BUILD_RGA_OSD` 时 `find_package(RGA)` + `PRIVATE` 链接 + `target_compile_definitions(EVS_ENABLE_RGA=1)`；否则打印 `OSD: RGA disabled … 走 CPU 路径` |
+| `scripts/tests/t9_osd.cpp` | 新增 L 段 19 项（见下）；顺带新增 DRM 测试帧工具 `AllocDrmFrame()` / `FillPattern()`（整块填充含 stride 填充字节，L5 要整块 `memcmp`） |
+
+**为什么统计要暴露给测试**（B24 的教训直接套用）：K4「PiP 目标区与源区一致」在两条后端上都成立 ——
+只有 `pip_stats()` 能证明**这次是硬件画的**；否则 CPU 兜底照样让断言全绿，回归时看不出硬件路径已经死了。
+
+**验收证据**
+
+1. **编译**：`cmake --build out -j8` → `BUILD_RC=0`、`grep -c 'warning:\|error:'` = **0**；
+   configure 打印 `-- OSD: RGA enabled (/…/install/rk3588/lib/librga.so) —— pipeline_api PRIVATE 链接`；
+   `readelf -d out/lib/libpipeline_api.so | grep -i needed` 里出现 `librga.so`（且只在它这里，见 T8）。
+   ★ **另一条构建也验了**：`cmake -S . -B /tmp/evs_s5cpu -DBUILD_RGA_OSD=OFF` → configure 打印
+   `-- OSD: RGA disabled（platform=rk3588 BUILD_RGA_OSD=OFF）—— 走 CPU 路径`，`--target test_osd`
+   编译 `RC=0` / 0 warning；跑该目录下的 `test_osd` 也 **191 项 PASS**（`L1 pip_backend() = cpu(no-rga)`，
+   L5/L6 走"如实走 CPU"分支）—— 证明 `EVS_ENABLE_RGA` 两套编译结果都能过验收。
+2. **T9** `bash scripts/tests/run_t9_osd.sh` → **191 项 PASS / 0 FAIL**（原 172 + L 段 19）、`T9 OSD: ALL PASS`。
+   L 段逐项（本机这次都是硬路径真实跑过）：
+
+   | 项 | 断言 | 实测 |
+   | --- | --- | --- |
+   | L1 | `pip_backend()` ∈ {`rga`,`cpu(no-rga)`,`cpu(version-mismatch)`} | `rga` |
+   | L2 | `BindMemory` 视图（`fd<0`）→ `cpu=1 / rga=0 / fallback=0`，目标区 256 像素与源区一致 | PASS |
+   | L3 | `engine.rga_pip=false` + DRM 帧 → 仍 CPU | PASS |
+   | L3b | 框宽 64 < 68 + DRM 帧 → **直接 CPU**（`fallback=0`，没塞必失败 job） | PASS |
+   | L4 | dst 越界（560+160 > 640）→ 直接 CPU，可见区 7200 像素与源区一致、左侧一列未写 | PASS |
+   | L5 | 同输入下 **RGA 结果与 CPU 结果整块 `memcmp` 相同**（640×360 全帧，src/dst 相交） | PASS（`rga=1/cpu=0/fallback=0`） |
+   | L6 | 逻辑宽 68（中转 stride 补到 80）→ 仍走硬件，3264 像素一致 | PASS |
+
+3. **T3** `run_t3_node_json.sh` → `passes=116 fails=0`；**T8** `run_t8_deps.sh` → `PASS=13 FAIL=0`
+   （`librga` 仍只在 `evs_media` 的依赖闭包里，`evs_comm`/`evs_upgrade` 不受影响）。
+4. **真实链路**（`out/bin/evs_media`，临时配置 `/tmp/s5run/`：`file(ch1 1024×576@24) → osd(pip 320×180，
+   src(0,0) → dst(320,180)，2px 绿框) → record{format=nv12} → print`，`timeout -s INT 6`）：
+   - 日志 `[OsdNode] PiP 后端: rga（engine.rga_pip=true）…`、`[osd0]`/`[rec0]` 都在，
+     **没有**任何 `PiP 的 RGA 两段式失败` 告警；3 段录像（48/51/42 帧）收口正常，
+     `[MemManager] FreeMem: 释放 50 块 / 100 个槽位`、`MEDIA_RC=0`。
+   - 节点耗时：`osd0 = 1.201 / 1.055 / 1.004 / 0.759 / 1.037 / 1.081 / 0.954 / 1.012 / 0.989 ms`
+     （S4 的 1080p 基线是 0.94~1.54 ms，这里是 576p + 一块 320×180 PiP），链路 `实测=23.90~24.01fps`
+     不掉帧（源 24fps）。
+   - **像素校验**（`/tmp/s5run/check_pip.py`，第 10 帧，避开 2px 边框往内缩 4 像素）：
+     `frame=10  Y 不一致=0  UV 不一致=0（比较区 312x172）` —— 目标区与源区逐像素相同。
+5. **双后端等价性**：T9 L5/L6 已经是"同一帧内容、同一份配置，RGA 与 CPU 各画一次再整块比字节"，
+   比"各自录一段视频肉眼比"更严格（不引入帧序、编码差异）。
+
+**遗留 / 已知限制**
+
+- RGA 只做 **1:1**：PiP 保持「宽高必须相等」的配置约束（缩放留给 VPSS/RGA 预处理）。
+- 框宽 < 68 走 CPU（驱动约束，不是可调参数）；中转缓冲 stride 按 16 对齐，内存按 `ceil(w/16)*16*h*1.5` 计。
+- `engine.blend`（`auto`/`cpu`/`rga`）仍三者等价于 CPU：本板 `imblend`→NV12 依旧 EIO（§5.35 / B21）。
+- `pip_stats()` 是**同线程**口径（`run()` 线程累加、测试同线程读）；跨线程读要调用方自己同步。
+- 探针脚本 `/tmp/rga_s5_probe{,2..6}.cpp` 未入库（编译命令写在各自文件头）。
+
+
+### 5.40 L2 · 把 PiP 接进正式配置（`config/osd.json` ch0）+ RGA / 强制 CPU / 无 PiP 三方实测（2026-12-02）
+
+**需求**：S5 的证据全是临时配置跑出来的（`/tmp/s5run/`、`/tmp/pipcmp/`），正式配置 `config/osd.json` 里一条 pip 都没有 ——
+等于"能力做完但线上看不到"。本轮把一条 pip 写进 ch0 专属段，并在真实 4 路链路上量一次（RGA vs 强制 CPU vs 没有 PiP）。
+
+**配置改动**（`config/osd.json` → `channels["0"].elements` 追加第 3 个元素）
+
+| 字段 | 值 | 说明 |
+| --- | --- | --- |
+| `type` | `pip` | |
+| `src_rect` | `[0, 0, 640, 360]` | 帧左上角（1080p 绝对像素） |
+| `dst_rect` | `[1280, 720, 640, 360]` | 右下角；宽高与 `src` 相等（1:1 硬约束，缩放属 VPSS） |
+| `border_thickness` / `border_color` | `2` / `#FFFFFF` | 白边框 2px |
+
+★ 语义提醒（同时写进配置里的 `_comment`）：这是**同帧自搬运**，且元素按数组顺序绘制 —— pip 排在 text / crosshair 之后，
+所以搬到右下角的那份**带着左上角的 "CAM0 1920x1080" 文字**，目视最省事（右下出现第二份文字即生效）。
+src（左上）与 dst（右下）不重叠；即使改成重叠坐标也不会自覆盖（先经 `pip_buf_` 中转）。
+★ 只加 ch0、**不加 `general`**：general 服务 ch1~ch3（1024×576），`dst_rect` 的 x=1280 超出宽 1024 会整条回落 CPU，
+反而不利于分辨"哪条路在走硬件"。
+
+**T3 断言跟着改（本轮唯一改到的测试代码，项数不变）**
+
+`scripts/tests/t3_node_json.cpp` 原断言是 `ch0 osd 元素数 == 2（text + crosshair）`，加 pip 后必须变 3：
+
+```cpp
+// ch0 专属段当前 = text + crosshair + pip（pip 是 S5 的画中画，坐标按 1080p 写）
+const bool elems_ok = seg["elements"].size() == 3 &&
+                      seg["elements"][2].value("type", std::string()) == "pip";
+check(elems_ok, "ch0 osd 元素数 = 3（text + crosshair + pip，不与 general 合并）");
+```
+
+顺手把"第 3 个元素确实是 pip"塞进同一项断言 → **仍是 116 项**，不牵动文档里的计数。
+
+**实测证据**
+
+1. 配置本身：`python3 -m json.tool config/osd.json` OK；元素里的 `_comment`（数组）被当未知字段忽略
+   （`ParseElement` 只按 `type` 认字段），启动无告警。
+2. **T3** `run_t3_node_json.sh` → `passes=116 fails=0`
+   （`ch0 osd 元素数 = 3（text + crosshair + pip…）` 与 `ch1 osd 元素数 = 3（general 的 text + crosshair + box）` 均 ok）。
+3. **真实链路三方对比**（`out/bin/evs_media ../config/node.json`；ch0 = `/dev/video0` 1080p30，ch1~ch3 文件源同时跑；
+   `timeout -s INT` 收尾；统计 `[print0] … osd0=` 采样）：
+
+   | 配置 | n | min | **中位数** | mean | max |
+   | --- | --- | --- | --- | --- | --- |
+   | 无 pip（text + crosshair） | 17 | 2.52 | **3.30** | 3.22 | 4.01 |
+   | pip 走 **RGA**（正式配置） | 21 | 2.96 | **4.02** | 3.90 | 6.29 |
+   | pip 强制 **CPU**（`engine.rga_pip=false`） | 19 | 2.90 | **6.10** | 5.33 | 7.76 |
+
+   → PiP 增量：**RGA ≈ 0.7 ms/帧**（中位数 4.02 − 3.30）、**CPU ≈ 2.8 ms/帧**；RGA 比 CPU 少约 **2.1 ms/帧**
+   （约为 CPU 增量的 1/4），且分布更紧（max 6.29 vs 7.76）。
+4. 三组都 `实测=29.1~30.7fps` 不掉帧（源 30fps），收尾均为
+   `[MemManager] FreeMem: 释放 50 块 / 100 个槽位` + `[main] FreeMem 完成，进程正常退出`。
+5. 启动日志：`[OsdNode] 叠加配置已加载: enable=true … 元素=3（text=1 box=0 crosshair=1 track=0 pip=1）` +
+   `[OsdNode] PiP 后端: rga（engine.rga_pip=true）…`；强制 CPU 那次打印 `（engine.rga_pip=false，强制 CPU）`。
+   三次运行**都没有** `PiP 的 RGA 两段式失败` 告警 → 没发生过回落。
+6. **正式配置的端到端像素证据**（不是只看日志）：临时 `/tmp/pipchk/node.json` = 正式 `config/node.json` 只把 ch0 `record`
+   改成 `{enable:true, format:nv12, dir:/tmp/pipchk/rec}`，`osd.json` **符号链接到正式 `config/osd.json`**（验的就是线上那份），
+   跑 10 s → 录到 `ch0_*.nv12`（283 帧 1080p，880 MB，验完即删）。取第 100 帧、避开 2px 边框内缩：
+
+   | 平面 | 比较区 | 不一致 |
+   | --- | --- | --- |
+   | Y | src `(2,2)-(638,358)` vs dst `(1282,722)-(1918,1078)` = 636×356 | **0 / 226416** |
+   | UV | 同样内缩，636×178 | **0 / 113208** |
+
+   即右下角那块**逐像素等于**左上角（含此前叠加的 "CAM0 1920x1080" 文字与十字），本次运行日志同样 `PiP 后端: rga`、
+   `PiP 的 RGA 两段式失败` 出现 **0** 次、收尾 `FreeMem 完成，进程正常退出`。
+7. **关闭 PiP 的口径也实测过**（回答"怎么关"用，只改 `/tmp/pipoff/` 的副本，不动正式配置）：给那条 `pip` 元素加
+   `"enable": false` → 启动日志变 `元素=2（text=1 box=0 crosshair=1 track=0 pip=0）`、**不再打印** `[OsdNode] PiP 后端: …`、
+   `[print0] osd0` 中位数 **3.40 ms**（与"没有 pip 元素"的 3.30 ms 同档，差在噪声内）→ 确认元素级 `enable=false` 是
+   **根本不画**（不是画成透明），且配置项保留在文件里、改回 `true` 即恢复。段级 `enable:false` 则整节点透传
+   （日志 `Osd Node 透传（enable=false）`，一个像素都不碰，见 `module_osd/README.md` §5）。
+
+**数字怎么读（别和 §5.37 / §5.39 的绝对值直接比）**
+
+§5.37 的 1080p `osd0 = 0.94~1.54 ms`、§5.39 的 576p `0.76~1.20 ms` 是**不同负载**下取的；
+本轮三组同机、同时刻、同样 4 路负载，**只有 pip 一个是变量**，可比的是组间差值，而不是与旧记录的绝对值。
+
+**遗留**：正式配置里的 PiP 仍是"同帧自搬运"（右下来自本帧左上），只用于目视与性能验证；
+跨路取帧（真正搬另一路的画面）需要 IPC / shm 通路，未做。
+
+### 5.41 L2 · OSD S6：把叠加参数抽成「参数对象」（热更 + 关机回写 `config/osd.json`）（2026-12-02）
+
+**改动**（本次入库）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/pipeline/module_osd/osd_params.h`（新） | `OsdElement` / `OsdFontCfg` / `OsdEngineCfg` / `OsdConfig` 从 `module_osd.h` 搬来 + 新增 `id` / `id_explicit`；`ParseOsdSegment()` / `ParseOsdConfigString()`；**`OsdParams`**（`Load` / `snapshot` / `ApplyPatch` / `SetEnabled` / `SetElementEnabled` / `SetElementColor` / `Dump` / `dirty` / `Persist`）；`WriteFileAtomic` / `ReadWholeFile` |
+| `src/pipeline/module_osd/osd_params.cpp`（新） | 解析/校验（从 `module_osd.cpp` 原样搬）+ patch 合并（select 命中 / 追加 / 删除延后）+ COW 提交 + 原子回写（`.tmp`+fsync+rename+fsync dir，写前自检） |
+| `src/pipeline/module_osd/module_osd.{h,cpp}` | 节点改用 `OsdParams`：`set_data` = `params_.Load()`；`run()`/`draw_once()` 每帧取快照；`draw_frame/draw_element/draw_pip` 传入 `const OsdConfig&`；`open_font(const OsdFontCfg&)` + `maybe_reload_font()`；`stop()` 里 `Persist()`（dirty 才写）；新增 `hot_*` 七个入口 |
+| `src/common/configmgr/node_config_manager.cpp` | `ExpandInclude()` 展开成功后注入 `_include_file`（能 `realpath` 就绝对路径）+ `_include_key`（`channels/<ch>` / `general` / 空）→ 节点才知道"写回哪个文件的哪一段" |
+| `src/pipeline/CMakeLists.txt` | 加 `osd_params.cpp` |
+| `scripts/tests/t9_osd.cpp` | 新增 **M 段 65 项** |
+
+**验收**（本机实测，命令与结果）：
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 构建 | `cmake --build out -j8` | **RC=0**，0 error / 0 warning |
+| T9（含新 M 段） | `./scripts/tests/run_t9_osd.sh` | **256 项 PASS / 0 FAIL**，`T9 OSD: ALL PASS`（原 191 + 新增 65） |
+| T3（配置/自检） | `./scripts/tests/run_t3_node_json.sh` | `passes=116 fails=0 skips=0` |
+| T8（依赖守卫） | `./scripts/tests/run_t8_deps.sh` | `PASS=13 FAIL=0` |
+| T2 / T6 / T7 | 三个脚本 | RC=0（未受影响） |
+| T5 | `run_t5_builder.sh` | **RC=2**：`No rule to make target 'test_builder'` —— `src/main/CMakeLists.txt:103` 早已注释掉 `add_subdirectory(test)`，**非本次引入**（历史脚本待修，已记在此） |
+| 真实链路 | `cd out && LD_LIBRARY_PATH="lib:../install/rk3588/lib" ./bin/evs_media ../config/node.json`（14 s，SIGINT） | 新增两行日志：`[configmgr] … （回写目标 channels/0）` 与 `[OsdNode] 参数回写目标: …/config/osd.json ← channels/0（热更过的参数在 stop() 时自动写回）`；ch0 `元素=1（text=1 …）`、ch1 `元素=3`；`FreeMem: 释放 50 块 / 100 个槽位`、正常退出（`timeout` 报 124 属预期） |
+
+**M 段覆盖的判据**（每条都是"能红"的断言，不是走过场）：
+
+1. `hot_dump()` 不带 `_include_*`、`dirty=false`；显式 id 与自动 id（`crosshair#1`）都进快照；
+2. `hot_set_enabled(false)` 后 `draw_once` 返回 false 且整帧 `memcmp` **0 差异**，再打开像素回到原值；
+3. 三种 selector（类型名 / 显式 id / 自动 id）都能开关元素，且元素**留在数组里**（`active_count` 减少而非删除）；
+4. `hot_set_element_color` 后目标像素 `Y/U/V` 与 `rgb_to_yuv` **逐分量一致**，回执里是 `"#FF0000"` 而不是 YUV；
+5. 非法颜色 / 未知 patch 键 / 第 2 条 select 越界 → **整条 patch 拒绝且 `hot_dump()` 一字未变**（原子回滚）；
+6. 追加（无 `select`）与 `"remove": true` 删除；删掉的 id 再寻址被拒；
+7. 回写临时文件：段内 `enable:false` 生效、段内 `_comment` 与顶层 `_comment` 保留、`general` 段一字未动、元信息未落盘、**无 `.tmp` 残留**、重新装载后参数与内存里一致（往返）；
+8. `stop()` 自己回写（不显式调 `hot_save_now()`，模拟真实退出路径），回写后 `dirty` 清零；
+9. 内联配置 `hot_save_now()` 明确失败（`err` 含"无法回写"）；
+10. 绘制线程与热更线程并发 300 次：全部成功、元素数不撕裂。
+
+**踩到的两个点**（已写进 README §11.4 / INTERVIEW §4.28）：① 回写时旧段的 `_comment` 会带进新段，所以"往返比较"要先剔掉注释字段；② `nlohmann::json` 对象按 key 排序，回写会把整份文件重排（值不变、格式变）→ 只在 `dirty()` 时写。
 
 
 

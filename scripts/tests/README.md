@@ -9,11 +9,12 @@
 | --- | --- | --- | --- | --- |
 | `run_t1_zlm_rtsp_key.sh` | T1：`rtsp://` URL 生成与 ZLMediaKit `MediaInfo::key` 一致性（`vhost/app/stream` 拼接规则） | 18 | 需 ZLM 库（`3rdparty`） | TESTLOG §5.5 |
 | `run_t2_node_config.sh` | T2：`node.json` 解析 + 校验（缺字段 / 类型错 / 重复 channel / 端口冲突 / fps=0） | 53 | 无 | TESTLOG §5.6 |
-| `run_t3_node_json.sh` | T3：`config/node.json` v1 全量自检（JSON 语法 + `ffprobe` 探测素材分辨率/帧率/编码，缺失则跳过实测比对） | 104 | `ffprobe`（可选） | TESTLOG §5.7 |
+| `run_t3_node_json.sh` | T3：`config/node.json` v1 全量自检（JSON 语法 + `include` 展开外置段（B2 段）+ `ffprobe` 探测素材分辨率/帧率/编码，缺失则跳过实测比对） | 116 | `ffprobe`（可选） | TESTLOG §5.7 / §5.35 |
 | `run_t5_builder.sh` | T5：`NodeFactory` 按 `type` 造节点 + `PipelineBuilder` 按配置建链路（**只 build 不 start**） | 64 | 无 | TESTLOG §5.8 |
 | `run_t6_comm.sh` | T6：通信层 —— `CommManager` 工厂/命名/查表、UDP 本机回环（server 记住对端回包）、Start/Stop 幂等、MQTT pub/sub 回环（**需要 `127.0.0.1:1883` 有 broker，没有则 SKIP**） | 43 | 无（MQTT 分支需要 broker） | TESTLOG §5.21 |
 | `run_t7_upgrade.sh` | T7：升级库 —— 状态码/清单/semver/兼容性/SHA-256/**真 Ed25519 验签**（脚本现生成密钥对）/槽位原子性/取数/RTSP 探活 + `evs_upgrade` 一次性动作（`--status`/`--check`/`--verify`/`--apply --dry-run`/`--rollback`/退出码） | 146 + 13 | 无（`openssl` 命令；不碰 /opt、不联网、不需要 root） | TESTLOG §5.25 |
-| `run_t8_deps.sh` | T8：**依赖守卫（库边界断言）** —— `libcommon_api.so` 不带 MPP（无 `DT_NEEDED`、无未定义 `mpp_*`、不定义 `FrameMemAlloc`）；`libframe_pool_api.so` 导出 5 个 `FrameMem*` 且（rk3588）带 MPP；`libcomm_api.so` 不链 frame_pool；`libpipeline_api.so` 必须链；`evs_comm`/`evs_upgrade` 的 `ldd` 递归不含 MPP/FFmpeg/ZLM/frame_pool；`evs_media` 必须含 frame_pool + mpp（另检 `ldd` 的 `not found`） | 12 | 无（纯 `readelf`/`nm`/`ldd`，需先 `make`） | TESTLOG §5.34 |
+| `run_t8_deps.sh` | T8：**依赖守卫（库边界断言）** —— `libcommon_api.so` 不带 MPP（无 `DT_NEEDED`、无未定义 `mpp_*`、不定义 `FrameMemAlloc`）**且不带 librga**；`libframe_pool_api.so` 导出 6 个 `FrameMem*` 且（rk3588）带 MPP；`libcomm_api.so` 不链 frame_pool；`libpipeline_api.so` 必须链；`evs_comm`/`evs_upgrade` 的 `ldd` 递归不含 MPP/FFmpeg/ZLM/frame_pool/**librga**；`evs_media` 必须含 frame_pool + mpp（另检 `ldd` 的 `not found`） | 13 | 无（纯 `readelf`/`nm`/`ldd`，需先 `make`） | TESTLOG §5.34 / §5.35 |
+| `run_t9_osd.sh` | T9：`OsdNode` 声明式叠加节点 —— `ParseConfig` 段级校验（空串/坏 JSON/缺 `osd` 段/类型错）、字体与 engine 段、元素通用字段（`color` 三种写法 + BT.601 换算、`alpha`/`thickness`/`filled` 边界、元素数上限）、五类元素（`text`/`box`/`crosshair`/`track`/`pip` 的必填与范围，PiP 1:1 约束）、节点行为（非法配置→关闭透传、合法→启用、`enable=false` 零触碰）、工厂注册（`create(3,"osd")`→`osd3`）、像素基元（`pre::FrameDrawer` 的 draw_box/blit 数值断言）、接线（`draw_once()`：`enable=false` 全帧 `memcmp` 0 差异、五类元素落像素、PiP 逐像素一致、源越界不改帧、非 NV12 返回 false、缺字体只跳文字）、PiP 后端（RGA 与 CPU 结果 `memcmp` 相同、`fd<0` 不冒充硬件）、**S6 参数对象 M 段**（`hot_*` 三种 selector / 颜色逐分量 / 非法 patch 原子回滚 / 回写"注释保留 + 其它段不动 + 无 `.tmp` + 往返一致" / `stop()` 自动回写 / 并发 300 次不撕裂） | 256 | 无（纯解析 + 内存帧，不起线程/不需要字体文件/不碰硬件） | TESTLOG §5.35 · §5.36 · §5.37 · §5.39 · §5.41 |
 
 配套文件：
 
@@ -22,7 +23,8 @@ scripts/tests/
 ├── t1_zlm_rtsp_key.cpp  t2_node_config.cpp  t3_node_json.cpp  t5_builder.cpp   ← 断言用 C++（各自链接被测库）
 ├── t6_comm.cpp                                                              ← T6：链 comm_api（由 src/comm/CMakeLists.txt 定义 test_comm 目标）
 ├── t7_upgrade.cpp                                                           ← T7：链 upgrade_api（由 src/upgrade/CMakeLists.txt 定义 test_upgrade 目标）
-├── run_t1_zlm_rtsp_key.sh  run_t2_node_config.sh  run_t3_node_json.sh  run_t5_builder.sh  run_t6_comm.sh  run_t7_upgrade.sh  run_t8_deps.sh
+├── t9_osd.cpp                                                               ← T9：链 pipeline_api（由 src/pipeline/CMakeLists.txt 定义 test_osd 目标）
+├── run_t1_zlm_rtsp_key.sh  run_t2_node_config.sh  run_t3_node_json.sh  run_t5_builder.sh  run_t6_comm.sh  run_t7_upgrade.sh  run_t8_deps.sh  run_t9_osd.sh
 └── fixtures/            ← T2/T3 的输入样例（正向 1 个 + 反向 6 个）
     ├── node_v1_ok_ref.json           正向基线
     ├── node_v1_missing_type.json     缺 type → 应报错
@@ -53,11 +55,15 @@ OUT_DIR=/tmp/t3 bash scripts/tests/run_t3_node_json.sh
 
 ## 3. 已知不一致（必须知道，别被误导）
 
-T1/T2/T3/T5 四个脚本都**硬编码历史构建目录 `build/`**（`cmake --build build`、`-L build/lib`、`-rpath "$ROOT/build/lib"`），而仓库默认构建目录已改为 `out/`。
+**已修**：`run_t2_node_config.sh` / `run_t3_node_json.sh` 于 2026-12-02 改为 `BUILD="${BUILD:-out}"`（默认 `out/lib`）。原因见下方「假绿灯」，记录见 TESTLOG §5.38。
+
+**仍待办**：`run_t1_zlm_rtsp_key.sh` / `run_t5_*.sh` 还硬编码历史构建目录 `build/`（`cmake --build build`、`-L build/lib`、`-rpath "$ROOT/build/lib"`），而仓库默认构建目录是 `out/`。
 
 - 后果：全新 clone 后直接跑会失败（`build/lib` 不存在）。
 - 临时办法：先 `cmake -S . -B build && cmake --build build -j"$(nproc)"` 造出 `build/`，再跑脚本。
-- 正确做法（待办）：脚本内统一成 `BUILD_DIR="${BUILD_DIR:-out}"` 并替换 `build` 字样，属独立小任务，改完需重跑四套并更新 TESTLOG。
+- 正确做法（待办）：脚本内统一成 `BUILD_DIR="${BUILD_DIR:-out}"` 并替换 `build` 字样，属独立小任务，改完需重跑并更新 TESTLOG。
+
+> ⚠️ **假绿灯（2026-12-02 实际踩到）**：`build/` 是**旧**构建树，里面的 `libcommon_api.so` 是几周前的产物。T3 当时硬编码 `-L build/lib`，于是「源码已改、自检仍按旧行为跑」——新增的 8 条 include 断言全 FAIL，而真程序 `out/bin/evs_media` 行为完全正确。**判定原则**：验收脚本必须链接**正在构建的目录**（默认 `out/`），跑之前先 `make`。反查手法：`ldd $OUT_DIR/t2_node_config | grep common_api` 看 rpath 指到哪。
 
 **例外**：`run_t6_comm.sh`（2026-11-14）与 `run_t7_upgrade.sh` / `run_t8_deps.sh`（2026-11-15/11-30）已按新约定写成 `BUILD="${BUILD:-out}"`，不需要造 `build/`。
 

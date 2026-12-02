@@ -8,9 +8,9 @@
 | 能力 | 入口 | 状态 |
 | --- | --- | --- |
 | 像素格式互转（NV12 / YUV422P / YUV420P / BGR888） | `FrameConverter` | 校验+分派+同格式深拷贝已实现；7 个转换对是 TODO（返回 `ERR_NOT_IMPL`） |
-| 画框（空心/实心）、贴图（MASK8 / RGBA / BGRA + alpha） | `FrameDrawer` | `locate_pixel` / `rgb_to_yuv` 已实现；像素写入是 TODO |
-| 截图（帧深拷贝 + 24bit BMP 落盘） | `FrameDrawer::snapshot` / `save_snapshot` | TODO |
-| OSD 字符叠加（UTF-8、换行、测量、底条） | `OsdRenderer` | 上层逻辑已实现；底下的 `blit` 是 TODO |
+| 画框（空心/实心/半透明）、贴图（MASK8 / RGBA / BGRA + alpha） | `FrameDrawer` | **已实现**（S2，2026-12-02）：`draw_box` / `blit` / `fill_span` + `put_pixel` / `put_chroma`；越界裁剪、YUV420P/YUV422P/BGR888 目标分支；验收 `scripts/tests/run_t9_osd.sh` 的 J 段 47 项 |
+| 截图（帧深拷贝 + 24bit BMP 落盘） | `FrameDrawer::snapshot` / `save_snapshot` | TODO（返回 `ERR_NOT_IMPL`） |
+| OSD 字符叠加（UTF-8、换行、测量、底条） | `OsdRenderer` | 上层逻辑已实现；底下的 `blit` 已实现（S2），字形来源待接（S3） |
 | 内置点阵字体（零第三方依赖） | `BitmapGlyphSource` | 已实现（`.evsfont` 解析/取字形） |
 | FreeType 矢量字体（可选） | `FreeTypeGlyphSource` | 编译开关 `BUILD_FREETYPE_OSD`，默认 OFF；实现是 TODO |
 | 门面：一帧进 → 转码+叠加 → 一帧出 | `ImagePreprocessor::process` | 流程已实现；依赖上面各层补齐 |
@@ -60,15 +60,20 @@ if (proc.open(cfg) != pre::PreStatus::OK) { /* 记日志并失败退出，别硬
 ## 5. 建议的实现顺序
 
 1. `FrameConverter`：先 NV12 ↔ YUV422P（本项目主需求），再 NV12 ↔ YUV420P，最后 BGR888 两个方向。
-2. `FrameDrawer::fill_span` / `blend_pixel`（`locate_pixel` 已给好色度定位）。
-3. `FrameDrawer::draw_box` → `blit` → `snapshot` → `save_snapshot`。
+2. ~~`FrameDrawer::fill_span` / `blend_pixel`~~ / ~~`draw_box` → `blit`~~：**已完成（S2，2026-12-02）**，
+   现为 `fill_span` / `put_pixel` / `put_chroma` / `draw_box` / `blit`；验收 T9 J 段 47 项。
+3. `snapshot` → `save_snapshot`（仍未实现，返回 `ERR_NOT_IMPL`）。
 4. `FreeTypeGlyphSource`（等 `install/` 里备好 freetype，再 `cmake -DBUILD_FREETYPE_OSD=ON`）。
 
 ## 6. 已验证 / 未验证
 
 - 已验证（`cmake --build build -j8` + 临时测试程序）：编译零告警、支持矩阵、布局计算、
   同格式深拷贝、EVSF 字库解析、文本测量、`open()` 配置校验、未实现分支返回 `ERR_NOT_IMPL`。
-- 未验证：任何像素级结果（因为实现为空），以及接真实采集帧的效果。
+- **已验证（像素级，S2，2026-12-02）**：`FrameDrawer::draw_box` / `blit` / `fill_span` ——
+  `scripts/tests/run_t9_osd.sh` 的 J 段 47 项断言（实心/空心/半透明、越界裁剪、`alpha=0/128/255`、
+  MASK8 最近邻、RGBA 源 alpha、BGR888 通道序、YUV420P 三平面、320×180 整帧 0.13 ms）。
+- 未验证：`FrameConverter` 的 7 个转换对、`snapshot` / `save_snapshot`（仍是 `ERR_NOT_IMPL`），
+  以及接真实采集帧的端到端效果（节点 `draw_frame()` 还没调用 S2 原语）。
 
 ## 7. 两个已知坑（改实现前必读）
 

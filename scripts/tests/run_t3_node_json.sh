@@ -61,10 +61,13 @@ PY
 )"
 
 echo "== 3/4 编译验收程序 =="
+# 链接目录默认取 out/lib（2026-11-12 起默认构建目录 = out/；build/ 是历史目录，
+# 用旧目录会链接到过期的 libcommon_api.so，出现"代码改了、自检还是老行为"的假绿灯）
+LIB_DIR="${LIB_DIR:-$ROOT/out/lib}"
 g++ -std=c++14 -O2 "scripts/tests/t3_node_json.cpp" \
     -I src/common -I src/common/configmgr \
-    -L build/lib -lcommon_api \
-    -Wl,-rpath,"$ROOT/build/lib" \
+    -L "$LIB_DIR" -lcommon_api \
+    -Wl,-rpath,"$LIB_DIR" \
     -lpthread \
     -o "$OUT_DIR/t3_node_json"
 

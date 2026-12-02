@@ -85,6 +85,17 @@ struct FrameBuffer
   }
 
   // ==========================================
+  // 硬件块（RGA / VPU）引用本帧内存用的 dma-buf fd
+  //
+  //   Allocate()   → 有 fd（rk3588: MPP DRM 缓冲），RGA 可零拷贝操作
+  //   BindMemory() → 无 native，返回 -1（外部内存是谁分配的不归我们管）
+  //   堆模式       → 返回 -1（普通 malloc 内存没有 dma-buf）
+  //
+  // 语义：**借用**，不转移所有权；不要 close() 它 —— 生命周期跟着 native 句柄。
+  // ==========================================
+  int fd() const { return pool::FrameMemFd(native); }
+
+  // ==========================================
   // 方法 2：绑定外部传入的物理内存
   // ==========================================
   bool BindMemory(uint8_t *base_ptr, int w, int h, PixelFormat format, int align = 1)

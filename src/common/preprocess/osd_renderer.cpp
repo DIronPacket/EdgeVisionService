@@ -114,6 +114,7 @@ PreStatus OsdRenderer::draw_text(FrameBuffer &dst, const std::string &text, int 
       bg.color = style.bg_color;
       bg.thickness = 0;
       bg.filled = true;
+      bg.alpha = style.bg_alpha;
 
       PreStatus st = drawer_.draw_box(dst, bg);
       if (st != PreStatus::OK)
@@ -146,7 +147,9 @@ PreStatus OsdRenderer::draw_banner(FrameBuffer &dst, const std::string &text, in
 
   const int scale = (style.scale > 0) ? style.scale : 1;
   const int pad = (style.bg_padding > 0) ? style.bg_padding : 0;
-  const int w = text_width(text) + pad * 2;
+  // 宽度必须乘 scale：text_width() 返回的是 1x 宽度，而 draw_text 内部按 scale
+  // 步进笔位置。漏乘会让 scale>1 的文本"底条比字窄一截"（右半截字压在原画面上）。
+  const int w = text_width(text) * scale + pad * 2;
   const int h = glyph_->font_height() * scale + pad * 2;
   if (w <= 0 || h <= 0)
     return PreStatus::ERR_INVALID_ARG;
@@ -156,6 +159,7 @@ PreStatus OsdRenderer::draw_banner(FrameBuffer &dst, const std::string &text, in
   bg.color = style.bg_color;
   bg.thickness = 0;
   bg.filled = true;
+  bg.alpha = style.bg_alpha;
 
   PreStatus st = drawer_.draw_box(dst, bg);
   if (st != PreStatus::OK)

@@ -45,7 +45,7 @@ src/
 │   ├── pipeline_node.{h,cpp}      节点基类：线程 + 输入/输出队列 + link_to
 │   ├── node_factory.{h,cpp}       type 字符串 → 节点实例（注册表，未知 type 返回 nullptr）
 │   ├── pipeline_builder.{h,cpp}   配置 → 已连线链路；拓扑校验 R1~R5；start_all 倒序 / stop_all 正序
-│   └── module_vi / module_vpss / module_push / module_print   四个具体节点（目录与源文件同名：`module_vi/module_vi.cpp`）
+│   └── module_vi / module_vpss / module_push / module_print / module_record / module_osd   六个具体节点（目录与源文件同名：`module_vi/module_vi.cpp`）
 ├── platform/               平台层：抽象接口 + 按平台选实现
 │   ├── include/            capture/decoder/encoder/processor_interface.h（纯虚接口，上层只认这些）
 │   ├── capture/            capture_factory + v4l2_source（dev:）/ ffmpeg_source（file:/rtsp://…）/ desktop_source（空）

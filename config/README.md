@@ -8,6 +8,7 @@
 | 文件 | 是否入库 | 作用 |
 | --- | --- | --- |
 | `node.json` | ✅ | **主配置（v1）**：`global` 进程级资源 + `pipelines[]` 多链路（当前 ch0 摄像头 + ch1~ch3 三个 mp4） |
+| `osd.json` | ✅ | **OSD 节点的配置**（2026-12-02 起从 `node.json` 外置）：顶层 `general`（通用通道参数）+ `channels["<id>"]`（通道专属，**整段替换** general）。由 `node.json` 里的 `{"include": "osd.json"}` 引用，见 §5.6 |
 | `push.json` | ✅ | **兼容配置（v0）**：单链路 `vi → push(rtsp) → print`，`node.json` 不存在或被显式指定时才用 |
 | `comm.json` | ✅ | **通信进程（`evs_comm`）的通道配置**：`channels[]`（`type` udp/mqtt · `role` server/client · `host`/`port`/`topic` …）。媒体进程不读它（见 §11） |
 | `mosquitto.conf` | ✅ | **设备侧 MQTT broker 配置**（`make run-broker` / `evs-broker.service` 用）：`listener 1883 0.0.0.0`、首期匿名、`persistence false`、`max_packet_size 1 MiB`；不带 `-c` 时 mosquitto 2.x 只监听 127.0.0.1（见 §12） |
@@ -135,6 +136,53 @@
 | `min_free_mem_percent` / `min_free_mem_mb` | int | 内存水位（`/proc/meminfo`，1 s 缓存）：低于阈值跳过写入，避免拖垮整机 |
 
 > 写盘统一 `.tmp` + `fsync`（文件与目录）+ 原子 `rename`：掉电最多丢当前分片，不会留半个可播文件。三种格式都只由 `module_record.cpp` 碰，`libav*` 只在 `mp4_muxer.cpp`（FFmpeg 头必须 `extern "C"`，见 BUG_CASES B15）。
+
+### 5.6 `osd`（叠加，可选）
+
+当前 ch0、ch1 各配了一个。字段全集 / 元素类型 / 校验口径见 `src/pipeline/module_osd/README.md` §2；
+这里只记位置规则与两句易错点：
+
+- **必须在 `push` 之前**（push 编码的是叠加之后的画面；顺序错了要等出片才发现）；
+- 配置通常**不写在本文件**，而是 `{"include": "osd.json"}`（见 §5.7）——因为 OSD 参数按分辨率不同，
+  需要「通用通道参数 + 通道专属覆盖」两层。
+- 当前内容（`config/osd.json`）：`channels["0"]` = text(`CAM0 1920x1080`) + crosshair + **pip**（右下 640×360，白框 2px，
+  S5 起；同帧自搬运，**元素顺序在文字之后 → 右下那份带左上文字，目视一眼即可确认生效**）；
+  `general` = text(`EVS`) + crosshair + box（ch1~ch3，1024×576）。改 PiP 只动 `channels["0"].elements` 里那条，
+  走硬件还是 CPU 看启动日志 `[OsdNode] PiP 后端: rga|cpu`，实测数据见 TESTLOG §5.40。
+
+**运行期热更 + 关机回写（S6，2026-12-02）**：`osd` 把本段抽成**参数对象**（`OsdParams`），
+外部指令可以改 `enable` / 单个元素 `enable` / 颜色 / 几何 / `font` / `engine`，**下一个取到快照的
+帧**就生效；进程 `stop()` 时把这**一段**（不是整份别的段）原子写回 `osd.json` 的原位。
+口径三条（详见 `src/pipeline/module_osd/README.md` §11）：
+
+- 元素可写 `"id"`（如 `"title"` / `"center"` / `"pip"`），热更按 id / 类型名 / 自动 id 寻址；
+- 回写**只在真被改过时**发生（没热更过的进程不动文件、不改 mtime）；`_comment` 会保留；
+- 内联写的 osd 配置（没走 `include`）**不能回写**，节点会明确报错（不猜 `node.json` 的哪一段）。
+
+### 5.7 `include`（节点配置外置，2026-12-02）
+
+任意节点的 `config` 都可以**只写一个 `include`**，把配置放到单独文件里：
+
+```json
+{ "type": "osd", "name": "osd", "config": { "include": "osd.json" } }
+```
+
+规则（实现：`src/common/configmgr/node_config_manager.cpp` 的 `ExpandInclude()`）：
+
+| 项 | 口径 |
+| --- | --- |
+| 路径 | 相对**主配置文件所在目录**解析（`node.json` 在 `config/` → `"osd.json"` 就是 `config/osd.json`）；与启动时的 cwd 无关，所以 `out/` 里跑 `../config/node.json` 与仓库根跑等价 |
+| 独占 | `include` 必须是**该段唯一的配置键**（`_comment` 除外）。与其它键混写直接拒绝：不允许"一半内联一半外置"的隐式覆盖 |
+| 外部文件形态 1 | 普通对象 = 整个作为该节点配置（等价于内联） |
+| 外部文件形态 2 | `{ "general": {...}, "channels": { "<id>": {...} } }`：按**该节点所属 `channel`** 选 → `channels[id]` 命中就**整段用它**（不与 `general` 合并），未命中用 `general`，两者都没有 → `{}`（节点回落到自己的默认值，如 osd 的 `enable=false`） |
+| 嵌套 | **不支持**嵌套 `include`（外部文件里再写 `include` 一样拒） |
+| `${...}` 引用 | 外部文件里的引用按**该文件的根**展开（不是 `node.json` 的根） |
+| 可观测 | 加载时打印 `[configmgr] 节点 <where> 的配置来自外部文件 <path> ← <general|channels["N"]>` |
+
+为什么按"**整段替换**"而不是"深合并"：OSD 的 `elements` 是绝对像素坐标，1080p 的准星套到 576p 上是错的；合并会产出"半对半错"的配置，而错误只在画面里看得出来。替换让"谁生效"只需看一条规则（README `src/pipeline/module_osd/README.md` §2）。
+
+当前消费者：`osd`（`config/osd.json`：`general` = ch1~ch3 1024x576，`channels["0"]` = ch0 1920x1080）。
+验收：`scripts/tests/run_t3_node_json.sh` B2 段（include 已展开 / 内容正确 / 元素数证明没合并）。
 
 ## 6. `push.json`（v0 兼容配置）
 

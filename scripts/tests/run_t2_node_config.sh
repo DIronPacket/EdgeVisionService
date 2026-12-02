@@ -12,13 +12,16 @@ cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$(mktemp -d)}"
 
 echo "== 1/3 构建 common_api =="
-cmake --build build --target common_api -j"$(nproc)"
+# 构建目录默认 out/（2026-11-12 起；build/ 是历史目录）。
+# ★ 用 build/ 会链接到**过期的** libcommon_api.so：源码改了、自检还是老行为（假绿灯，见 TESTLOG §5.38）。
+BUILD="${BUILD:-out}"
+cmake --build "$BUILD" --target common_api -j"$(nproc)"
 
 echo "== 2/3 编译验收程序 =="
 g++ -std=c++14 -O2 "scripts/tests/t2_node_config.cpp" \
     -I src/common -I src/common/configmgr \
-    -L build/lib -lcommon_api \
-    -Wl,-rpath,"$ROOT/build/lib" \
+    -L "$BUILD/lib" -lcommon_api \
+    -Wl,-rpath,"$ROOT/$BUILD/lib" \
     -lpthread \
     -o "$OUT_DIR/t2_node_config"
 

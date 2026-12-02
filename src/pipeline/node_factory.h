@@ -61,7 +61,7 @@ private:
   NodeFactory(const NodeFactory &);
   NodeFactory &operator=(const NodeFactory &);
 
-  // 内置五类节点：vi / vpss / push / print / record
+  // 内置六类节点：vi / vpss / push / print / record / osd
   void register_builtin();
 
   mutable std::mutex mtx_;

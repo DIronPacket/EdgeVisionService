@@ -12,7 +12,8 @@
 | **进程形态** | **三个进程 + 一个兼容壳**（2026-11-14 拆分 + 2026-11-15 加升级）：`evs_media`（媒体）/ `evs_comm`（通信）/ `evs_upgrade`（OTA 升级，**骨架**：检查/验签/取数/槽位切换已实现，解包与 `systemctl` 仍是桩）/ `EdgeVisionService`（旧名字，与 `evs_media` 共用同一份 `media_service` 逻辑；**该 target 已在 `45466ae` 注释掉，`make` 不再重建，`out/bin/EdgeVisionService` 为旧产物**） |
 | **通信** | `src/comm/` = `libcomm_api.so`：`CommBase` + `UdpComm` / `MqttComm` + 全局 `CommManager`，`scripts/tests/run_t6_comm.sh` 43 项断言。**媒体进程尚未接总线**（不建通道、不上报 `media/evt/*`）；`libcomm_api.so` 不链帧内存池 / MPP（T8 守卫） |
 | **升级（OTA）** | `src/upgrade/` = `libupgrade_api.so`（清单解析 / semver 兼容判定 / SHA-256 + Ed25519 验签 / file·http 取数 / releases·current·previous 槽位原子切换 / RTSP + TCP 探活）+ `evs_upgrade` 进程，`scripts/tests/run_t7_upgrade.sh` 146 单元 + 13 CLI。**仍是桩**（`E_NOTIMPL`，不假装成功）：解包、逐文件校验、`systemctl`、ffprobe 帧率、旧版本清理、掉电轮转恢复；`libupgrade_api.so` 同样不链 MPP（T8 守卫） |
-| **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**媒体与通信两进程之间还没有消息路由**；升级的解包与 `systemctl` 未实现 |
+| **叠加（OSD）** | `src/pipeline/module_osd/` = 声明式叠加节点（`text` / `box` / `crosshair` / `track` / `pip`，配置里写"画什么"），在 `push` 之前原地改 NV12；配置外置 `config/osd.json`（`general` + `channels["<id>"]` **整段替换**）；PiP 走 RGA 两段式（`imcrop` → 私有缓冲 → `improcess`，框宽 < 68 回退 CPU），文字 / 框 / 十字全 CPU 直写 NV12（板端 `imrectangle` / `imblend`→NV12 均 EIO）。**S6 起带参数对象 `OsdParams`**：运行期 `hot_*` 热更（写时复制快照，绘制线程看不到半份配置）+ `stop()` 时原子回写该段（`.tmp` + fsync + rename，只写 dirty，保留 `_comment`）；`scripts/tests/run_t9_osd.sh` **256 项**。★ **通信入口未接**：`evs_comm` 侧还没有 OSD 命令，`hot_apply_patch()` 等接口已就绪 |
+| **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**媒体与通信两进程之间还没有消息路由**（含 OSD 热更指令）；升级的解包与 `systemctl` 未实现 |
 | **P0 现状** | 共 14 项：已修 10 项、核实假阳性 1 项（P0-5）、剩 3 项（P0-1 / P0-8 / P0-10 残余）。明细见 [docs/STATUS.md](docs/STATUS.md) |
 
 ## 2. 30 秒跑起来
@@ -34,7 +35,7 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 - **退出码 130 ≠ 崩溃**：`make run-*` 里 Ctrl+C 的 SIGINT 会同时打到 make，所以 **make 自身返回 130**，程序仍是 0（尾部有 `进程正常退出`）。要看程序的 rc 用 `bash scripts/run/out/start.sh` 或 `(cd out && ./bin/evs_media ../config/node.json)`。2026-11-14 起运行配方末尾加了 `exec`，**关程序后不会再出现 `make: *** [Makefile:…] Interrupt` 那一行**。
 - **ZLM 日志太吵**：2026-11-15 起默认只留 **error**（启动时仍有 14 行 `Load codec: …`，那是库静态初始化打的，压不掉）；排查时 `EVS_ZLM_LOG_LEVEL=2 make run-media` 临时放开，级别表与实测见 [docs/ops/COMMANDS.md](docs/ops/COMMANDS.md) §2.6。
 - **播放**：`ffplay rtsp://<板端IP>:8550/live/ch0`（每路 `ch0`~`ch3`）。
-- **自检**：`bash scripts/tests/run_t6_comm.sh`（43 项）/ `bash scripts/tests/run_t7_upgrade.sh`（146 单元 + 13 CLI）/ `bash scripts/tests/run_t8_deps.sh`（12 条库边界断言，需先 `make`；其余见 [scripts/tests/README.md](scripts/tests/README.md)）。
+- **自检**：`bash scripts/tests/run_t6_comm.sh`（43 项）/ `bash scripts/tests/run_t7_upgrade.sh`（146 单元 + 13 CLI）/ `bash scripts/tests/run_t8_deps.sh`（13 条库边界断言）/ `bash scripts/tests/run_t9_osd.sh`（256 项 OSD：解析 / 像素 / 接线 / PiP / 参数对象热更与回写）；都需先 `make`，其余见 [scripts/tests/README.md](scripts/tests/README.md)。
 - 命令细节、实测输出与踩坑：**[docs/ops/COMMANDS.md](docs/ops/COMMANDS.md)** §1 构建 / §2 运行 / §3 内存 / §11 崩溃 / §12 自启。
 
 ## 3. README 索引（每个目录一篇，改哪块先看哪篇）
@@ -45,10 +46,11 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 | `src/` | [src/README.md](src/README.md) | 编译出什么、每层职责、帧怎么流动、改哪类需求去哪个目录 |
 | `src/comm/` | [src/comm/README.md](src/comm/README.md) | 通信层：server/client 语义、回调三条硬约束、已知限制 |
 | `src/common/preprocess/` | [README.md](src/common/preprocess/README.md) | 预处理框架：能力边界、怎么调、哪里还没实现 |
-| `config/` | [config/README.md](config/README.md) | `node.json`（v1 多链路）/ `push.json`（v0）/ `comm.json` 每个字段 |
+| `src/pipeline/module_osd/` | [README.md](src/pipeline/module_osd/README.md) | 叠加节点：配置形状、五类元素、像素基元、PiP 后端、`hot_*` 热更与关机回写 |
+| `config/` | [config/README.md](config/README.md) | `node.json`（v1 多链路）/ `osd.json`（叠加元素，支持 `general` + 按通道，S6 起可热更回写）/ `push.json`（v0）/ `comm.json` / `upgrade.json` / `mosquitto.conf` 每个字段 |
 | `cmake/` | [cmake/README.md](cmake/README.md) | `Find*.cmake` 查找策略、`TARGET_PLATFORM` 判定、交叉编译工具链 |
 | `scripts/` | [scripts/README.md](scripts/README.md) | 脚本总览（约定：一律从仓库根执行） |
-| `scripts/tests/` | [README.md](scripts/tests/README.md) | 七套回归脚本清单（T1 / T2 / T3 / T5 / T6 / T7 / T8，共 453 项断言：282 + T7 的 146 单元 + 13 CLI + T8 的 12 条库边界断言） |
+| `scripts/tests/` | [README.md](scripts/tests/README.md) | 八套回归脚本清单（T1 / T2 / T3 / T5 / T6 / T7 / T8 / T9，共 **722** 项断言：294 + T7 的 146 单元 + 13 CLI + T8 的 13 条库边界断言 + T9 的 256 项 OSD） |
 | `scripts/coredump/` | [README.md](scripts/coredump/README.md) | 崩溃现场采集与解析（core 命名、符号化、gcore） |
 | `scripts/run/` | [README.md](scripts/run/README.md) | `out/` 与 `build/` 两个同名 `start.sh` + `run-all.sh`（三进程一键起停） |
 | `scripts/deploy/` | [README.md](scripts/deploy/README.md) | broker + 三进程开机自启：`evs.target` + broker/media/comm/upgrade/rollback 六个 unit + `install.sh` |
@@ -80,6 +82,6 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 1. **ffplay**：ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay -framedrop -x 1280 -y 720 rtsp://192.168.1.101:8550/live/ch0
 ---
 
-最后更新：2026-11-30（对齐 `14c00ab`：帧内存池拆库 `frame_pool_api` + T8 依赖守卫；三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
-适用分支：`rk3588` · 代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30；其上为 `docs:` 回写（HEAD 用 `git log -1` 查）· 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· 再前校准点 `45466ae` = 注释掉兼容壳 target + `config/2.mp4` 入库
+最后更新：2026-12-02（**OSD S0–S6**：S6 = `OsdParams` 参数对象 + 运行期 `hot_*` 热更 + `stop()` 原子回写 `config/osd.json`；S0–S5 = 五类元素 / 像素基元 / 文字 / 接线 / PiP RGA 两段式；T9 256 项。其余：三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
+适用分支：`rk3588` · 代码校准点 = 本笔 `feat(osd)`（OSD S0–S6，2026-12-02；hash 用 `git log -1` 查），前一代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30· 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· 再前校准点 `45466ae` = 注释掉兼容壳 target + `config/2.mp4` 入库
 

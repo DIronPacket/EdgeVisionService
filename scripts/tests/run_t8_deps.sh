@@ -77,13 +77,13 @@ if [ -f "${LIB_DIR}/libframe_pool_api.so" ]; then
   ok "4. libframe_pool_api.so 存在"
 
   MISSING=""
-  for sym in FrameMemAlloc FrameMemFree FrameMemDeinit FrameMemIsMpp FrameMemUsage; do
+  for sym in FrameMemAlloc FrameMemFree FrameMemDeinit FrameMemIsMpp FrameMemUsage FrameMemFd; do
     nm -D --defined-only "${LIB_DIR}/libframe_pool_api.so" 2>/dev/null | grep -q "${sym}" || MISSING="${MISSING} ${sym}"
   done
   if [ -n "$MISSING" ]; then
     bad "5. libframe_pool_api.so 缺少符号:${MISSING}"
   else
-    ok "5. libframe_pool_api.so 导出 FrameMemAlloc/Free/Deinit/IsMpp/Usage"
+    ok "5. libframe_pool_api.so 导出 FrameMemAlloc/Free/Deinit/IsMpp/Usage/Fd"
   fi
 
   HAS_MPP=0
@@ -179,12 +179,22 @@ check_bin_present() { # $1=bin 名 $2=编号前缀 $3=描述 $4=应出现的库�
   fi
 }
 
-HEAVY='librockchip_mpp|libframe_pool_api|libavcodec|libavformat|libavutil|libmk_api'
+HEAVY='librockchip_mpp|libframe_pool_api|libavcodec|libavformat|libavutil|libmk_api|librga'
 
 check_bin_absent  "evs_comm"    "9. "  "MPP/FFmpeg/ZLM/frame_pool"    "$HEAVY"
 check_bin_absent  "evs_upgrade" "10."  "MPP/FFmpeg/ZLM/frame_pool"    "$HEAVY"
 check_bin_present "evs_media"   "11."  "libframe_pool_api（帧内存池）" 'libframe_pool_api'
 check_bin_present "evs_media"   "12."  "librockchip_mpp"              'librockchip_mpp'
+
+# ---------------------------------------------------------------- 断言 13
+# 硬件 2D 通路（RGA）只允许出现在 pipeline_api（module_osd）后面。
+# 曾经把 frame_mem.cpp 放进 common_api 让所有人加载 MPP，RGA 是同一类错误：
+# 一旦 common_api DT_NEEDED librga，evs_comm / evs_upgrade 也会白白加载它。
+if readelf -d "${LIB_DIR}/libcommon_api.so" 2>/dev/null | grep -q 'Shared library: \[librga'; then
+  bad "13. libcommon_api.so 不应 DT_NEEDED librga（硬件 2D 通路属于 pipeline_api/module_osd）"
+else
+  ok "13. libcommon_api.so 无 librga 的 DT_NEEDED"
+fi
 
 # ---------------------------------------------------------------- 汇总
 echo "----------------------------------------"

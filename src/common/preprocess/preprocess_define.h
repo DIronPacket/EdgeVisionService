@@ -115,6 +115,8 @@ struct BoxStyle
   YuvColor color;                   // 颜色（YUV 直通）
   int thickness = 2;                // 边框线宽（像素）；filled=true 时忽略
   bool filled = false;              // true=实心填充（可做隐私遮挡），false=只画边框
+  uint8_t alpha = 255;              // 整体不透明度：255=直接覆盖；<255 走 YUV 线性混合
+                                    // （2026-12-02 S2 新增：OSD 的半透明遮挡块/淡化边框要用）
 };
 
 // 文字样式
@@ -123,6 +125,7 @@ struct TextStyle
   YuvColor color;                   // 字形颜色
   YuvColor bg_color = YuvColor(16, 128, 128); // 背景色，仅 draw_bg=true 时生效（默认黑）
   bool draw_bg = false;             // 是否绘制文字背景块（提高暗背景下的可读性）
+  uint8_t bg_alpha = 255;           // 背景块不透明度：128 ≈ 半透明黑，暗背景下更好读
   uint8_t alpha = 255;              // 整体不透明度：0=全透明 255=不透明
   int bg_padding = 4;               // 背景块相对文字外扩的像素数
   int scale = 1;                    // 整数字形放大倍数（点阵字按最近邻放大，1=原始大小）

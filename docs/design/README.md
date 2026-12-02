@@ -3,7 +3,7 @@
 > 这个目录回答「**以后怎么做、为什么这么选**」，**不描述现状**。
 > 现状看 [../STATUS.md](../STATUS.md)，架构看 [../ARCHITECTURE.md](../ARCHITECTURE.md)，落地证据看 [../history/TESTLOG.md](../history/TESTLOG.md)。
 
-## 1. 五篇文档
+## 1. 六篇文档
 
 | 文档 | 状态 | 一句话 | 落地程度 |
 | --- | --- | --- | --- |
@@ -12,8 +12,9 @@
 | [DESIGN_PROCESS_SPLIT.md](DESIGN_PROCESS_SPLIT.md) | 部分落地（2026-11-14/15/30） | 单进程 → 媒体 / 通信 / 升级 三进程 + 共享 `libcomm_api`（MQTT） | 媒体/通信进程、`comm_api`、升级骨架、**设备侧 broker（`config/mosquitto.conf` + `evs-broker.service` + `make run-broker`）**均已落地；命令路由、跨进程联调未做（设计稿见 DESIGN_IPC） |
 | [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md) | 骨架已落地（2026-11-15） | 应用级升级进程 `evs_upgrade`：目录 A/B + Ed25519 签名清单 + `boot_count` 自动回滚 + Docker 可行性评估 | `libupgrade_api.so` + `evs_upgrade` 可编可跑（146 单元 + 13 CLI 全 PASS）；解包 / `systemctl` / ffprobe 帧率仍为桩 |
 | [DESIGN_IPC.md](DESIGN_IPC.md) | **设计稿（2026-11-15，未落代码）** | 三进程通信分三条通道：控制面 MQTT / 同机高频 UDP 或共享内存 / 大块数据 fd 传递；含 MQTT topic 表、UDP 32 B 帧头、shm 环布局与读写算法 | 仅有 `comm_api`（UDP/MQTT）可复用；协议头、shm 环、eventfd、DMA-BUF 跨进程传递全部未实现（P1–P5） |
+| [DESIGN_OSD.md](DESIGN_OSD.md) | **S0–S6 全部落地（2026-12-02）** | 声明式叠加节点 `module_osd`：五类元素（text/box/crosshair/track/pip）由 JSON 驱动，在 `push` 之前原地改 NV12 | S0 探针 + S1 骨架 + S2 像素基元 + S3 文字排版 + S4 元素接线（`draw_once()` → `draw_frame()`）+ S5 PiP 的 RGA 两段式（`imcrop` → 私有 `pip_buf`（stride 16 对齐）→ `improcess`，失败回退 CPU）+ **S6 参数对象（运行期热更 + 关机回写 `config/osd.json`）**；T9 **256 项** + 帧级像素采样 + 录像帧 PiP 区域 0 差异；`node.json` 已 `enable=true` 且配置外置到 `config/osd.json`（`general` + `channels["<id>"]` 整段替换，见 §5.3）；两条驱动下限（rect 宽 ≥ 68、中转缓冲 stride 16 对齐）见 §2.4；热更/回写口径见 §9 |
 
-**读之前先看状态列**：把「设计提案」当成「已实现」是最常见的误读。五篇里只有 `DESIGN_MULTI_PIPELINE` 与 `DESIGN_UPGRADE`（骨架部分）被真实代码引用过；`DESIGN_IPC` 目前**一行代码都没有**。
+**读之前先看状态列**：把「设计提案」当成「已实现」是最常见的误读。六篇里 `DESIGN_MULTI_PIPELINE`、`DESIGN_UPGRADE`（骨架部分）、`DESIGN_OSD`（S0–S4）有真实代码对应；`DESIGN_IPC` 目前**一行代码都没有**。
 
 ## 2. 设计文档的写作要求
 

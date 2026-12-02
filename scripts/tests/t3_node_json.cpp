@@ -195,15 +195,62 @@ int main(int argc, char **argv)
         check(p.channel == static_cast<int>(i), tag + " channel = 数组下标");
         check(p.enable, tag + " enable = true");
     }
-    check(mgr.pipelines()[0].nodes.size() == 4, "ch0 有 4 个节点（vi/vpss/push/print）");
-    for (int i = 1; i < 4; ++i)
+    check(mgr.pipelines()[0].nodes.size() == 6,
+          "ch0 有 6 个节点（vi/vpss/osd/push/record/print）");
+    check(mgr.pipelines()[1].nodes.size() == 4, "ch1 有 4 个节点（vi/osd/push/print）");
+    for (int i = 2; i < 4; ++i)
         check(mgr.pipelines()[i].nodes.size() == 3,
               "ch" + std::to_string(i) + " 有 3 个节点（vi/push/print）");
     check(mgr.pipelines()[0].nodes[1].type == "vpss", "ch0 第 2 个节点是 vpss");
+    // osd 必须在 push 之前：push 编码的是叠加之后的画面（顺序错了要等出片才发现）
+    check(mgr.pipelines()[0].nodes[2].type == "osd", "ch0 第 3 个节点是 osd（在 push 之前）");
+    check(mgr.pipelines()[1].nodes[1].type == "osd", "ch1 第 2 个节点是 osd（在 push 之前）");
 
+    // osd 的内容不写在 node.json 里，而是 include config/osd.json：
+    // 由 configmgr 按节点 channel 展开（channel 命中 = 整段替换，不与 general 合并）。
+    std::printf("=== B2. osd 配置外部化（include + 按通道选择）===\n");
     json seg;
-    if (GetSeg(mgr.pipelines()[0].nodes[1].config_json, "vpss", seg))
-        check(seg.value("enable", true) == false, "ch0 的 vpss 当前为 enable=false（不在链路上）");
+    {
+        const NodeDesc *osd0 = FindNode(mgr.pipelines()[0], "osd");
+        check(osd0 != nullptr, "ch0 有 osd 节点");
+        if (osd0 && GetSeg(osd0->config_json, "osd", seg))
+        {
+            check(!seg.contains("include"), "ch0 osd 的 include 已展开（config_json 里没有 include）");
+            check(seg.value("enable", false) == true, "ch0 osd.enable = true（channels[\"0\"]）");
+            const std::string text0 = seg.contains("elements") && seg["elements"].is_array() &&
+                                      !seg["elements"].empty()
+                                          ? seg["elements"][0].value("text", std::string())
+                                          : std::string();
+            check(text0 == "CAM0 1920x1080",
+                  "ch0 用通道专属配置（首个元素文本 = CAM0 1920x1080，实际 \"" + text0 + "\"）");
+            // ch0 专属段当前 = text + crosshair + pip（pip 是 S5 的画中画，坐标按 1080p 写）
+            const bool elems_ok = seg["elements"].size() == 3 &&
+                                  seg["elements"][2].value("type", std::string()) == "pip";
+            check(elems_ok, "ch0 osd 元素数 = 3（text + crosshair + pip，不与 general 合并）");
+        }
+        else
+            bad("ch0 osd config_json 结构异常");
+
+        const NodeDesc *osd1 = FindNode(mgr.pipelines()[1], "osd");
+        check(osd1 != nullptr, "ch1 有 osd 节点");
+        if (osd1 && GetSeg(osd1->config_json, "osd", seg))
+        {
+            check(!seg.contains("include"), "ch1 osd 的 include 已展开");
+            check(seg.value("enable", false) == true, "ch1 osd.enable = true（走 general）");
+            const std::string text1 = seg.contains("elements") && seg["elements"].is_array() &&
+                                      !seg["elements"].empty()
+                                          ? seg["elements"][0].value("text", std::string())
+                                          : std::string();
+            check(text1 == "EVS", "ch1 用通用配置（首个元素文本 = EVS，实际 \"" + text1 + "\"）");
+            check(seg["elements"].size() == 3, "ch1 osd 元素数 = 3（general 的 text + crosshair + box）");
+        }
+        else
+            bad("ch1 osd config_json 结构异常");
+    }
+
+    json seg2;
+    if (GetSeg(mgr.pipelines()[0].nodes[1].config_json, "vpss", seg2))
+        check(seg2.value("enable", true) == false, "ch0 的 vpss 当前为 enable=false（不在链路上）");
     else
         bad("ch0 vpss config_json 结构异常");
 

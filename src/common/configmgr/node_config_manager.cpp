@@ -3,6 +3,7 @@
 #include <json.hpp>
 
 #include <cstdio>
+#include <cstdlib>   // realpath（POSIX，在 <stdlib.h> 里声明）
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -44,6 +45,28 @@ std::string Int2Str(long long v)
     std::ostringstream oss;
     oss << v;
     return oss.str();
+}
+
+// 取路径的目录部分："config/node.json" → "config"；"node.json" → ""；"/a/b" → "/a"。
+// include 的相对路径以主配置文件的目录为基准（而不是进程 cwd）——
+// 这样 out/ 里跑 ../config/node.json 与仓库根跑 config/node.json 结果一致。
+std::string DirOf(const std::string &path)
+{
+    const size_t pos = path.find_last_of('/');
+    if (pos == std::string::npos)
+        return std::string();
+    if (pos == 0)
+        return "/";
+    return path.substr(0, pos);
+}
+
+std::string JoinPath(const std::string &dir, const std::string &rel)
+{
+    if (rel.empty() || rel[0] == '/' || dir.empty())
+        return rel;
+    if (dir == "/")
+        return "/" + rel;
+    return dir + "/" + rel;
 }
 
 // 取整数并做范围校验；字段缺失视为"不校验"，返回 true。
@@ -165,6 +188,168 @@ bool ExpandRefs(json &value, const json &root, const std::string &where, std::st
         pos += repl.size();
     }
     value = text;
+    return true;
+}
+
+// ---------- 节点配置外部化（include） ----------
+//
+// 目的：把"跟业务强相关、又要按通道分别调"的节点配置从 node.json 里挪出去，
+// 例如 OSD 的字符叠加（config/osd.json）。node.json 里只留一行引用：
+//
+//   { "type": "osd", "config": { "include": "osd.json" } }
+//
+// 展开规则（**严格、可推理**，不做半覆盖）：
+//   1. 路径相对**主配置文件所在目录**解析（绝对路径原样用）；
+//      主配置是 out/ 里 ../config/node.json 时 → ../config/osd.json。
+//   2. 外部文件是"普通对象"→ 整份作为节点配置（等价于内联）。
+//   3. 外部文件是"按通道分文件"形态 → 顶层 { "general": {...}, "channels": {"0": {...}} }：
+//        · 本节点 channel 在 channels 里 → **整段用该通道配置**，不再与 general 合并
+//          （用户口径："有指定通道的就不用通用通道的"）；
+//        · 否则用 general；
+//        · 两者都没有 → 空对象（节点按自己的默认值处理，例如 osd 默认 enable=false 透传）。
+//   4. include 必须是 config 的唯一键（`_comment` 除外）：混写会让"谁生效"不可推理，直接拒；
+//      也不支持嵌套 include（外部文件里再写 include 同样拒）。
+//   5. 外部文件里的 ${...} 引用按**该文件的根**展开（不是 node.json 的根），
+//      所以可以写 "size": "${general.font.size}" 这类同文件内引用。
+//   6. 展开成功后往段里注入两个**回写元信息**（见函数末尾）：
+//      `_include_file`（能 realpath 就是绝对路径）+ `_include_key`（"channels/<ch>"
+//      / "general" / 空 = 整个文件）。它们只服务于"运行期热更 → 关机落盘"，
+//      节点若实现了热更就用它写回原位；不实现就当成未知字段忽略。
+bool ExpandInclude(json &cfg, int channel, const std::string &base_dir,
+                   const std::string &where, std::string &err, bool &used)
+{
+    used = false;
+    if (!cfg.is_object() || !cfg.contains("include"))
+        return true;
+
+    if (!cfg["include"].is_string())
+    {
+        err = where + ".include: 必须是字符串（相对路径以主配置文件所在目录为基准）";
+        return false;
+    }
+    const std::string rel = cfg["include"].get<std::string>();
+    if (rel.empty())
+    {
+        err = where + ".include: 不能为空";
+        return false;
+    }
+
+    for (json::const_iterator it = cfg.begin(); it != cfg.end(); ++it)
+    {
+        if (it.key() == "include" || it.key() == "_comment")
+            continue;
+        err = where + ".include: 不能与其它字段混写（发现 \"" + it.key() +
+              "\"）：要么全写在外部文件，要么全部内联，不做半覆盖";
+        return false;
+    }
+
+    const std::string path = JoinPath(base_dir, rel);
+    std::string text;
+    if (!ReadWholeFile(path, text))
+    {
+        err = where + ".include: 读不到外部配置 \"" + path + "\"（不存在或内容为空）";
+        return false;
+    }
+
+    json doc;
+    try
+    {
+        doc = json::parse(text);
+    }
+    catch (const std::exception &e)
+    {
+        err = where + ".include: \"" + path + "\" JSON 语法错误：" + e.what();
+        return false;
+    }
+    if (!doc.is_object())
+    {
+        err = where + ".include: \"" + path + "\" 顶层必须是 JSON 对象";
+        return false;
+    }
+
+    json picked;
+    std::string picked_from;
+    const bool channelized = doc.contains("channels") || doc.contains("general");
+    if (channelized)
+    {
+        const std::string key = Int2Str(static_cast<long long>(channel));
+        if (doc.contains("channels"))
+        {
+            if (!doc["channels"].is_object())
+            {
+                err = where + ".include: \"" + path + "\" 的 channels 必须是对象";
+                return false;
+            }
+            if (doc["channels"].contains(key))
+            {
+                picked = doc["channels"][key];
+                picked_from = "channels[\"" + key + "\"]";
+            }
+        }
+        if (picked_from.empty() && doc.contains("general"))
+        {
+            picked = doc["general"];
+            picked_from = "general";
+        }
+        if (picked_from.empty())
+        {
+            picked = json::object(); // 该通道没配 → 空配置（节点用自己的默认值）
+            picked_from = "（该通道未配置）";
+        }
+    }
+    else
+    {
+        picked = doc;
+        picked_from = "整个文件";
+    }
+
+    if (!picked.is_object())
+    {
+        err = where + ".include: \"" + path + "\" 的 " + picked_from + " 必须是对象";
+        return false;
+    }
+    if (picked.contains("include"))
+    {
+        err = where + ".include: \"" + path + "\" 里又写了 include（不支持嵌套）";
+        return false;
+    }
+
+    if (!ExpandRefs(picked, doc, where + ".include(" + picked_from + ")", err))
+        return false;
+
+    cfg = picked;
+    used = true;
+
+    // ---------- 回写元信息（给"运行期热更 + 关机落盘"用；节点可以完全忽略）----------
+    // 为什么由这里注入：只有展开函数知道"这段配置来自哪个文件的哪一段"，
+    // 节点自己拿到的只是一段 JSON，谁也推不回去。键名以 `_` 开头（与 `_comment`
+    // 同一类"元信息"），节点写回文件前会剔掉，不会被当成用户配置。
+    //   _include_file : 展开用的文件（能 realpath 就用绝对路径 —— 写回时不受 cwd 影响）
+    //   _include_key  : 段的位置 —— "channels/<ch>" / "general" / ""（整个文件）
+    std::string key_path;
+    if (channelized)
+    {
+        const std::string ch_key = Int2Str(static_cast<long long>(channel));
+        if (doc.contains("channels") && doc["channels"].is_object() &&
+            doc["channels"].contains(ch_key))
+            key_path = "channels/" + ch_key;
+        else if (doc.contains("general"))
+            key_path = "general";
+    }
+
+    std::string abs_path = path;
+    {
+        char resolved[4096];
+        if (::realpath(path.c_str(), resolved) != NULL)
+            abs_path.assign(resolved);
+    }
+
+    cfg["_include_file"] = abs_path;
+    cfg["_include_key"] = key_path;
+
+    std::printf("[configmgr] 节点 %s 的配置来自外部文件 %s ← %s（回写目标 %s）\n",
+                where.c_str(), abs_path.c_str(), picked_from.c_str(),
+                key_path.empty() ? "整个文件" : key_path.c_str());
     return true;
 }
 
@@ -369,7 +554,8 @@ bool CheckNodeNumbers(const json &cfg, const std::string &where, std::string &er
 
 // ---------- v1：global + pipelines[] ----------
 
-bool ParseV1(const json &root, GlobalDesc &global, std::vector<PipelineDesc> &out, std::string &err)
+bool ParseV1(const json &root, GlobalDesc &global, std::vector<PipelineDesc> &out, std::string &err,
+             const std::string &base_dir)
 {
     if (root.contains("version"))
     {
@@ -546,7 +732,14 @@ bool ParseV1(const json &root, GlobalDesc &global, std::vector<PipelineDesc> &ou
                 cfg = nj["config"];
             }
 
-            if (!ExpandRefs(cfg, root, nw + ".config", err))
+            // 节点配置外部化：{"include": "osd.json"} → 按本节点 channel 展开
+            // （见 ExpandInclude 的规则；通道命中即整段替换，不与 general 合并）
+            bool from_include = false;
+            if (!ExpandInclude(cfg, nd.channel, base_dir, nw + ".config", err, from_include))
+                return false;
+
+            // 内联配置才在这里展开 ${...}（外部文件已在 ExpandInclude 里按该文件的根展开）
+            if (!from_include && !ExpandRefs(cfg, root, nw + ".config", err))
                 return false;
 
             // 端口只允许在 global 配（D3）：节点写了且不一致 → 拒绝
@@ -730,7 +923,7 @@ bool NodeConfigManager::parse_document(const std::string &text, const std::strin
     std::string err;
     if (looks_v1)
     {
-        if (!ParseV1(root, snap.global, snap.pipelines, err))
+        if (!ParseV1(root, snap.global, snap.pipelines, err, DirOf(origin)))
             return fail(origin, err);
         snap.from_v0 = false;
     }

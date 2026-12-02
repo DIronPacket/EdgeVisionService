@@ -31,10 +31,19 @@ else()
 endif()
 
 # ========== 预处理模块 OSD 是否启用 FreeType 矢量字体 ==========
-# 默认 OFF：install/ 里当前没有 freetype，默认构建不引入任何新依赖；
-# 关闭时 src/common/preprocess 只用内置点阵字体（.evsfont），freetype 相关代码不参与编译。
-# 需要矢量字时：先准备 freetype 头/库，再 cmake -DBUILD_FREETYPE_OSD=ON。
+# install/<平台> 里已备 freetype 2.10.1（include/freetype2 + libfreetype.so.6.17.1），
+# 打开后 src/common/preprocess 的 freetype_glyph_source 参与编译，可渲染矢量字。
+# 关闭时只用内置点阵字体（.evsfont），freetype 相关代码不参与编译 —— 默认 OFF
+# 是为了让"没有 freetype 的平台/机器"依旧能构建（OSD 点阵路径功能完整）。
+# 需要矢量字：cmake -DBUILD_FREETYPE_OSD=ON（make CMAKE_FLAGS="-DBUILD_FREETYPE_OSD=ON"）
 option(BUILD_FREETYPE_OSD "Build OSD text overlay with FreeType (requires freetype headers/libs)" OFF)
+
+# ========== OSD 节点是否用 RGA 做硬件合成（rk3588 only） ==========
+# RGA 只承担"一次搬运 ≥ 几十 KB"的活：PiP 拷贝（imcrop+imcopy）、不透明矩形批量
+# 填充（imrectangleArray）。文本字形光栅化、半透明混合仍在 CPU —— 每次 RGA 调用有
+# 20~60 us 的 ioctl 往返成本，逐像素/逐字符丢给 RGA 反而更慢（见 DESIGN_OSD.md）。
+# 关闭（或非 rk3588）时走纯 CPU 路径，同一份节点代码，宏 EVS_ENABLE_RGA 切换。
+option(BUILD_RGA_OSD "Use Rockchip RGA for OSD composition (rk3588 only)" ON)
 
 
 # 动态库必需PIC，静态库开启也兼容

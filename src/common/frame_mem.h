@@ -39,6 +39,16 @@ void FrameMemFree(uint8_t *cpu_ptr, void *native);
 // 当前后端是否 MPP（日志 / 自检 / 测试判定用，不影响分配语义）
 bool FrameMemIsMpp();
 
+// 平台句柄背后的 **dma-buf fd**（rk3588: mpp_buffer_get_fd；堆模式返回 -1）。
+//
+// 为什么需要它：RGA / VPU 这类硬件块操作内存时不要 CPU 虚拟地址，要 dma-buf fd
+// （im2d 的 importbuffer_fd）。DRM 组里的缓冲天然有 fd，所以 RGA 与 MPP 之间可以
+// 零拷贝共享同一块内存 —— 这是 OSD 节点把 PiP/矩形填充交给 RGA 的前提。
+//
+// 语义与 FrameMemFree 一致：参数是 FrameMemAlloc 交出的 native 句柄，不是 CPU 地址。
+// 传 nullptr 或无 native（BindMemory 出来的外部内存视图）一律返回 -1。
+int FrameMemFd(void *native);
+
 // MPP 组内当前记账的字节数（堆模式返回 0）。
 // 注意：mpp_buffer_put 之后这个值**不会下降**，缓冲只是回落到组的 unused 链表；
 // 只有 FrameMemDeinit() 的 group_clear 才会让它归零——这正是要观察的点。

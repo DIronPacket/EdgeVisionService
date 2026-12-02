@@ -592,15 +592,16 @@ FF=3rdparty/rk3588/ffmpeg/bin
 
 ```bash
 bash scripts/tests/run_t5_builder.sh     | tail -3   # 拓扑/装配校验，期望 passes=64 fails=0 skips=2
-bash scripts/tests/run_t3_node_json.sh   | tail -3   # config/node.json 结构，期望 passes=104 fails=0 skips=0
+bash scripts/tests/run_t3_node_json.sh   | tail -3   # config/node.json 结构，期望 passes=116 fails=0 skips=0
 bash scripts/tests/run_t2_node_config.sh | tail -3   # v1 解析 / v0 适配，期望 ALL PASS (fails=0)
 bash scripts/tests/run_t6_comm.sh        | tail -3   # 通信层：CommManager / UDP 回环 / MQTT 回环，期望「全部通过（fail=0）」
 bash scripts/tests/run_t7_upgrade.sh     | tail -3   # 升级库 146 单元 + 13 CLI，期望 ALL PASS
-bash scripts/tests/run_t8_deps.sh        | tail -3   # 依赖守卫（库边界）：期望 PASS=12 FAIL=0、末行 T8 DEPS: ALL PASS
+bash scripts/tests/run_t8_deps.sh        | tail -3   # 依赖守卫（库边界）：期望 PASS=13 FAIL=0、末行 T8 DEPS: ALL PASS
+bash scripts/tests/run_t9_osd.sh         | tail -3   # 叠加节点 OSD：期望 256 项 PASS / 0 FAIL、末行 T9 OSD: ALL PASS
 bash scripts/tests/run_t1_zlm_rtsp_key.sh | tail -3  # ZLM RTSP key 校验（涉及外部服务，按需跑）
 ```
 
-**目录里实际有七套：t1 / t2 / t3 / t5 / t6 / t7 / t8**（`ls scripts/tests/`，无 `t4`，编号是历史跳号）。
+**目录里实际有八套：t1 / t2 / t3 / t5 / t6 / t7 / t8 / t9**（`ls scripts/tests/`，无 `t4`，编号是历史跳号）。
 **作用**：改完配置/构建器/通信层后**先跑这几套**——纯 CPU、不需要摄像头与 NPU，1 秒出结果，能在跑真链路前挡掉大部分回归。
 **为什么看 `tail -3`**：脚本结尾固定打印 `passes=N fails=N skips=N`（T6 打印 `结果: 全部通过（fail=0）`，T8 打印 `PASS=N FAIL=N SKIP=N`），刷屏的中间行没有价值。
 ★ **T8 是「库边界」的执行器**：它断言 `libcommon_api.so` 不带 MPP、`libframe_pool_api.so` 才是唯一带 MPP 的公共库、
