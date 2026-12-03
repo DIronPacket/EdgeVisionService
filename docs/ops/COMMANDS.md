@@ -22,6 +22,7 @@
 - [10. 一屏自检（复制粘贴）](#10-一屏自检复制粘贴)
 - [11. 崩溃现场：报告 / core / 符号化](#11-崩溃现场报告--core--符号化)
 - [12. 部署 / 开机自启（systemd）](#12-部署--开机自启systemd)
+- [13. 终端：单终端纪律 + 关掉多余的集成终端](#13-终端单终端纪律--关掉多余的集成终端)
 
 ## 0. 三条通用套路（先读这段，后面的命令都靠它读结果）
 
@@ -1013,6 +1014,79 @@ sudo cp scripts/deploy/evs-edgevision.service /etc/systemd/system/   # 老的单
 | `~/.bashrc` / `profile` | 只对登录 shell 生效，无人登录就不启动 |
 
 临时手工调试用 `make run-media` / `make run-comm` / `make run-upgrade`（§2.2），要三进程服务化就按 §12.1。
+
+---
+
+## 13. 终端：单终端纪律 + 关掉多余的集成终端
+
+> 规矩本身在 **`.clinerules/01-terminal.md`**（单 agent 单终端 · 命令自证结束 · 收尾不留后台进程 · 存量清理 5 步）。
+> 本节只放**手法**，不重复规矩。
+
+### 13.1 为什么不能靠"看终端回显"判断命令结束
+
+本机是 VS Code Remote：命令完成信号由 shell integration 上报，**经常丢**。丢了之后容易误判"还在跑"
+→ 重开一个终端 → 再跑一遍 → 攒出一堆残留 shell。实测清理过 **570 个** 挂着 `ptyHost` 父进程的 `bash`
+（每个都是一个"幽灵终端"）。
+
+正确写法 —— 非交互、可自证、结果落文件：
+
+```bash
+{ echo '=== step ==='; 你的命令; } > /tmp/step.log 2>&1; echo done
+```
+
+再用 `read_files` 读 `/tmp/step.log`。**`echo done` 落在终端、结果落在文件**，两者互不依赖，
+所以"没看到回显"不等于"没跑完"。
+
+长任务不要占住前台（构建 / 抓包 / 起服务）：
+
+```bash
+setsid nohup cmake --build out -j8 > /tmp/build.log 2>&1 </dev/null &
+echo $! > /tmp/build.pid        # 之后轮询 /tmp/build.log 判完成
+```
+
+### 13.2 认出"哪些 shell 才是我该管的"
+
+```bash
+pgrep -x ptyHost                                  # 1) VS Code 的终端宿主，拿 PID
+ps -eo pid,ppid,etimes,cmd --sort=ppid | awk '$2==<ptyHost_pid>'   # 2) 它的子 bash = 集成终端 shell
+pgrep -a -P <shell_pid>                           # 3) 每个 shell 还挂着什么
+```
+
+判据：**`ppid == ptyHost` 的 `bash` 才是集成终端**。别用 `pgrep -c bash` 一刀切 —— `make` / 构建脚本
+的子 shell 也会被算进去，误杀会中断用户正在跑的东西。
+
+### 13.3 清理（无子进程的直接杀；有子进程的先看后问）
+
+```bash
+cat > /tmp/clean_terminals.sh <<'EOF'
+#!/bin/bash
+HOST_PID=$(pgrep -x ptyHost | head -1)
+[ -z "$HOST_PID" ] && { echo "没有 ptyHost，退出"; exit 0; }
+killed=0; kept=0
+for pid in $(ps -eo pid,ppid,comm | awk -v p="$HOST_PID" '$2==p && $3=="bash"{print $1}'); do
+  if [ "$(pgrep -P "$pid" | wc -l)" -eq 0 ]; then
+    kill -TERM "$pid" 2>/dev/null && killed=$((killed+1))
+  else
+    kept=$((kept+1)); echo "保留 pid=$pid（子进程: $(pgrep -a -P "$pid" | tr '\n' ' ')）"
+  fi
+done
+echo "杀掉 $killed 个，保留 $kept 个"
+EOF
+setsid bash /tmp/clean_terminals.sh > /tmp/clean.log 2>&1 </dev/null &
+sleep 3; cat /tmp/clean.log
+```
+
+**为什么必须 `setsid` 脱离会话**：清到自己所在的那个终端时，`kill -TERM` 会把脚本一起带走，
+剩下的 shell 就永远清不到了（第一次实测就卡在这儿）。
+
+### 13.4 收尾自检（每轮工作结束都做）
+
+```bash
+pgrep -a evs_media; pgrep -a evs_comm; pgrep -a mosquitto   # 自己起的业务进程要清干净
+pgrep -a -f 'timeout .*evs_'                                # 不许残留后台 timeout
+```
+
+报告里写一行：「本轮用了 N 个终端、无残留后台进程」。
 
 ---
 
