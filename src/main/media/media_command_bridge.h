@@ -1,0 +1,131 @@
+#ifndef EVS_MAIN_MEDIA_MEDIA_COMMAND_BRIDGE_H
+#define EVS_MAIN_MEDIA_MEDIA_COMMAND_BRIDGE_H
+
+// ============================================================
+// 媒体进程的命令通道：MQTT 订阅 evs/v1/media/cmd/# → 分发到 OsdNode
+//
+// 这就是 src/comm/protocol/README.md §5 那条链路的落地实现：
+//
+//   MQTT 收包（订阅 kMediaTopicCmdWildcard）
+//     → CommManager 统一回调（**只入队**，不做解码 —— src/comm/README.md §5 第 1 条）
+//     → 主循环 drain()（脱离了接收线程，可以慢慢解码）
+//     → cmd::ParseTopic           取组件段 / 方向段，方向必须 == kCmd
+//     → cmd::CheckTopicComponent  topic 与信封头交叉自检（防跨进程越权）
+//     → cmd::Decode(JsonWire)     信封：v / component / action / msg
+//     → cmd::DecodeMediaCommand   参数级校验 + selector 归一化
+//     → 按 mc.channel 找 OsdNode（0xFFFF = 遍历全部；找不到 → kNoChannel）
+//     → cmd::MediaParamToPatch → node->hot_apply_patch
+//        或 kOsdQuery → hot_dump()（只进日志，不进回执）/ kOsdSave → hot_save_now()
+//     → cmd::EncodeResultJson → SendText → kMediaTopicReply（/rpy）
+//
+// 为什么要把解码搬到主循环（而不是在收包回调里直接做）：
+//   · 回调跑在**接收线程**里，且每对象只有一条 —— 在里面做 JSON 解析 + 改 OSD 参数
+//     会同时拖慢「收下一帧命令」和「OSD 热更」（OsdParams 要拿写锁）。
+//   · 队列天然给出背压边界：broker 灌爆时丢最旧的并计数，不会无界吃内存。
+//
+// 为什么 role 用 kServer（不是 broker）：
+//   libmosquitto 只提供客户端 API，broker 是独立进程（install/<平台>/sbin/mosquitto）。
+//   `CommRole` 表达的是「业务拓扑里扮演谁」，media 是**命令的接收方** = 被动收的一端。
+//   ★ 对 MQTT 后端而言，这个字段唯一的实际作用是决定**默认** topic / topic_pub；
+//     我们两个都显式给（cmd 通配 / rpy），所以 kServer 与 kClient 的运行行为一致，
+//     这里选 kServer 是为了让日志读起来符合拓扑直觉。
+//
+// 配置（不新增配置文件，避免动 NodeConfigManager —— 那是另一个任务）：
+//   EVS_MQTT_HOST    broker 地址，默认 127.0.0.1
+//   EVS_MQTT_PORT    broker 端口，默认 1883
+//   EVS_MEDIA_COMM   0 = 完全不启用命令通道（无 broker 的机器 / 只测视频链路时用）
+// ============================================================
+
+#include <cstddef>
+#include <mutex>
+#include <string>
+#include <vector>
+
+// ★ 这两个类型都在**全局命名空间**（pipeline_builder.h / module_osd.h 没有 namespace），
+//   所以前向声明必须放在 namespace evs 外面 —— 写进 evs::media 里会造出一个
+//   evs::media::PipelineSet，与真正的 ::PipelineSet 是两个不相干的类型。
+struct PipelineSet; // pipeline_builder.h（这里只持引用，不展开定义）
+class OsdNode;      // module_osd.h
+
+namespace evs
+{
+namespace comm
+{
+struct CommFrame;
+class CommBase;
+} // namespace comm
+
+namespace media
+{
+
+// 一条待处理的入站命令（回调线程写 queue_，主线程 drain() 取）
+struct InboundCommand
+{
+    std::string topic;   // 完整主题（ParseTopic 要用到方向段）
+    std::string payload; // JSON 文本（回调里已拷走，CommFrame::data 只在回调期间有效）
+};
+
+class MediaCommandBridge
+{
+public:
+    // sets 必须在整个运行期保持有效（bridge 只持引用；media_service.cpp 的局部变量
+    // 生命周期覆盖 start→stop 全程，符合要求）。
+    explicit MediaCommandBridge(const std::vector<PipelineSet> &sets);
+    ~MediaCommandBridge();
+
+    MediaCommandBridge(const MediaCommandBridge &) = delete;
+    MediaCommandBridge &operator=(const MediaCommandBridge &) = delete;
+
+    // 建通道并 Start。返回 false 时**只写 last_error()，不影响视频链路**
+    // （与「单链构建失败只告警」同一策略：通信挂了不该让摄像头停摆）。
+    bool start();
+
+    // Stop + 从 CommManager 注销自己的通道（只动自己那一条，不碰 StopAll）。
+    void stop();
+
+    // 主循环每轮调用一次：把队列里的命令全部处理掉（含回执）。
+    // 返回本轮处理的条数（日志/测试用）。
+    size_t drain();
+
+    // 是否真的建起了通道（false = 被 EVS_MEDIA_COMM=0 关掉，或 start 失败）
+    bool enabled() const { return chan_ != NULL; }
+
+    // 通道名（CommManager 里的注册名），未启用时为空
+    std::string channel_name() const;
+
+    std::string last_error() const;
+
+    // 累计丢弃的入站命令数（队列满时丢最旧的）—— 背压可观测性
+    size_t dropped_count() const;
+
+private:
+    // 收包回调（接收线程里跑）：只拷 payload 入队，不做任何解码/业务（README §5 第 1 条）
+    void on_frame(const std::string &name, const evs::comm::CommFrame &frame);
+
+    // 启动期/运行期连不上时的重试（Start() 失败 = 接收线程没起 = 库内重连跑不到）
+    void maybe_reconnect();
+
+    // 处理一条：解码 → 分发 → 回执。失败只打日志（回调/主循环都不该被一条坏命令打断）。
+    void handle_one(const InboundCommand &item);
+
+    // 按 channel 收集目标 OSD 节点（kChannelAll = 本进程全部）
+    void collect_osd(unsigned int channel, std::vector<OsdNode *> *out) const;
+
+    const std::vector<PipelineSet> &sets_;
+
+    evs::comm::CommBase *chan_; // 由 CommManager 持有，这里**不要 delete**
+
+    mutable std::mutex mtx_;             // 只保护 queue_ / dropped_ / last_error_
+    std::vector<InboundCommand> queue_;
+
+    size_t dropped_;
+    std::string last_error_;
+
+    long long next_retry_ms_; // 下一次允许重连的单调时钟（ms）；0 = 随时可试
+    int retry_delay_ms_;      // 当前退避间隔（成功后复位 1000）
+};
+
+} // namespace media
+} // namespace evs
+
+#endif // EVS_MAIN_MEDIA_MEDIA_COMMAND_BRIDGE_H

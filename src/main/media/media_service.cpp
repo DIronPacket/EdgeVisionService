@@ -23,6 +23,7 @@
 
 #include "MemManager.h"
 #include "crash_handler.h"
+#include "media_command_bridge.h"
 #include "node_config_manager.h"
 #include "pipeline_builder.h"
 
@@ -133,11 +134,31 @@ int Run(const MediaServiceOptions &opt)
     std::cout << "[main] " << sets.size() << " 条链路已启动（Ctrl+C 退出）"
               << std::endl;
 
+    // ---------- 4.1 命令通道（MQTT 订阅 evs/v1/media/cmd/#）----------
+    // ★ 放在 start_all 之后：命令会立刻对 OsdNode 施效，节点必须已经在跑。
+    //   失败只告警不退出 —— 通信挂了不该让摄像头停摆（与「单链构建失败只告警」同策略）。
+    //   bridge 只持 sets 的引用，所以声明在 sets 之后的此处、stop 在 sets.clear() 之前。
+    MediaCommandBridge cmd_bridge(sets);
+    if (!cmd_bridge.start())
+        std::cerr << "[main] 警告: 命令通道未就绪（" << cmd_bridge.last_error()
+                  << "）；视频链路继续运行" << std::endl;
+
     while (g_run)
+    {
+        // 命令的解码 / 施效 / 回执都在这里做（不占 MQTT 接收线程）；
+        // 顺带做「broker 后起」的指数退避重连。
+        cmd_bridge.drain();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
 
     // ---------- 5. 有序退出：与启动相反，进程级资源最后释放 ----------
     std::cout << "[main] 收到退出信号，开始有序退出" << std::endl;
+
+    // ★ 命令通道必须先停：它会调 OsdNode 的 hot_*，节点被 stop / 释放之后不能再用
+    if (cmd_bridge.dropped_count() > 0)
+        std::cout << "[main] 提示: 命令队列曾满，丢弃 " << cmd_bridge.dropped_count()
+                  << " 条（broker 灌得太快）" << std::endl;
+    cmd_bridge.stop();
 
     PipelineBuilder::stop_all(sets); // 正序：源头先停，下游把队列里已到的块处理完
     sets.clear();                    // 释放节点（析构里的 stop() 此时是空操作）

@@ -12,10 +12,11 @@ find_package(ZLMediaKit REQUIRED)
 add_executable(evs_media
     main_media.cpp
     media_service.cpp
+    media_command_bridge.cpp   # cmd 订阅 → 解码 → OsdNode 热更 → 回执 /rpy
 )
 
 target_include_directories(evs_media PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}          # media_service.h
+    ${CMAKE_CURRENT_SOURCE_DIR}          # media_service.h / media_command_bridge.h
     ${FFMPEG_INCLUDE_DIRS}
     ${ZLM_INCLUDE_DIRS}
 )
@@ -24,8 +25,8 @@ target_link_libraries(evs_media
 PRIVATE
     common_api      # NodeConfigManager / crash_handler
     frame_pool_api  # media_service 直接调 MemManager::MemInit / FreeMem（帧内存池）
-    comm_api        # 媒体进程要上报 media/evt/*（尚未接线，依赖先打通）
-    pipeline_api    # PipelineBuilder / 各节点
+    comm_api        # MQTT 命令通道：订阅 evs/v1/media/cmd/#，回执发 evs/v1/media/rpy
+    pipeline_api    # PipelineBuilder / 各节点（media_command_bridge 要 dynamic_cast 到 OsdNode）
     platform_api    # 采集与编码后端（头路径也由它 PUBLIC 传播）
     ${FFMPEG_LIBRARIES}
     ${ZLM_LIBRARIES}

@@ -11,6 +11,13 @@ add_library(comm_api SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/udp_comm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt_comm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/comm_manager.cpp
+    # 指令协议（信封 + 组件参数表 + 脚本生成物）。原先"未进 CMake"，
+    # 2026-12-03 起随 evs_media 的 cmd 订阅一起进库 —— 协议层不链 pipeline，
+    # 所以 libcomm_api.so 的 DT_NEEDED 不变（T8 仍会断言这一点）。
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol/cmd_protocol.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol/media_protocol.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol/protocol_spec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol/media_protocol_gen.cpp
 )
 
 set_target_properties(comm_api PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -21,6 +28,17 @@ set_target_properties(comm_api PROPERTIES
 # 头文件对使用方公开：上层只需 include "comm_manager.h" / "comm_types.h"
 target_include_directories(comm_api PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/
+    # 协议头单独一层目录 → 上层写 #include "cmd_protocol.h" / "media_protocol.h"，
+    # 与 protocol/ 内部的相对 include（"media_protocol_gen.h"）两不冲突。
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol/
+)
+
+# json.hpp 只在协议层的 .cpp 里出现（头文件只有 <cstdint>/<string>）→ PRIVATE 就够，
+# 不必把这条头路径传染给 evs_comm / evs_upgrade。
+# ★ 写 ../common 而不是 ${PROJECT_SOURCE_DIR}/src/common：本项目自己有 3rdparty 子工程
+#   也调 project()，PROJECT_SOURCE_DIR 不保证等于仓库根。
+target_include_directories(comm_api PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common
 )
 
 find_package(Threads REQUIRED)

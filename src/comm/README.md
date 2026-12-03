@@ -18,6 +18,22 @@ out/bin/test_comm             ← T6 验收程序（源码在 scripts/tests/t6_c
 | `mqtt_comm.h/.cpp` | MQTT 后端：libmosquitto **C API** | 否（头里只前向声明 `struct mosquitto;`） |
 | `comm_manager.h/.cpp` | 全局单例工厂 + 注册表 + 统一回调 | 否 |
 
+**指令协议（子目录，2026-12-03 起已进 `comm_api`）**：
+
+| 文件 | 职责 |
+| --- | --- |
+| `protocol/cmd_protocol.h/.cpp` | 信封 + 校验 + 编解码 + 回执（`TargetProcess` / `CmdMessage` / `CmdResult` / `ValidateEnvelope()` / `DecodeJson` / `EncodeResultJson`） |
+| `protocol/media_protocol.h/.cpp` | 媒体进程参数枚举 `MediaParam`（`0x0101`~`0x0105` + 预留）+ `DecodeMediaCommand()` + `MediaParamToPatch()`（出 `OsdNode::hot_apply_patch()` 认的 patch JSON） |
+| `protocol/comm_protocol.h` / `protocol/upgrade_protocol.h` | 空骨架，占住 `0x02xx` / `0x03xx` 段 |
+
+`cmd` 高字节 = 目标进程（`0x01xx` media / `0x02xx` comm / `0x03xx` upgrade），`channel` 是独立字段
+（`0xFFFF` = 所有通道）。协议层**不链 `pipeline_api`**：它只负责把命令翻译成 patch JSON，
+由媒体进程交给 `OsdNode::hot_*`。现状与接法见 [`protocol/README.md`](protocol/README.md)。
+**2026-12-03 起这 4 个 `.cpp` 已进 `comm_api`**（`libcomm_api.so` 里能找到 `DecodeMediaCommand` /
+`EncodeResultJson`），且 `evs_media` 已经真正订阅 `evs/v1/media/cmd/#` —— 收包 → 解码 → 分发到
+`OsdNode` → 回执 `/rpy` 的实现在 `src/main/media/media_command_bridge.{h,cpp}`，
+`DT_NEEDED` 仍不含 MPP/FFmpeg/ZLM/rga/pipeline（T8 守卫口径未变）。
+
 依赖：`Threads`（标准）+ `mosquitto`（`install/<平台>/lib/libmosquitto.so`，2.0.22，`cmake/FindMosquitto.cmake` 查找，缺失即 `FATAL_ERROR`）。
 
 > **库边界**：`libcomm_api.so` **不链** `frame_pool_api` / MPP / FFmpeg / ZLM（通信进程不需要视频栈）。这条由 T8（`scripts/tests/run_t8_deps.sh`）用 `readelf`/`ldd` 断言守住，改依赖后必须重跑。
@@ -68,7 +84,7 @@ MQTT：  client ──publish──▶ [broker] ──▶ server （server 用 e
 MQTT 的投递规则是「**订阅匹配上的都收到，包括发布者自己**」。所以：
 
 - `topic_pub` 落在自己的 `topic` 通配范围内 → 自己也会收到一份，业务上容易误判成「对端回包」。
-- 想避免就把上报/命令主题分到不同前缀（验收程序就是这么做的：`client` 订阅 `evs/v1/comm/cmd/#`、上报到 `evs/v1/media/evt/heartbeat`）。
+- 想避免就把上报/命令主题分到不同前缀（验收程序就是这么做的：`client` 订阅 `evs/v1/comm/cmd/#`、上报到 `evs/v1/media/report/heartbeat`）。
 
 要「本地不回灌」需要 MQTT 5 的 `No Local`（`mosquitto_subscribe_v5` + `MQTT_SUB_OPT_NO_LOCAL`）。当前实现走 MQTT v3.1.1，**未启用**；若真需要，改 `MqttComm::DoStart()` 换 v5 订阅接口即可（broker 2.0.22 支持）。
 
@@ -108,14 +124,14 @@ mgr.SetReceiveCallback([](const std::string &name, const CommFrame &f) {
 // UDP 服务端：监听 0.0.0.0:9000
 CommBase *udp_srv = mgr.Create(CommType::kUdp, CommRole::kServer, "0.0.0.0", 9000);
 
-// MQTT 客户端：连 broker，订阅命令主题，上报到 media/evt
+// MQTT 客户端：连 broker，订阅命令主题，上报到 media/report
 CommConfig mq;
 mq.type = CommType::kMqtt;
 mq.role = CommRole::kClient;
 mq.host = "127.0.0.1";
 mq.port = 1883;
 mq.topic = "evs/v1/comm/cmd/#";
-mq.topic_pub = "evs/v1/media/evt/heartbeat";
+mq.topic_pub = "evs/v1/media/report/heartbeat";
 CommBase *mq_cli = mgr.Create(mq);
 
 if (udp_srv == nullptr || mq_cli == nullptr) {
@@ -187,7 +203,12 @@ MQTT 分支需要本机 broker：
 
 ## 9. 已知限制（别当成已实现）
 
-1. **没接进主链路**：`EdgeVisionService` 目前不创建任何通信通道（`main.cpp` 未改），comm 是独立可用库。
+1. **`evs_media` 已接一条通道，`evs_comm` / `evs_upgrade` 仍未接**：媒体进程通过
+   `src/main/media/media_command_bridge` 订阅 `evs/v1/media/cmd/#`（2026-12-03），
+   **回执策略 = `seq >= 1` 才回**（`seq = 0` / 不带 `seq` → 命令照常执行但静默不回，见
+   `protocol/README.md` §5.1）；
+   `evs_comm` 还是"按 `config/comm.json` 建通道 + 收包只打印"，没有转发/分发；
+   `EdgeVisionService`（历史兼容壳）与 `evs_media` 共用 `media_service.cpp`，所以它也有这条通道。
 2. **没有消息分帧/协议**：`Send` 发的是裸字节；JSON/二进制协议、CRC、分片重组都留给上层。
 3. **UDP server 只记住「最近一个」对端**：想同时回多个客户端要自己维护 `peer → 会话` 映射（或用 MQTT）。
 4. **UDP 不重传、不排序**；MQTT 的可靠性靠 QoS（默认 0 = 最多一次）。
@@ -200,6 +221,9 @@ MQTT 分支需要本机 broker：
    | **启动期**连不上（`Start()` 失败，接收线程没起来） | **调用方**（`evs_comm` 的 `main_comm.cpp` 主循环） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 30 s，连上即复位 | 库的 `Start()` 失败是**终态**（返回 false + `state=kError`），不会自己重试 —— 因为重连代码在 `ReceiveLoop()` 里，而那条线程恰恰没起来（`BUG_CASES` B19） |
    | **运行期**掉线（连接建立过之后断） | 库（`MqttComm::ReceiveLoop()`） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 `min(max(base×8, 5 s), 30 s)`；重连成功后重新 `SUBSCRIBE` 并复位 | 手写 `mosquitto_reconnect()`，**不是** libmosquitto 的自动重连，所以 `mosquitto_reconnect_delay_set()` 那组参数对这条路径不起作用 |
    运行期重连**不打日志**（避免刷屏），可观测性靠 `last_error()`（每次失败会写「重连 broker 失败 …（X ms 后重试）」）、broker 侧 `$SYS/broker/clients/connected` 或 `journalctl -u evs-broker`。
-9. **`Send` 还没接命令路由**：`evs_comm` 当前只打印收包，没有业务分发/确认/重发。
+9. **命令路由只接了一半**：`evs_media` 侧已经通了（订阅 → 解码 → `OsdNode::hot_*` → 回执 `/rpy`，
+   见 `src/main/media/media_command_bridge.{h,cpp}` 与 `protocol/README.md` §5/§5.1；**`seq=0` 不回执**）；
+   但 **`evs_comm` 仍只打印收包**（没有转发 / 确认 / 重发），**`report` 上报仍没有发布路径**
+   （`MediaReportTopic` / `FindMediaReport` 等表齐全，缺"发"的函数），`evs_upgrade` 未接。
 
 

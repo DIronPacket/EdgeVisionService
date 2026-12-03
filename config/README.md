@@ -288,3 +288,34 @@ scripts/run/out/start.sh
 - 首期匿名 + `persistence false` + `log_dest stderr` + `max_packet_size 1 MiB`；`sys_interval 10` 供状态查询。
 - 上线前必须补 `password_file` / `acl_file` / TLS（文件里只有注释模板）；上行 bridge（设备 → 平台 EMQX）同样是注释模板。
 - 验证：`make run-broker` 后 `ss -ltn | grep 1883`；`scripts/deploy/install.sh status` 也会实听 1883。
+
+## 13. `evs_media` 命令通道的运行期配置（**环境变量，不是文件**）
+
+媒体进程的命令通道**不读任何配置文件**（要加 `node.json` 的 `global.comm` 段得改 `NodeConfigManager`
++ 其单测，属 T2 范围）。参数全部来自环境变量，默认值 = 本机 broker + 1883 + 启用，
+代码里的读取点集中在 `src/main/media/media_command_bridge.cpp` 的 `EnvString` / `EnvInt` / `EnvDisabled`。
+
+| 环境变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `EVS_MQTT_HOST` | `127.0.0.1` | broker 地址 |
+| `EVS_MQTT_PORT` | `1883` | broker 端口（非法数字回落默认） |
+| `EVS_MEDIA_COMM` | 启用 | **`0` = 关闭命令通道**（视频链路不受影响，日志 `[media/comm] 命令通道已按 EVS_MEDIA_COMM=0 关闭`） |
+
+```bash
+# 关掉命令通道（排查"是不是 MQTT 影响的"时用）
+EVS_MEDIA_COMM=0 make run-media
+
+# 指到另一台机器的 broker（先 make run-broker 的是本机那台）
+EVS_MQTT_HOST=192.168.1.50 make run-media
+
+# 板端手工验一条命令：ch0 的 OSD 文字改红（seq>=1 才会收到回执；seq=0 = 不要回执）
+install/rk3588/bin/mosquitto_pub -h 127.0.0.1 -p 1883 -t evs/v1/media/cmd \
+  -m '{"v":1,"component":"media","action":"osd.color","seq":77,"msg":{"channel":0,"selector":"text","value":"#FF0000"}}'
+install/rk3588/bin/mosquitto_sub -h 127.0.0.1 -p 1883 -t evs/v1/media/rpy -C 1
+# 期望回执：{"v":1,"component":"media","action":258,"seq":77,"msg":{"channel":0,"ok":true,"code":"ok",…}}
+```
+
+通道行为：订阅 `evs/v1/media/cmd/#`、回执发 `evs/v1/media/rpy`；**`seq >= 1` 才回执**（`seq=0` 静默）。
+报文格式、命令编号表与校验规则见 [../src/comm/protocol/README.md](../src/comm/protocol/README.md) §3 / §4 / §5.1；
+端到端实测（17 项 + `seq` 2 项）见 `docs/history/TESTLOG.md` §5.49 / §5.50。
+

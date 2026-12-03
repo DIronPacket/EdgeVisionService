@@ -1,0 +1,435 @@
+#include "media_command_bridge.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+
+#include "cmd_protocol.h"
+#include "comm_manager.h"
+#include "comm_types.h"
+#include "media_protocol.h"
+#include "module_osd.h"
+#include "pipeline_builder.h"
+
+namespace evs
+{
+namespace media
+{
+
+namespace
+{
+
+// 队列上限：一条命令最多 16 KB（kMaxPayloadBytes），64 条 ≈ 1 MB 封顶。
+// 超了丢**最旧**的 —— 命令是"当前想要什么"，旧命令过期比新命令丢了好。
+const size_t kMaxQueuedCommands = 64;
+
+// 启动期连不上 broker 的重试上限（与 evs_comm 的 main 同值，见 src/comm/README.md §9 第 8 条）
+const int kRetryMaxDelayMs = 30000;
+
+std::string EnvString(const char *key, const std::string &def)
+{
+    // std::getenv 与 setenv 不互斥，这里只在启动期单线程调用，安全。
+    const char *v = std::getenv(key);
+    return (v != NULL && v[0] != '\0') ? std::string(v) : def;
+}
+
+int EnvInt(const char *key, int def)
+{
+    const std::string text = EnvString(key, "");
+    if (text.empty())
+        return def;
+    const long v = std::strtol(text.c_str(), NULL, 10);
+    return (v > 0 && v <= 65535) ? static_cast<int>(v) : def;
+}
+
+bool EnvDisabled(const char *key)
+{
+    const std::string v = EnvString(key, "1");
+    return v == "0" || v == "off" || v == "false" || v == "no";
+}
+
+long long NowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+} // namespace
+
+MediaCommandBridge::MediaCommandBridge(const std::vector<PipelineSet> &sets)
+    : sets_(sets), chan_(NULL), dropped_(0), next_retry_ms_(0), retry_delay_ms_(1000)
+{
+}
+
+MediaCommandBridge::~MediaCommandBridge()
+{
+    stop(); // 幂等：析构时确保接收线程已停，否则回调里的 this 已经失效（UAF）
+}
+
+std::string MediaCommandBridge::channel_name() const
+{
+    return (chan_ != NULL) ? chan_->name() : std::string();
+}
+
+std::string MediaCommandBridge::last_error() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return last_error_;
+}
+
+size_t MediaCommandBridge::dropped_count() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return dropped_;
+}
+
+// ---------- 收包回调（接收线程）：只入队 ----------
+void MediaCommandBridge::on_frame(const std::string &name, const evs::comm::CommFrame &frame)
+{
+    (void)name; // 本 bridge 只建一条通道，通道名无需区分
+
+    InboundCommand item;
+    item.topic = frame.topic;
+    if (frame.data != NULL && frame.size > 0)
+        item.payload.assign(reinterpret_cast<const char *>(frame.data), frame.size);
+
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (queue_.size() >= kMaxQueuedCommands)
+    {
+        queue_.erase(queue_.begin()); // O(n) 但 n<=64，不值得为它上环形缓冲
+        ++dropped_;
+    }
+    queue_.push_back(item);
+}
+
+// ---------- 建通道 ----------
+bool MediaCommandBridge::start()
+{
+    if (EnvDisabled("EVS_MEDIA_COMM"))
+    {
+        std::cout << "[media/comm] 命令通道已按 EVS_MEDIA_COMM=0 关闭"
+                     "（视频链路不受影响）"
+                  << std::endl;
+        return false;
+    }
+    if (chan_ != NULL)
+        return chan_->running(); // 幂等
+
+    evs::comm::CommManager &mgr = evs::comm::CommManager::getInstance();
+
+    // ★ 回调必须在 Start 之前注册（src/comm/README.md §5 第 3 条：运行期替换无同步保护）
+    mgr.SetReceiveCallback([this](const std::string &name, const evs::comm::CommFrame &frame) {
+        on_frame(name, frame);
+    });
+
+    evs::comm::CommConfig cfg;
+    cfg.name = "media-cmd";
+    cfg.type = evs::comm::CommType::kMqtt;
+    // MQTT 的 kServer 不是 broker（broker 是独立进程），而是"被动接收命令的一端"
+    cfg.role = evs::comm::CommRole::kServer;
+    cfg.host = EnvString("EVS_MQTT_HOST", "127.0.0.1");
+    cfg.port = EnvInt("EVS_MQTT_PORT", 1883);
+    // ★ 两处主题都取生成常量：手写字符串必漂（topic 的组件段与 component 同源）
+    cfg.topic = evs::cmd::kMediaTopicCmdWildcard; // 订阅：evs/v1/media/cmd/#
+    cfg.topic_pub = evs::cmd::kMediaTopicReply;   // 回执：evs/v1/media/rpy
+    cfg.client_id = "";                            // 空 = evs-comm-<pid>-<序号>
+    cfg.keepalive_sec = 30;
+    cfg.qos = 1;      // 回执要可靠（at least once）；订阅固定 QoS0，见 comm_types.h
+    cfg.retain = false;
+    cfg.reconnect_delay_ms = 1000;
+    cfg.recv_timeout_ms = 200; // 决定 Stop() 的响应延迟
+
+    chan_ = mgr.Create(cfg);
+    if (chan_ == NULL)
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        last_error_ = mgr.last_error();
+        std::cerr << "[media/comm] 创建命令通道失败: " << last_error_ << std::endl;
+        return false;
+    }
+
+    if (!chan_->Start())
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        last_error_ = chan_->last_error();
+        retry_delay_ms_ = cfg.reconnect_delay_ms;
+        next_retry_ms_ = NowMs() + retry_delay_ms_;
+        std::cerr << "[media/comm] 通道已建但连不上 broker（" << last_error_
+                  << "）→ 主循环按 reconnect_delay_ms 指数退避重试；视频链路不受影响"
+                  << std::endl;
+        return false;
+    }
+
+    std::cout << "[media/comm] 命令通道已启动: 订阅 " << cfg.topic << " → 回执发 "
+              << cfg.topic_pub << "（broker " << cfg.host << ":" << cfg.port << "）"
+              << std::endl;
+    return true;
+}
+
+// ---------- 注销通道 ----------
+void MediaCommandBridge::stop()
+{
+    if (chan_ == NULL)
+        return;
+
+    const std::string name = chan_->name();
+    chan_ = NULL; // Destroy 之后指针立刻失效，先置空避免任何后续访问
+    // Destroy 内部先 Stop 再 delete：Stop 会 join 接收线程，之后回调不会再进来
+    evs::comm::CommManager::getInstance().Destroy(name);
+    std::cout << "[media/comm] 命令通道已停止（" << name << "）" << std::endl;
+}
+
+// ---------- 主循环每轮调用：重连检查 + 处理队列 ----------
+void MediaCommandBridge::maybe_reconnect()
+{
+    if (chan_ == NULL || chan_->running())
+        return;
+    if (chan_->state() != evs::comm::CommState::kError)
+        return; // kStopped 等中间态不插手
+
+    const long long now = NowMs();
+    if (now < next_retry_ms_)
+        return;
+
+    if (chan_->Start() && chan_->running())
+    {
+        std::cout << "[media/comm] 重连成功，命令通道恢复（订阅 "
+                  << evs::cmd::kMediaTopicCmdWildcard << "）" << std::endl;
+        retry_delay_ms_ = 1000;
+        next_retry_ms_ = 0;
+        return;
+    }
+
+    std::string why;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        last_error_ = chan_->last_error();
+        why = last_error_;
+    }
+    const int next = (retry_delay_ms_ * 2 > kRetryMaxDelayMs) ? kRetryMaxDelayMs
+                                                             : retry_delay_ms_ * 2;
+    std::cerr << "[media/comm] 仍连不上 broker（" << why << "），" << next << " ms 后重试"
+              << std::endl;
+    retry_delay_ms_ = next;
+    next_retry_ms_ = now + next;
+}
+
+size_t MediaCommandBridge::drain()
+{
+    // ★ 重连放在这里而不是只靠 start()：Start() 失败 = 接收线程没起 =
+    //   MqttComm::ReceiveLoop() 里的运行期重连永远跑不到（BUG_CASES B19 的教训）。
+    maybe_reconnect();
+
+    std::vector<InboundCommand> batch;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (queue_.empty())
+            return 0;
+        batch.swap(queue_); // 锁外处理：解码 / 施效可能拿 OsdParams 的写锁
+    }
+    for (size_t i = 0; i < batch.size(); ++i)
+        handle_one(batch[i]);
+    return batch.size();
+}
+
+// ---------- 一条命令：解码 → 校验 → 分发 → 回执 ----------
+void MediaCommandBridge::handle_one(const InboundCommand &item)
+{
+    std::string err;
+
+    // ① 主题 → 组件段 / 方向段（cmd 方向没有业务后缀）
+    evs::cmd::TargetProcess topic_comp = evs::cmd::TargetProcess::kInvalid;
+    evs::cmd::TopicDir dir = evs::cmd::TopicDir::kCmd;
+    if (!evs::cmd::ParseTopic(item.topic.data(), item.topic.size(), &topic_comp, &dir, &err))
+    {
+        std::cerr << "[media/comm] 丢弃（主题不合法）: " << err << std::endl;
+        return;
+    }
+    if (dir != evs::cmd::TopicDir::kCmd)
+    {
+        std::cerr << "[media/comm] 丢弃（方向段是 " << evs::cmd::ToString(dir)
+                  << "，本通道只收 cmd）: " << item.topic << std::endl;
+        return;
+    }
+
+    // ② 信封（v / component / action / msg）
+    evs::cmd::CmdMessage msg;
+    evs::cmd::CmdError code = evs::cmd::CmdError::kOk;
+    if (!evs::cmd::Decode(evs::cmd::JsonWire{item.payload}, &msg, &code, &err))
+    {
+        // 信封都解不出来 → 不知道 action / seq，没法关联回执，只能记日志
+        std::cerr << "[media/comm] 丢弃（信封解码失败: " << evs::cmd::ToString(code)
+                  << "）: " << err << std::endl;
+        return;
+    }
+
+    // 回执统一走这里：头的 component / action / seq 原样回带，订阅方靠 action+seq 关联
+    const auto send_result = [this, &msg](unsigned int ch, evs::cmd::CmdError c,
+                                          const std::string &e, bool dirty) {
+        // seq == 0 = 调用方不要求关联回执（Envelope::seq 注释 / protocol/README.md §5）：
+        // 回执里不带 seq 就没人能把它对上请求，发出去纯属噪声 → 静默不回。
+        // 反过来说：想收回执就必须带 seq >= 1。
+        if (msg.hdr.seq == 0)
+        {
+            std::cout << "[media/comm] seq=0（不要求回执）→ 不回执，code="
+                      << evs::cmd::ToString(c) << std::endl;
+            return;
+        }
+
+        evs::cmd::CmdResult res;
+        res.hdr = msg.hdr;
+        res.body.channel = static_cast<uint16_t>(ch);
+        res.body.code = c;
+        res.body.err = e;
+        res.body.gen = 0; // 注 1：OsdNode 还没转出 generation（protocol/README.md §5）
+        res.body.dirty = dirty;
+
+        if (chan_ == NULL)
+        {
+            std::cerr << "[media/comm] 回执未发（通道未启用）: " << evs::cmd::ToString(c)
+                      << std::endl;
+            return;
+        }
+        const std::string json = evs::cmd::EncodeResultJson(res);
+        if (!chan_->SendText(json))
+        {
+            std::cerr << "[media/comm] 回执发送失败: " << chan_->last_error() << std::endl;
+            return;
+        }
+        std::cout << "[media/comm] 回执 → " << evs::cmd::kMediaTopicReply
+                  << "  code=" << evs::cmd::ToString(c) << " seq=" << msg.hdr.seq << std::endl;
+    };
+
+    // ③ topic 与信封头交叉自检（防"主题 media、头 comm"的跨进程越权）
+    if (!evs::cmd::CheckTopicComponent(item.topic.data(), item.topic.size(),
+                                       msg.hdr.component, &err))
+    {
+        std::cerr << "[media/comm] 丢弃：" << err << std::endl;
+        return;
+    }
+
+    // ④ 参数级校验 + selector 归一化（三个 Decode 入口共用这一份，与线格式无关）
+    evs::cmd::MediaCommand mc;
+    if (!evs::cmd::DecodeMediaCommand(msg, &mc, &code, &err))
+    {
+        std::cout << "[media/comm] 拒绝 "
+                  << evs::cmd::ActionName(msg.hdr.component, msg.hdr.action) << ": " << err
+                  << std::endl;
+        send_result(msg.body.channel, code, err, false);
+        return;
+    }
+
+    // ⑤ 找目标 OSD 节点：channel 精确匹配，kChannelAll = 本进程全部
+    std::vector<OsdNode *> nodes;
+    collect_osd(mc.channel, &nodes);
+    if (nodes.empty())
+    {
+        const std::string why = "没有 channel=" +
+                                std::to_string(static_cast<unsigned int>(mc.channel)) +
+                                " 的 osd 节点";
+        std::cout << "[media/comm] 拒绝 "
+                  << evs::cmd::ActionName(msg.hdr.component, msg.hdr.action) << ": " << why
+                  << std::endl;
+        send_result(mc.channel, evs::cmd::CmdError::kNoChannel, why, false);
+        return;
+    }
+
+    // ⑥ 逐节点施效（hot_* 线程安全：改参数对象，绘制线程下一帧取快照，不会读到半份配置）
+    int ok_count = 0;
+    bool any_dirty = false;
+    std::string first_err;
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        OsdNode *node = nodes[i];
+        const std::string who = node->get_full_name();
+        std::string node_err;
+        bool ok = false;
+
+        if (!evs::cmd::IsPatchParam(mc.param))
+        {
+            // 动作型命令由分发器直接调，不编译成 patch（IsPatchParam 的契约）
+            if (mc.param == evs::cmd::MediaParam::kOsdQuery)
+            {
+                // ★ dump 不进回执（易超 4 KB，protocol/README.md §6 第 7 条）→ 只进日志
+                std::cout << "[media/comm] " << who << " 当前参数: " << node->hot_dump()
+                          << std::endl;
+                ok = true;
+            }
+            else if (mc.param == evs::cmd::MediaParam::kOsdSave)
+            {
+                ok = node->hot_save_now(&node_err);
+                if (!ok && node_err.empty())
+                    node_err = "hot_save_now 失败（原因见节点日志）";
+            }
+            else
+            {
+                node_err = "该动作型命令尚未接分发器";
+            }
+        }
+        else
+        {
+            std::string patch;
+            evs::cmd::CmdError pcode = evs::cmd::CmdError::kOk;
+            if (!evs::cmd::MediaParamToPatch(mc, &patch, &pcode, &node_err))
+                ok = false; // node_err 已带原因
+            else
+                ok = node->hot_apply_patch(patch, &node_err);
+        }
+
+        if (ok)
+            ++ok_count;
+        else if (first_err.empty())
+            first_err = who + ": " + (node_err.empty() ? std::string("（无原因）") : node_err);
+
+        if (node->hot_dirty())
+            any_dirty = true;
+    }
+
+    evs::cmd::CmdError code_out = evs::cmd::CmdError::kOk;
+    std::string err_out;
+    if (ok_count == 0)
+    {
+        code_out = evs::cmd::CmdError::kRejected; // 全部失败：原因来自下层原文
+        err_out = first_err;
+    }
+    else if (ok_count < static_cast<int>(nodes.size()))
+    {
+        err_out = std::to_string(ok_count) + "/" + std::to_string(nodes.size()) +
+                  " 个节点成功；首个失败 " + first_err;
+    }
+
+    std::cout << "[media/comm] " << evs::cmd::ActionName(msg.hdr.component, msg.hdr.action)
+              << " ch="
+              << (mc.channel == evs::cmd::kChannelAll
+                      ? std::string("all")
+                      : std::to_string(static_cast<unsigned int>(mc.channel)))
+              << " → " << ok_count << "/" << nodes.size() << " 个 osd 节点，"
+              << evs::cmd::ToString(code_out) << std::endl;
+
+    send_result(mc.channel, code_out, err_out, any_dirty);
+}
+
+// ---------- 按 channel 收集 OSD 节点 ----------
+void MediaCommandBridge::collect_osd(unsigned int channel, std::vector<OsdNode *> *out) const
+{
+    if (out == NULL)
+        return;
+    for (size_t i = 0; i < sets_.size(); ++i)
+    {
+        const PipelineSet &set = sets_[i];
+        if (channel != evs::cmd::kChannelAll &&
+            static_cast<unsigned int>(set.channel) != channel)
+            continue;
+        for (size_t j = 0; j < set.nodes.size(); ++j)
+        {
+            // 按类型而不是节点名判断：命名是配置里的事，改名不该让分发失效
+            OsdNode *osd = dynamic_cast<OsdNode *>(set.nodes[j].get());
+            if (osd != NULL)
+                out->push_back(osd);
+        }
+    }
+}
+
+} // namespace media
+} // namespace evs

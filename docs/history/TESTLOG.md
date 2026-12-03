@@ -99,6 +99,10 @@
 | 2026-11-30 | **`make delete-record`**（清 `out/recordings` 录像产物） | `make -n delete-record` / `make help` / `make info` 展开符合预期（`REC_DIR = out/recordings`）；真实录 1 段 `ch0_20261130_154523.mp4`（2.4 MB，SIGINT 收口）→ `make delete-record` 打印「共 1 个文件 / 2.4M」+ 目录消失 + `RC=0`；重复执行「没有 out/recordings，无需删除」+ `RC=0`；`REC_DIR=/` → 拒绝执行 `RC=2`（见 5.32） | ✅ 通过 |
 | 2026-12-02 | **OSD 配置外置 `config/osd.json` + 通用 `include` 机制** | `cmake --build out -j8` RC=0；`run_t3_node_json.sh` **116 项 PASS / fail=0**（新增 B2 段 8 项：include 已展开 + 内容正确 + 元素数证明未合并）；`run_t9_osd.sh` **172 项 PASS**；`run_t8_deps.sh` 13/13；`run_t2_node_config.sh` ALL PASS；`evs_media` 日志两行 `[configmgr] … ← channels["0"]` / `← general`；`.nv12` 帧级采样：general 三元素全中、`channels["0"]` 的 general box 命中 **0/116**（替换而非合并）（见 5.38） | ✅ 通过 |
 | 2026-12-02 | **文档全量对齐 S6（根目录 + 索引 + 计数）**：根 `README.md`（新增「叠加（OSD）」行、自检补 T9、索引补 `module_osd/`、`config/` 行补 `osd.json`/`upgrade.json`/`mosquitto.conf`、末尾基线改 2026-12-02）、`AGENTS.md` / `.clinerules/00-handoff.md`（S0–S5 → **S0–S6**、191 → **256**、T8 12 条 → **13 条**）、`docs/README.md` + `docs/design/DESIGN_OSD.md` + `docs/design/README.md`（S0–S6）、`docs/ARCHITECTURE.md`（目录树补 `module_osd/`、T8 12→13 条）、`docs/STATUS.md`（新增叠加节点行、T1–T9 共 **722** 项、T3 104→116、T8 12→13）、`docs/ops/COMMANDS.md`（T3 期望 116、补 T9、八套）、`docs/interview/INTERVIEW.md` / `README.md`（深入 22 → **28** 题、基线改 `14c00ab` + OSD 工作树）、`scripts/tests/README.md`（T3 105→116、T9 172→256 + M 段覆盖）、`src/README.md`（节点列表六个） | 复跑取证：`run_t9_osd.sh` → `T9 OSD: ALL PASS`，`[PASS]` 行 **256 / FAIL 0**；`run_t3_node_json.sh` → `passes=116 fails=0 skips=0`；`run_t8_deps.sh` → `PASS=13 FAIL=0 SKIP=0` + `T8 DEPS: ALL PASS`。残留扫描：`grep -rn 'S0–S5\|453\|七套\|passes=104\|12 条 readelf'`（排除 `3rdparty/` 与 TESTLOG 历史小节）**0 命中** | ✅ 通过（纯文档，无 C++ / CMake / 配置改动，未重新编译） |
+| 2026-12-03 | **指令协议（按组件分文件）**：新增 `src/comm/protocol/{cmd_protocol.{h,cpp},media_protocol.{h,cpp},comm_protocol.h,upgrade_protocol.h,README.md}`（comm / upgrade 为空骨架） | 按本轮约定**未接总线、未进 CMake**；仓库外验收程序 `/tmp/t_cmd_protocol.cpp`：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd …` → **BUILD_RC=0**（0 warning）；`/tmp/t_cmd` → **RESULT: PASS (fail=0)**：8 条正向（五条命令 + 预留，逐条打印 `selector` 与 patch 形状）、10 条负向（`v=2` / 跨段 `target` / 未知助记符 / `0x0400` / `size=5000` / 类型不符 / `osd.enable` 带 selector / `osd.element.color` 缺 selector / `query` 带值 / `0x0100`）+ 回执编码 + `Encode→Decode` 往返（见 5.42） | ✅ 通过（协议层自洽；patch 形状已按 `osd_params.cpp:975`（顶层 `enable`）与 `:1052`（`elements[].select` + 字段合并）核对，**未真跑 OSD 节点**） |
+| 2026-12-03 | **文档止损 + 义务分级**（用户选 4+1+2）：新建 `docs/history/WORKLOG.md`（收编 `.clinerules` / `AGENTS.md` 里全部「工作树追加 / 已入库追加」段落，9 条 + 1 补记，**逐字未删**）；两份入口文件改为「指针 + 跳读表 + 硬约束 12 条 + 收尾」；`docs/HANDOFF.md` 新增 **§2.10 文档义务分级（L-A / L-B / L-C）** + §2.9 自检项 + R5 表登记 `WORKLOG.md` + R6 第 2 条改为按级回写；`docs/README.md` 索引表 / 目录树 / 维护规则同步 | 体量：`AGENTS.md` 36 行 20,604 B → **35 行 2,415 B**（-88%）、`.clinerules/00-handoff.md` 88 行 25,371 B → **63 行 5,764 B**（-77%）、`WORKLOG.md` 新建 61 行 19,564 B（两份合计 45,975 B → 27,743 B，-40%，且由"两份近似拷贝"变为"一份真源 + 两份入口"）；协议层复验：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd2 /tmp/t_cmd_protocol.cpp src/comm/protocol/{cmd_protocol,media_protocol}.cpp` → **BUILD_RC=0**（0 warning）、`/tmp/t_cmd2` → **RESULT: PASS (fail=0)** / `RUN_RC=0`（8 正向 + 10 负向 + 回执 + `Encode→Decode` 往返，与 §5.42 记录一致） | ✅ 通过（纯文档，未改 C++ / CMake / config，未重新编译工程；本轮自身按 §2.10 判 = **L-A**，仅该级要求的一行） |
+
+
 
 
 
@@ -1714,6 +1718,426 @@ check(elems_ok, "ch0 osd 元素数 = 3（text + crosshair + pip，不与 general
 **踩到的两个点**（已写进 README §11.4 / INTERVIEW §4.28）：① 回写时旧段的 `_comment` 会带进新段，所以"往返比较"要先剔掉注释字段；② `nlohmann::json` 对象按 key 排序，回写会把整份文件重排（值不变、格式变）→ 只在 `dirty()` 时写。
 
 
+
+### 5.42 L2 · 指令协议层：按进程分文件（`src/comm/protocol/`）（2026-12-03）
+
+**目标**：通信层要用一条链路驱动三个进程的参数（第一件事是 `evs_media` 里 OSD 的开关 / 颜色 /
+十字尺寸）。定信封 + 分发规则，**本轮只落协议文件，不接总线、不进 CMake**。
+
+**新增文件**
+
+| 文件 | 内容 |
+| --- | --- |
+| `cmd_protocol.{h,cpp}` | 信封：`TargetProcess`（media/comm/upgrade）、`kChannelAll=0xFFFF`、`ValueType`、`CmdValue`、`CmdMessage`、`CmdResult`、`CmdError`、`TargetOfCmd()`、`ValidateEnvelope()`、`ParseHexColor/FormatHexColor`、`DecodeJson/EncodeJson/EncodeResultJson`、`ResolveCmdName()` |
+| `media_protocol.{h,cpp}` | 媒体进程参数枚举 `MediaParam`（`0x0101` osd.enable / `0x0102` osd.color / `0x0103` crosshair.enable / `0x0104` crosshair.color / `0x0105` crosshair.size + 预留 `0x0110..`）+ `DecodeMediaCommand()`（类型 / 范围 / selector 归一化）+ `MediaParamToPatch()`（出 `hot_apply_patch` 的 patch JSON） |
+| `comm_protocol.h` / `upgrade_protocol.h` | 空骨架，占住 `0x02xx` / `0x03xx` 段 |
+| `README.md` | 分文件规则、三层寻址、五条命令表、MQTT 报文样例、§5 下一轮接线链、§6 已知限制、§7 CMake 步骤、§8 加命令步骤 |
+
+**为什么 `cmd` 高字节编进程**：一个 UDP 端口 / 一个 broker 上要能寻址三个进程，
+`0x01xx` / `0x02xx` / `0x03xx` 让"收包方一眼知道该转给谁"；`ValidateEnvelope()`
+发现 `target` 与 `cmd` 段不符直接回 `kBadTarget`（防止 `evs_comm` 把 OSD 命令当自己的）。
+
+**验收**（仓库外程序，产物不进仓库）
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 编译 | `g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd /tmp/t_cmd_protocol.cpp src/comm/protocol/*.cpp` | **BUILD_RC=0**，0 warning |
+| 正向 | `/tmp/t_cmd` | 五条命令 + 预留命令：`selector` 归一化（空 → `text` / `crosshair`）、patch 形状、`color` 两种写法（`"#FF0000"` / `[255,0,0]`）全部符合 `osd_params.cpp` 的 `ApplyPatch` 入口 |
+| 负向 | 同上 | 10 条全被拒且 `code` 精确：`v=2`→`kBadVersion`、`target=media`+`0x0301`→`kBadTarget`、未知助记符 / `0x0400`（不属于任何段）/ `0x0100`→`kUnknownCmd`、`size=5000`→`kBadValue`（`err` 前缀 `value:`）、`enable` 收到颜色→`kBadValue`（`value:`）、`osd.enable` 带 selector→`kBadValue`（`selector:`）、`osd.element.color` 缺 selector→`kBadValue`（`selector:`）、`osd.query` 带值→`kBadValue`（`value:`） |
+| 回执 / 往返 | 同上 | `EncodeResultJson`（含 `ok/code/gen/dirty/err`）可被 `DecodeJson` 解回同值；`FormatHexColor(ParseHexColor(s)) == s` |
+
+**结论**：协议层自洽，`RESULT: PASS (fail=0)`。下游 `hot_*` 的形状以 `osd_params.cpp:975`
+（顶层 `enable`）与 `:1052`（`elements[].select` + 字段合并 + 重校验）为准核对过，
+**但没有真跑 OSD 节点**——真接线时要按 `README.md` §5 的链路实测落地像素。
+
+**两条被纠正的判断**（写进 `README.md` §6 与 `INTERVIEW.md` §4.29）：
+① `FindElements` 不接受"空 select"，所以 `osd.color` 默认作用域是 `text` 而不是"全部"，
+且该通道必须真有 `text` 元素；② `gen` 字段暂时只能填 0 —— `generation()` 在
+`OsdParams` 上，`OsdNode` 没转发。
+
+**复验（同轮收尾，2026-12-03）**：改完注释再跑一遍
+`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd2
+/tmp/t_cmd_protocol.cpp src/comm/protocol/{cmd_protocol,media_protocol}.cpp`
+→ **BUILD_RC=0 / 0 warning**，`/tmp/t_cmd2` → **`RESULT: PASS (fail=0)` / RUN_RC=0**；
+另用 `g++ -c` 出两个 `.o` 做 `nm` 核对：17 个 `evs::cmd::*` 符号全部有定义，
+未定义符号只剩 libc（`strtoll` / `strtod` / `strcmp` / `memmove` / `memset` / `localeconv` /
+`tolower`）与 `std::`/`nlohmann` 模板实例（`cmd_protocol.o` 反向引用 `media_protocol.o` 的
+`ParseMediaParam` / `ValidateEnvelope` / `FormatHexColor`，两者一起进 `comm_api` 才闭合）。
+
+**同轮修掉的 4 处文档口径错**（都只是注释 / 文档，不改行为）：
+① `README §7` 原写 `comm_api` 用 `PUBLIC` 带 `src/common` → 改 `PRIVATE`（`json.hpp` 只出现在两个
+`.cpp`，头文件只有 `<cstdint>`/`<string>`，不该把这条头路径传染给 `evs_comm` / `evs_upgrade`）；
+② `README §3` 的 `osd.query` 原写"回执带 `hot_dump()`" 与 §6.7"不进回执（4 KB 上限）"自相矛盾 → 统一成
+"分发器读 `hot_dump()`，超 4 KB 不进回执"（`media_protocol.h` 注释同步）；
+③ `README §9` 写"7 个 `hot_*`" → 实为 **9 个**（协议层只用到 4 个：`hot_apply_patch` / `hot_dump` /
+`hot_dirty` / `hot_save_now`）；④ `media_protocol.h` 文件头指向 `README §4`（那是报文样例）→ 改 `§5`（接线链）。
+上表负向行的 `code` 名也按 `CmdError` 枚举实际值改了 —— 协议层**没有** `kOutOfRange` / `kBadType` /
+`kBadSelector`，范围 / 类型 / selector 三类错误统一是 `kBadValue`，细分靠 `err` 的前缀
+（`value:` / `selector:` / `cmd:`）。
+
+---
+
+### 5.43 L2 · 协议层表驱动 + 三入口（Json/Hex/Bin）+ codegen（2026-12-03）
+
+**动机（先有账再动手）**：`media_protocol.cpp` 第一版 484 行，其中 **69%** 是把同一条命令的规则写
+5 遍 —— `ToString` 30 + `ParseMediaParam` 19 + `IsPatchParam` 18 + `DecodeMediaCommand` **176** +
+`MediaParamToPatch` 91。11 条命令 × 5 处 × ~6 行 ≈ 330 行，所以"才几条命令就快 500 行"是结构问题，
+不是命令多。
+
+**改法**：`src/comm/protocol/media.json`（唯一真源）→ `scripts/protocol/gen_protocol.py` → `media_protocol_gen.{h,cpp}`
+（枚举 + `kMediaSpecs[]` + 映射）；引擎（`protocol_spec.*` + `media_protocol.cpp`）只按
+`SelPolicy`（4）/ `ValueType`（5）/ `PatchShape`（3）分派，**与命令数量无关**。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 编译（4 个 TU） | `g++ -std=c++14 -Wall -Wextra -Wswitch -Wshadow -I src/common -I src/comm/protocol -c` | **RC=0 / 0 warning**（改前一版有 1 个 `-Wunused-function`，已删本地 `ToLower`） |
+| 2 | 新测试 | `/tmp/t_protocol_v2.cpp`（表自检 / 枚举↔助记符↔编号 / JSON 正负向 / patch 生成 / 二进制 14 项 / JSON↔hex 逐字段等价） | **PASS=145 FAIL=0，RC=0** |
+| 3 | 旧测试零回归 | `/tmp/t_cmd_protocol.cpp`（上一轮 8 正向 + 10 负向 + 回执 + 往返） | **RESULT: PASS (fail=0)**；patch 输出与错误文案**逐字未变** |
+| 4 | 漂移守卫 | `gen_protocol.py --check` | 首次 **RC=1**（真的抓到"改了生成器转义但没重生成"）→ 重新生成后 **RC=0** |
+| 5 | 表自检（替 `-Wswitch`） | `ValidateMediaParamTable()` | 通过；故意改生成物里表项数 → 报"与枚举声明不一致（生成物被手改过？）" |
+| 6 | 命令表同源 | `gen_protocol.py --emit-md` | 输出 11 行 markdown，与 `README.md` §3 表一致（以后贴表不用手抄） |
+
+**边界（不许当成已实现）**：未进 CMake、未订阅 topic、**UDP 帧头与分片重组未实现**
+（`BinWire` 只是编解码；`DESIGN_IPC.md` §6.1 的 32 B 头、`frag_idx/frag_cnt` 仍是设计稿）。
+`--check` 未接入 `make`/CI（只在提交前手动跑）。
+
+**记录位置**：`docs/history/WORKLOG.md` 2026-12-03 第 2 条；说明与线格式 → `src/comm/protocol/README.md` §10。
+
+### 5.44 L2 · topic 与事件表进真源：`transport` + `events[]` → 生成 topic 常量 / `MediaEvent` 表 / 跨表撞号自检（2026-12-03）
+
+**触发**：用户问「media 协议里怎么没有 topic」。查证：`media.json` 里 **零个 topic**，而三处文档
+写着 `evs/v1/media/cmd/{start,stop,set_osd}` —— 这三个动作名在协议里**一个都不存在**
+（真实动作是 `osd.enable` / `osd.crosshair.size` / `osd.query`）。同时发现 `target` 是**死键**
+（只在生成器校验列表里，`target→component` 改名后无人消费）。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 编译（4 个库 TU + 测试） | `g++ -std=c++14 -Wall -Wextra -I src/common -I src/comm/protocol`（`cmd_protocol` / `media_protocol` / `protocol_spec` / `media_protocol_gen` + 临时测试） | **RC=0 / 0 warning** |
+| 2 | topic + 事件表测试 | `/tmp/evs_topic_test.cpp`（topic 常量 / `ParseTopic` 正负向 / `CheckTopicComponent` / 事件表查询 / `MediaEventTopic` / `ParseMediaEvent` / `FindEventBySuffix` / `ToString(MediaEvent)` / 两表自检 / 方向边界） | **41 passed, 0 failed** |
+| 3 | 生成物稳定 | `gen_protocol.py --check` | **RC=0**（"生成物已是最新（11 条命令）"） |
+| 4 | 负向配置（生成器能否抓手写错误） | 4 个 `/tmp/neg_*.json`：① 事件与命令撞号 ② suffix 含 `/` ③ transport 两方向重名 ④ 事件编号出段 | **全部 exit=2**，且**一次列全**所有问题（不是遇错即退） |
+| 5 | 方向边界（有意行为，非 bug） | `Envelope{component=media, action=0x01A3}` → `ValidateEnvelope` 通过；`FindMediaParam(0x01A3) == NULL` | 证明事件**共用编号空间但不在命令表** —— cmd 入口解不了 evt，属设计如此 |
+
+**新增/改动**：`media.json`（`transport` + `events[]` 6 条 `0x01A0`–`0x01A5` +
+`event_segment`/`event_enum`/`event_array`，删 `target`）；`gen_protocol.py`（`TOPIC_SEG_RE`、
+`validate_transport()`、`validate_events()`（含与 commands 跨表撞号）、生成 topic 常量与事件表）；
+`protocol_spec.h/.cpp`（`EventSpec` + `FindEvent`/`FindEventByName`/`FindEventBySuffix`/`ValidateEventTable`）；
+`cmd_protocol.h/.cpp`（`TopicDir` + `ToString(TopicDir)` + `ParseTopic()` + `CheckTopicComponent()`）。
+
+**边界**：仍未进 CMake、仍不订阅 topic；`evt` **方向只有表没有收发器**（无发布函数、
+无 `suffix→EventSpec` 反查），见 `README.md` §6.9。
+
+**补充（同日，用户追问「`transport` 的 `cmd`/`report`/`evt` 与 `commands`/`events` 是否一一对应」）**：
+**不是**。`events` ↔ `evt` 一对一；`commands` ↔ `cmd` **+ `report`** 一对二 —— `report` 的 `action` 由
+`EncodeResultJson` 原样回带请求编号、体是固定结构 `ReportBody`，没有独立编号空间，所以没有 `reports[]` 表。
+（本段原写 `ack`；同日晚些时候该方向段改名为 `report`，见 §5.45。）
+已补 `README.md` §4.1「三个方向、两张表」对照表。同批修正 `§10.7` 两处**错映射**：
+① `component_id` 这个 json 键**不存在**（`TargetProcess` 的 `kMedia = 1` 手写在 `cmd_protocol.h`）；
+② `notes` 并非 `--emit-md` 输出（`grep -n notes gen_protocol.py` 零命中，生成器**不消费**它）
+—— 属 `target` 同类死键，已记入 `§6` 第 10 条。复跑：`--check` RC=0、测试 **41 passed** 不变（本补充只改文档）。
+
+**记录位置**：`WORKLOG.md` 2026-12-03 第 3 条；说明 → `src/comm/protocol/README.md` §4/§6.8-10/§8/§10.7；
+原理 → `INTERVIEW.md` §4.31 / `BUG_CASES.md` §2.26。
+
+### 5.45 L2 · `ack` → `report`：方向段改名（全链路一致，不留别名）（2026-12-03）
+
+**触发**：用户要求「ack 修改为 report」。语义理由：该方向承载的是**执行结果**（`code` / `err` / `gen` /
+`dirty`），不是"确认收到"；`ack` 还容易与 MQTT 自身的 PUBACK（QoS1 传输层确认）混为一谈。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 生成物重生成 | `gen_protocol.py --in src/comm/protocol/media.json` | 写出 2 个文件；`kMediaTopicReport = "evs/v1/media/report"` |
+| 2 | 编译（4 TU + 测试） | `g++ -std=c++14 -Wall -Wextra -I src/common -I src/comm/protocol` | **RC=0 / 0 warning** |
+| 3 | topic + 事件表测试 | `/tmp/evs_topic_test.cpp` | **43 passed, 0 failed**（比 §5.44 多 2 条断言） |
+| 4 | **旧名必须被拒**（新增） | `ParseTopic("evs/v1/media/ack", 17, …)` | **false**；`*err` = `topic: 方向段只能是 cmd / report / evt，实际：ack` |
+| 5 | 生成物稳定 | `gen_protocol.py --check` | **RC=0** |
+| 6 | 全仓残留扫描 | `grep -rn '\<ack\>' src/comm/protocol/ scripts/protocol/` | 只剩**注释里的历史说明**（"2026-12-03 由 ack 改名"），无可执行引用 |
+
+**新增/改动**：`media.json`（`transport.report` + notes）；`gen_protocol.py`（方向键列表 / 常量名映射 / 两条文案）；
+`cmd_protocol.h`（`TopicDir::kReport`、`struct ReportBody`）；`cmd_protocol.cpp`（`ToString` / `ParseTopic` / 文案）；
+生成物 2 个；文档 8 个（清单见 `WORKLOG.md` 同日第 4 条）。
+
+**边界**：**不做别名兼容** —— 旧主题 `evs/v1/media/ack` 现在会被 `ParseTopic` 拒绝，这是有意为之
+（两套写法并存 = 两个可写位置，正是 B26 那个 bug 的形态）。未入库、未进 CMake、未接总线；
+`DESIGN_IPC` §6.1 的 UDP 帧头 `type=3` 注释同步改了，但**该帧头本身仍未实现**（与改名前的状态相同）。
+
+**记录位置**：`WORKLOG.md` 2026-12-03 第 4 条；说明 → `src/comm/protocol/README.md` §4.1 / §6.8；
+现状 → `HANDOFF.md` §1.2；`BUG_CASES.md` §2.26 与 `INTERVIEW.md` §4.31 同步措辞。
+**未新增 bug 案例**：本项是**主动改名**，不是缺陷（细节按 §2.10 的 L-B 处理）。
+
+### 5.46 L2 · 方向 → 表映射进真源：`transport.directions.{segment,table}` → `kMediaDirections[]`（2026-12-03）
+
+**触发**：用户指出「`commands` 属于 `transport.cmd`，你却没有对应的映射或字段，别人一看只能靠猜」。
+查证成立：`transport.cmd` 是裸字符串，与顶层 `commands[]` 之间**没有任何机器可校验的链接** ——
+写成 `"command"`（少个 `s`）`--check` 照样是绿的；`report` 方向干脆没有表，只能靠 README 散文解释。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 生成物重生成 | `gen_protocol.py --in src/comm/protocol/media.json` | 更新 `media_protocol_gen.cpp`（`.h` 未变）；新增 `kMediaDirections[]` 3 项 |
+| 2 | 编译（4 TU + 测试） | `g++ -std=c++14 -Wall -Wextra -I src/common -I src/comm/protocol` | **RC=0 / 0 warning** |
+| 3 | topic + 事件表 + 方向表测试 | `/tmp/evs_topic_test.cpp` | **53 passed, 0 failed**（比 §5.45 多 10 条断言） |
+| 4 | **运行时链路闭环**（新增） | `ParseTopic("evs/v1/media/report")` → `ToString(kReport)` → `FindMediaDirection()` → `->table` | `"commands"` —— 分发器可照此选表，不必 `switch` 硬编码 |
+| 5 | 三个方向各自的表（新增） | `FindMediaDirection("cmd" / "report" / "evt")` | `commands` / `commands` / `events`；`kMediaDirectionsCount == 3` |
+| 6 | 旧名与大小写（新增） | `FindMediaDirection("ack")` / `("CMD")` / `(NULL)` | 全部 `NULL`（改名不留别名；方向段大小写敏感） |
+| 7 | 无死表（新增） | 遍历 `kMediaDirections[]` 收集 `table` | `commands` 与 `events` **都出现** |
+| 8 | 生成物稳定 | `gen_protocol.py --check` | **RC=0**（"生成物已是最新（11 条命令）"） |
+| 9 | **负向配置（新增 6 个）** | ① 缺 `evt` 方向 ② `table` 写 `command` ③ 两方向 `segment` 相同 ④ `events` 无方向引用（死表）⑤ 多一个 `stream` 方向 ⑥ `segment` 含 `/` | **全部 exit=2**，报错**精确到 json 路径**且一次列全 |
+
+**新增/改动**：`media.json`（`transport` 改为 `directions{cmd,report,evt}.{segment,table}` +
+`notes` 增一段说明）；`gen_protocol.py`（`DIRECTION_KEYS` / `MESSAGE_TABLES` 常量、
+`validate_transport()` 重写、`gen_header` / `gen_source` / `gen_markdown` 三处输出方向表、
+5 处 `tr[方向]` 改走 `tr["directions"][方向]["segment"]`）；生成物 2 个；测试 +10 条。
+
+**为什么映射放方向侧**（README §4.1 / INTERVIEW §4.32）：同一条命令既走 `cmd`（请求）又出现在
+`report`（结果回带），**标在消息上无法表达**；AsyncAPI 3.x 的 `operations.messages.$ref`、
+OpenAPI 的 `requestBody`/`responses.$ref`、gRPC 的 `rpc` 都在**通道侧**引用消息类型。
+
+**边界**：`MESSAGE_TABLES` 是生成器里的硬编码常量（加第三张表要人工确认，见 README §6 第 11 条）；
+仍未入库、未进 CMake、未接总线。
+
+**断言数口径说明**：§5.44 的 41 项、§5.45 的 43 项、本次 53 项都是**各自当时**的断言数
+（`/tmp/evs_topic_test.cpp` 是持续追加的临时文件）。按本文末第 4 条，**旧记录不回头改**。
+
+**记录位置**：`WORKLOG.md` 2026-12-03 第 5 条；说明 → `src/comm/protocol/README.md`
+§4.1 / §6.8 + §6.11 / §10.7；现状 → `HANDOFF.md` §1.2；原理 → `INTERVIEW.md` §4.32。
+**未新增 bug 案例**：本项是**主动补设计缺口**（用户指出的映射缺失），不是缺陷（按 §2.10 的 L-B 处理）。
+
+### 5.47 L2 · 四方向四表：`reply`(/rpy) 与 `report`(/report) 拆分 + `replies[]` / `reports[]` 空表占位（2026-12-03）
+
+**触发**：用户要求「`report` 的 table 要另建一张表」并「再加一张 `reply` 表（命令结果）」，同时为 `reply` 定 topic 段名。
+
+**定案**（方向键 = 语义名，段名 = wire 上那一段，**两者分开**）：
+
+| 方向键 | 段名 | 表 | 语义 |
+| --- | --- | --- | --- |
+| `cmd` | `cmd` | `commands` | 下行请求（一类消息一个编号） |
+| `reply` | `rpy` | `replies`（空） | 命令结果：回带请求 `action`，体统一 `ReportBody`，不占独立编号 |
+| `report` | `report` | `reports`（空） | 周期状态上报（heartbeat / stats 一类，成员未定） |
+| `evt` | `evt` | `events` | 离散事件（跃变） |
+
+**段名为什么是 `rpy` 而不是 `reply`**：`/reply` 与 `/report` 前缀几乎相同（日志/抓包会认错）；
+`rpy` 与 `cmd` / `evt` 同为 3 字母。否掉的候选：`res`（视频项目里会读成 **resolution**）、
+`rep` / `rpl` / `rsp`（与 `rpt` 只差一位，等于没区分）、`ack`（语义是"确认收到"）。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 生成物重生成 | `gen_protocol.py --in src/comm/protocol/media.json` | 更新 `.h` + `.cpp`；新增 `kMediaTopicReply = "evs/v1/media/rpy"`；`kMediaDirections[]` 3 → **4 项** |
+| 2 | 编译（4 TU + 测试） | `g++ -std=c++14 -Wall -Wextra -I src/common -I src/comm/protocol` | **RC=0 / 0 warning**（`-Wswitch` 覆盖新增的 `TopicDir::kReply`） |
+| 3 | topic + 事件 + 方向表测试 | `/tmp/evs_topic_test.cpp` | **62 passed, 0 failed**（比 §5.46 多 9 条） |
+| 4 | 新方向常量与段名 | `kMediaTopicReply` / `ToString(kReply)` | `"evs/v1/media/rpy"` / `"rpy"` |
+| 5 | **键 ≠ 段名**（新增） | `ParseTopic("evs/v1/media/reply")` / `FindMediaDirection("reply")` / `("rpy")` | 前两者**被拒 / NULL**，`rpy` 命中 —— 不允许两套写法并存 |
+| 6 | 四表映射（改） | `FindMediaDirection("cmd"/"rpy"/"report"/"evt")` | `commands` / `replies` / `reports` / `events`；`kMediaDirectionsCount == 4` |
+| 7 | 运行时链路闭环（改） | `ParseTopic("evs/v1/media/rpy")` → `ToString(kReply)` → `FindMediaDirection` → `->table` | `"replies"`；report 同理 → `"reports"` |
+| 8 | 无死表（改） | 遍历 `kMediaDirections[]` 收集 `table` | **四张表都出现**（含两张空表） |
+| 9 | 段名互不相同（新增） | 两两比较 `kMediaDirections[i].segment` | 无重复 |
+| 10 | 生成物稳定 | `gen_protocol.py --check` | **RC=0**（"生成物已是最新（11 条命令）"） |
+| 11 | **负向配置（新增 7 个）** | ① 缺 `reply` 方向 ② 多一个 `bogus` ③ `report.table` 写 `reportz` ④ `reply.segment` 与 `report` 撞 ⑤ `report` 改指 `commands`（`reports` 变死表）⑥ 删 `reports` 键但方向仍引用 ⑦ `replies` 写成对象而非数组 | **全部 exit=2**，报错**精确到 json 路径** |
+
+**新增/改动**：`media.json`（`directions` 增 `reply`、`report.table` 改 `reports`、新增 `replies: []` / `reports: []`、
+`notes` 增「四方向分工」与「与 events 的边界」）；`gen_protocol.py`（`DIRECTIONS` 元组把方向键与 topic 常量后缀**绑死在同一个元组**、
+`DIRECTION_KEYS` / `DIRECTION_TOPIC_NAME` 由它派生、新增 `DIRECTION_NOTES` + 同步自检、`MESSAGE_TABLES` 扩到 4、
+段重复的报错文案改从 `len(DIRECTION_KEYS)` 派生）；`cmd_protocol.h`（`TopicDir::kReply = 3` **追加在末尾**不重排旧值、
+`ToString` 注释改为"返回段名"、`ReportBody` 注释说明它走 reply 方向）；`cmd_protocol.cpp`（`ToString` 加 `kReply` → `"rpy"`、
+`ParseTopic` 加 `rpy` 分支、报错文案列**段名**而非方向键）；README §2 / §4.1 / §6.11 / §10.7；
+`docs/design/DESIGN_IPC.md` §5.1；生成物 2 个；测试 +9 条。
+
+**空表为什么合法**：`replies` 空是因为结果体**统一**（没有"每条命令一个结果定义"可登记）；`reports` 空是因为成员**未定**。
+生成期把 `[]` 当"表存在"（在 `MESSAGE_TABLES` 里），所以「还没内容」与「表不存在」走两条不同路径 —— 后者报死表/指向不存在的表。
+**故意不提前双写心跳**：让 `heartbeat` 同时留在 `events[]` 又进 `reports[]`，会造成同一秒往两个主题发同一条心跳（两份真源）。
+
+**边界**：`evt.heartbeat`(0x01A3) / `evt.stats`(0x01A4) **仍在 `events` 表**，未迁进 `reports`
+（用户「这个还没想好」）；判据（**跃变 → events / 周期快照 → reports**）已写进 `media.json` 的 `notes` 与
+`DESIGN_IPC.md` §5.1，将来迁移按它执行、不靠记忆。仍未入库、未进 CMake、未接总线。
+
+**记录位置**：`WORKLOG.md` 2026-12-03 第 6 条；说明 → `src/comm/protocol/README.md` §4.1 / §6.11 / §10.7；
+设计 → `docs/design/DESIGN_IPC.md` §5.1。
+**未新增 bug 案例**：主动扩展协议结构（L-C 设计变更），无"曾被误判方向"的成分，不满足 §2.10 的档案条件。
+
+### 5.48 L2 · 删掉 `evt` / `events`：上行只留 `report` 一条通道（方向 4 → 3、表 4 → 3）（2026-12-03）
+
+**触发**：用户「把 `evt` 和 `events` 去掉」，并在选项中选定「6 条成员**搬进 `reports[]`**，
+保留编号 / qos / retain，topic 从 `/evt/<suffix>` 改成 `/report/<suffix>`」。
+
+**定案**（三方向 ↔ 三表，严格 1:1）：
+
+| 方向键 | 段名 | 表 | 语义 |
+| --- | --- | --- | --- |
+| `cmd` | `cmd` | `commands` | 下行请求（一类消息一个编号） |
+| `reply` | `rpy` | `replies`（空） | 命令结果：回带请求 `action`，体统一 `ReportBody` |
+| `report` | `report` | `reports`（**6 条**） | 上行**一条通道装全部上报**（事件 + 周期状态），每类带 `suffix` |
+
+搬到 `reports[]` 的 6 条（编号 / `suffix` / `qos` / `retain` **全部不变**，只换主题段与助记符前缀）：
+
+| 编号 | 旧 | 新 | topic 后缀 | QoS | retain |
+| --- | --- | --- | --- | --- | --- |
+| `0x01A0` | `evt.started` | `report.started` | `started` | 1 | 否 |
+| `0x01A1` | `evt.stopped` | `report.stopped` | `stopped` | 1 | 否 |
+| `0x01A2` | `evt.error` | `report.error` | `error` | 1 | 否 |
+| `0x01A3` | `evt.heartbeat` | `report.heartbeat` | `heartbeat` | 0 | **是** |
+| `0x01A4` | `evt.stats` | `report.stats` | `stats` | 0 | 否 |
+| `0x01A5` | `evt.offline` | `report.offline` | `offline` | 1 | **是**（LWT） |
+
+**为什么不是只摘掉方向、把 `events[]` 留着**：那样会出现「表叫 `reports`、类型叫 `EventSpec`、
+枚举叫 `MediaEvent`」的两套写法并存 —— 正是本协议层反复修掉的那类漂移。所以**类型名一起改**：
+`EventSpec`→`ReportSpec`（字段 `evt`→`id`）、`MediaEvent`→`MediaReport`、`kMediaEvents[]`→`kMediaReports[]`、
+`kEvt*`→`kReport*`、`MediaEventTopic()`→`MediaReportTopic()`、`FindMediaEvent`/`ParseMediaEvent`/
+`ValidateMediaEventTable`→`…Report…`、`FindEvent{,ByName,BySuffix}`/`ValidateEventTable`→`FindReport{,ByName,BySuffix}`/`ValidateReportTable`、
+`kMediaTopicEvt` **删除**、`kMediaTopicEvtWildcard`→`kMediaTopicReportWildcard`、json 键
+`event_segment`/`event_enum`/`event_array`→`report_segment`/`report_enum`/`report_array`。
+
+**`TopicDir` 重排**（`kEvt` 删除）：`kCmd=0` / `kReply=1` / `kReport=2`。上一轮把 `kReply` 追加在末尾
+是为了不扰动旧值，但删掉 `kEvt` 后中间会留一个空洞（`2` 没人用）—— 空洞比重新编号更难读。
+`TopicDir` 不落 wire（topic 是字符串），重排安全。
+
+**为什么合并**：原「跃变 vs 周期」的边界是**假设**而非契约（同一个 `started` 既是"变了一次"也是"当前状态"），
+代价却是订阅方要订两条主题、分发器两套表结构 —— 而两套解析字段完全一样（`suffix`/`qos`/`retain`）。
+合并后"按 suffix 过滤"能力一点没丢（`/report/error`、`/report/heartbeat` 照样能单独订阅）。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 生成物重生成 | `gen_protocol.py --in src/comm/protocol/media.json` | 更新 `.h` + `.cpp`；`kMediaTopicEvt` 消失、`kMediaTopicReportWildcard = "evs/v1/media/report/#"`；`kMediaDirections[]` 4 → **3 项** |
+| 2 | 编译（4 TU + 测试） | `g++ -std=c++14 -Wall -Wextra -I src/common -I src/comm/protocol` | **RC=0 / 0 warning**（`-Wswitch` 覆盖删掉 `kEvt` 后的枚举） |
+| 3 | topic + 上报表 + 方向表测试 | `/tmp/evs_topic_test.cpp` | **66 passed, 0 failed**（比 §5.47 多 4 条） |
+| 4 | 上报表内容 | `FindMediaReport(0x01A3)` | `suffix="heartbeat"` / `retain=true` / `qos=0` |
+| 5 | **topic 迁移**（新增） | `MediaReportTopic(0x01A3)` | `"evs/v1/media/report/heartbeat"`；未知编号 → `NULL` |
+| 6 | **全表无 `/evt/` 残留**（新增） | 遍历 `kMediaReports[]` 取 `MediaReportTopic()` | 6 条全部含 `/report/`、无一条含 `/evt/` |
+| 7 | **旧助记符被拒**（新增） | `ParseMediaReport("evt.stats")` | `false`（不留别名） |
+| 8 | **旧方向段被拒**（新增） | `ParseTopic("evs/v1/media/evt/heartbeat")` / `FindMediaDirection("evt")` | 前者 `false`（报错列出 `cmd / rpy / report`），后者 `NULL` |
+| 9 | 三表映射（改） | `FindMediaDirection("cmd"/"rpy"/"report")` | `commands` / `replies` / `reports`；`kMediaDirectionsCount == 3` |
+| 10 | 运行时链路闭环 | `ParseTopic("evs/v1/media/report/heartbeat")` → `kReport` → `FindMediaDirection` → `reports`；末段 `heartbeat` → `FindReportBySuffix` → `0x01A3(retain=1)` | 全通 |
+| 11 | 无死表 | 遍历 `kMediaDirections[]` 收集 `table` | 三张表都出现 |
+| 12 | 上报表自检 | `ValidateMediaReportTable()` / `ValidateReportTable()` 5 个负例（qos=3 / 后缀含 `/` / 后缀重复 / 编号重复 / 编号 0） | 正例通过、5 负例**全部被拒** |
+| 13 | 生成物稳定 | `gen_protocol.py --check` | **RC=0**（"生成物已是最新（11 条命令）"） |
+| 14 | **负向配置（11 个）** | ① 缺 `report` 方向 ② 加 `evt` 方向 ③ `reports[0].id=0x0101`（撞命令） ④ 后缀含 `/` ⑤ `qos=3` ⑥ 删 `report_enum` ⑦ `report_segment.min>max` ⑧ **把 `events` 键加回** ⑨ **残留 `event_enum`** ⑩ **顶层塞一张未登记的 `extra_table`** | **全部 exit=2**，报错精确到 json 路径 |
+
+**⚠ 本轮踩到的真坑（⑧）**：把 `events` 键加回 json 后，生成器**既不报错也不生成** ——
+它只认 `MESSAGE_TABLES` 白名单里的表，白名单外的表被**静默忽略**，文件看着还有这张表、实际没接线。
+这是\"两套写法并存\"最危险的一种（连报错都没有）。已补两条生成期检查：
+顶层残留 `events` / `event_segment` / `event_enum` / `event_array` → 报错并给出新键名；
+顶层出现\"像消息表\"的键（非空数组、成员是带 `id` 的对象）却没登记进 `MESSAGE_TABLES` → 报错。
+
+**改动清单**：`media.json`（删 `evt` 方向与 `events[]`、`reports[]` 收 6 条、`event_*`→`report_*`、
+`notes` 重写为「为什么把 evt 并进 report」）；`protocol_spec.h`（`EventSpec`→`ReportSpec` 等 6 个符号）；
+`protocol_spec.cpp`（4 个函数实现 + 报错文言改\"上报\"）；`gen_protocol.py`（`DIRECTIONS`/`MESSAGE_TABLES`/
+`DIRECTION_NOTES` 各减一项、`validate_events`→`validate_reports`、`gen_header`/`gen_source`/`gen_markdown`
+三处模板、**新增两条旧键残留检查**）；`cmd_protocol.h`（`TopicDir` 删 `kEvt` 并重排、注释）；
+`cmd_protocol.cpp`（`ToString` 删分支、`ParseTopic` 删 `evt` 分支、两处报错文案）；
+`README.md` §2/§4.1/§4.3/§6.9/§6.10/§6.11/§8/§9/§10；`DESIGN_IPC.md` §5.1/§5.3/§5.4/§9；
+`DESIGN_PROCESS_SPLIT.md` §0/§5.1/§2；`HANDOFF.md` §0；生成物 2 个；测试 +4 条、负例 +4 个。
+
+**范围说明**：只改 **media** 段。`upgrade` / `comm` 的 `evt` 是各自组件 json 里的事（且都还没落
+`transport` 段），本次**未动**；`DESIGN_IPC.md` §5.1 已注明"其它域仍按设计保留 evt、尚未实现"。
+`upgrade_service.cpp` 里的局部变量 `kEvtTail` 与协议方向无关，按「不做范围外顺手改」保留。
+
+**记录位置**：`WORKLOG.md` 2026-12-03 第 7 条；说明 → `src/comm/protocol/README.md` §4.1 / §4.3；
+设计 → `docs/design/DESIGN_IPC.md` §5.1。
+**bug 档案**：⑧ 的"静默忽略"有原理含量（生成器白名单 + 旧键残留 = 无声失效，曾被误判为"会报死表"），
+已进 `BUG_CASES.md` B27（§2.27）与 `INTERVIEW.md` §4.33。
+
+### 5.49 L2 · `evs_media` 接上命令通道：全局 CommManager + MQTT 订阅 `/media/cmd/#` → OsdNode 热更 → 回执 `/media/rpy`（2026-12-03）
+
+**触发**：用户「在 media 启用一个全局 comm 对象，把 mqtt 的服务端启动，让 media 去订阅 cmd 里面的 topic」。
+= 落地 `src/comm/protocol/README.md` §5 那条链路 + §7 的接线三步（此前一直是"下一轮不做"）。
+
+**做了什么**（四件事，缺一件链路就不通）：
+
+1. **协议层进构建**：`comm_api` 加 `protocol/{cmd_protocol,media_protocol,protocol_spec,media_protocol_gen}.cpp`
+   + `PUBLIC` 暴露 `src/comm/protocol/`（上层写 `#include "cmd_protocol.h"`）
+   + `PRIVATE` 加 `../common`（`json.hpp` 只在 .cpp 里用）。
+2. **新模块 `src/main/media/media_command_bridge.{h,cpp}`**：建通道 / 收包入队 / 主循环解码分发 / 回执。
+3. **`media_service.cpp` 接线**：`start_all()` 之后建 bridge（节点必须在跑）→ 主循环 `drain()`
+   → 退出时 **先 `stop()` 再 `stop_all()`**（bridge 会碰 `OsdNode`，节点停了不能再用）。
+4. **配置**：不新增配置文件（不动 `NodeConfigManager`），只用三个环境变量 ——
+   `EVS_MQTT_HOST`（默认 `127.0.0.1`）/ `EVS_MQTT_PORT`（默认 `1883`）/ `EVS_MEDIA_COMM=0`（整体关闭）。
+
+**链路的每个决定**：
+
+| 环节 | 做法 | 为什么 |
+| --- | --- | --- |
+| 收包回调 | **只拷 payload 入队**（上限 64 条，满了丢最旧的并计数） | 回调跑在接收线程、每对象只有一条；在里面解 JSON + 改 OSD 会同时拖慢收包和热更（`README` §5 第 1 条） |
+| 解码位置 | 主循环 `drain()` | 脱离接收线程；队列天然是背压边界，broker 灌爆不会无界吃内存 |
+| `role` | `CommRole::kServer` | 对 MQTT 它**不是 broker**（broker 是独立进程），只是"被动接收命令的一端"。两个 topic 都显式给，所以 kServer/kClient 运行行为一致，选它是为了日志读起来符合拓扑 |
+| 订阅主题 | `cmd::kMediaTopicCmdWildcard` | 取生成常量，不手写字符串（topic 的组件段与 `component` 同源，手写必漂） |
+| 回执主题 | `cfg.topic_pub = cmd::kMediaTopicReply` | `SendText` 发的是 `pub_topic`；顺带避开"通配符不能当发布主题" |
+| QoS | 发布 `1` / 订阅固定 `0` | 回执要 at-least-once；订阅 QoS0 是库的既有约定（避免 broker 不支持时失败） |
+| 校验顺序 | `ParseTopic` → `Decode(JsonWire)` → **`CheckTopicComponent`** → `DecodeMediaCommand` | 交叉自检放在参数校验**之前**：否则"主题 media、头 comm"的信封会被当合法命令执行（跨进程越权） |
+| 节点查找 | `channel` 精确匹配 + `dynamic_cast<OsdNode*>`，`0xFFFF` = 全部 | 按类型而不是节点名：命名是配置里的事，改名不该让分发失效 |
+| 动作型命令 | `IsPatchParam()==false` → `hot_dump()`（**只进日志**）/ `hot_save_now()` | dump 很容易超 4 KB 单条上限（protocol/README §6 第 7 条），塞进回执就是埋雷 |
+| 重连 | `drain()` 里做启动期退避（1→2→4→…→30 s 封顶） | **`Start()` 失败 = 接收线程没起 = 库内 `ReceiveLoop` 的重连永远跑不到**（`BUG_CASES` B19 的教训，这次直接按它写） |
+
+**验证**（板端实跑，broker = `install/rk3588/sbin/mosquitto -c config/mosquitto.conf`）：
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 构建 | `cmake --build out --target evs_media -j8` | **RC=0**，0 warning（协议层 4 TU + bridge 一并编进 `libcomm_api.so`） |
+| 2 | 协议符号进库 | `nm -D out/lib/libcomm_api.so \| grep -c …` | 4 个命中（`DecodeMediaCommand` / `FindMediaParam` / `EncodeResultJson` / `ValidateMediaReportTable`） |
+| 3 | **库边界未被破** | `readelf -d out/lib/libcomm_api.so \| grep NEEDED` | 只有 `libmosquitto / libstdc++ / libgcc_s / libc / ld` —— **无 MPP / FFmpeg / ZLM / rga / pipeline**（T8 断言的口径没变） |
+| 4 | 启动 | `./bin/evs_media ../config/node.json` | `[media/comm] 命令通道已启动: 订阅 evs/v1/media/cmd/# → 回执发 evs/v1/media/rpy（broker 127.0.0.1:1883）` |
+| 5 | 端到端（改颜色） | pub `osd.color` ch0 `#FF0000` seq=7 | `[osd0] 热更: patch {"elements":[{"color":"#FF0000","select":{"type":"text"}}]}` → `1/1 个 osd 节点，ok`；回执 `{"action":258,…,"code":"ok","dirty":true,"seq":7}` |
+| 6 | 值校验 | pub `osd.enable` **不带 value** | `bad_value`，原文 `value: osd.enable 必须是 true / false，当前类型是 none`；**有回执**（信封解出来了） |
+| 7 | `channel=all` 展开 | pub `osd.enable` `value:true`（channel 缺省） | `osd.enable ch=all → 2/2 个 osd 节点，ok` —— 当前配置只有 ch0/ch1 有 osd，ch2/ch3 没有，**没有多算** |
+| 8 | 不存在的通道 | pub `osd.enable` `channel:7` | `no_channel`，原文 `没有 channel=7 的 osd 节点` |
+| 9 | **跨进程越权** | pub topic `…/media/cmd` + 头 `component:"comm"` + `action:0x0101` | `丢弃（信封解码失败: bad_target）: action: 0x0101 属于 media，而 component=comm`，**不回执**（信封都没解出来，没有 `seq` 可关联） |
+| 10 | 主题与头不一致 | 同上（等价路径） | `CheckTopicComponent` 拦下并打印 `topic: … 的组件段是 …，而信封头 component=…` |
+| 11 | 动作型命令 | pub `osd.query` ch0 seq=13 | `[media/comm] osd0 当前参数: {…}` 进日志；回执**只有** `code=ok`，**不含 dump** |
+| 12 | cmd 方向带多余后缀 | pub 到 `evs/v1/media/cmd/whatever` | 照常处理（cmd 方向没有 suffix 语义，第 5 段被忽略）—— 与 `ParseTopic` 只取第 3/4 段一致 |
+| 13 | **运行期掉线**（库内重连） | `kill` broker → 6 s 后重启 → pub seq=21 ch1 | 进程不退出，命令恢复：`osd.color ch=1 → 1/1，ok`，回执 `seq=21` 收到 |
+| 14 | **启动期 broker 不在**（进程层退避） | 先起 media、后起 broker | 日志 `通道已建但连不上 broker（… Connection refused …）→ 主循环按 reconnect_delay_ms 指数退避重试；视频链路不受影响`；退避实测 **2000 → 4000 → 8000 → 16000 → 30000 ms**；broker 起来后 `[media/comm] 重连成功，命令通道恢复（订阅 evs/v1/media/cmd/#）` → pub seq=31 `osd.crosshair.size` 成功 |
+| 15 | 有序退出 | `kill -INT` | `[main] 收到退出信号` → `[media/comm] 命令通道已停止（media-cmd）` → `[main] FreeMem 完成，进程正常退出`（退出码 0） |
+| 16 | 关闭开关 | `EVS_MEDIA_COMM=0` | `命令通道已按 EVS_MEDIA_COMM=0 关闭（视频链路不受影响）`，不建通道 |
+| 17 | 热更回写没被破坏 | 测试后 `git status config/osd.json` | 会 `M`（dirty → `stop()` 自动回写，S6 的既有行为）；**测试完已从备份恢复**，工作树干净 |
+
+**改动清单**：`src/comm/CMakeLists.txt`（+4 源文件、+2 include 路径）；新增
+`src/main/media/media_command_bridge.{h,cpp}`（约 420 行）；`src/main/media/media_service.cpp`（include + §4.1 建通道 + 主循环 `drain()` + 退出先 `stop()`）；`src/main/media/CMakeLists.txt`（+1 源文件、注释改成已接线）；文档 `src/comm/README.md` §1/§9、`src/comm/protocol/README.md` §5/§7。
+
+**范围说明**：这一轮只做 **media 收 cmd**。`report` 上报（心跳 / 统计）**仍未实现** —— `MediaReportTopic` 等表齐全但没有发布路径；
+`evs_comm` 仍是"收包只打印"，没有转发/分发；`evs_upgrade` 未动。三者的缺口见 `src/comm/protocol/README.md` §6 第 9 条。
+
+**一个必须说明的取舍**：bridge 的配置走**环境变量**而不是 `config/node.json`。
+理由是加 `global.comm` 段要改 `NodeConfigManager` + `GlobalDesc` + 其单测，属于另一个任务（T2 的范围），
+而 media 只需要知道 broker 地址和"要不要开"。坏处是 systemd 里要写 `Environment=`（`docs/ops/COMMANDS.md` §12 已有 unit 样板）。
+
+
+### 5.50 2026-12-03 `seq=0` = 不要求回执（代码对齐已声明的语义）
+
+**背景**：`Envelope::seq` 的注释（`src/comm/protocol/cmd_protocol.h:108`）与 `src/comm/protocol/README.md:230`
+都写"`seq` 可选（0 = 不要求关联回执）"，但 `media_command_bridge.cpp` 的 `send_result` **无条件**发回执 ——
+语义没落地。后果：不带 `seq` 的命令也会回一条**不含 `seq` 字段**的回执（`EncodeResultJson` 里的
+`if (res.hdr.seq != 0)`），订阅方拿到无法关联，纯噪声。
+
+**改动**（1 个文件，`src/main/media/media_command_bridge.cpp`）：`send_result` 开头加短路 +
+一行跳过日志。回执唯一出口就是 `send_result`（3 个调用点：解码失败 / `no_channel` / 正常结果），改一处全覆盖。
+
+**验证**（板端实跑：`install/rk3588/sbin/mosquitto -c config/mosquitto.conf` + `out/bin/evs_media ../config/node.json`
++ `mosquitto_sub -t evs/v1/media/rpy -v`）：
+
+| # | 项 | 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 构建 | `make media` | **RC=0**，0 warning（只重编 bridge 1 TU + link） |
+| 2 | 带 `seq` | pub `osd.color` ch0 `#00FF00` **seq=77** | 收到 1 条回执 `{"action":258,"component":"media","msg":{"channel":0,"code":"ok","dirty":true,"ok":true},"seq":77,"v":1}`；日志 `回执 → evs/v1/media/rpy  code=ok seq=77` |
+| 3 | 不带 `seq` | pub `osd.color` ch0 `#0000FF`（**无 seq**） | **命令照常生效**：`[osd0] 热更: patch {"elements":[{"color":"#0000FF",…}]} → 生效元素=1/3`；**回执 0 条**；日志 `seq=0（不要求回执）→ 不回执，code=ok` |
+| 4 | 回执总条数 | `grep -c 'evs/v1/media/rpy' /tmp/v_rpy.log` | **1**（只有带 seq 的那条） |
+| 5 | 测试副作用 | `git status config/osd.json` | 热更在 `stop()` 时自动回写导致 `M`（S6 既有行为）；**已 `git checkout -- config/osd.json` 恢复**，工作树 clean |
+| 6 | 收尾 | `pgrep -f 'out/bin/evs_media\|mosquitto -c config'` | `none`（无残留） |
+
+**行为变化（对调用方，重要）**：想收回执**必须**带 `seq >= 1`。之前"不带 seq 也能收到一条无关联号回执"的用法不再成立。
+
+**文档**：本条不需要改任何协议文档 —— `protocol/README.md:230` 与 `Envelope` 注释本来就写的这个语义，本轮是**代码追上文档**。
+
+**★ 2026-12-03 更正（同一工作树，第九条）**：上面这句判断错了一半 —— 代码确实追上了声明，
+但**调用方契约变了**（"发出去总能收到一条回执"不再成立），这必须写到读文档的人看得见的地方。已补：
+`src/comm/protocol/README.md` 新增 **§5.1 回执与 seq** + §6 第 12 条（"别用有没有回执判断送达"）、
+`src/comm/README.md` §9 第 1 / 9 条、`config/README.md` §13（环境变量 + 手工 `mosquitto_pub` 样例）、
+`HANDOFF.md` §0 / §1.8 / §1.9 / 附录 B、`STATUS.md` §1 / §3、根 `README.md`、`BUG_CASES.md` B28、
+`INTERVIEW.md` §4.34。教训与 B28「为什么难发现」一致：**语义写在注释里 ≠ 契约被实现 ≠ 契约被别人知道**，
+三段要各自落地。另：`send_result` 是 `on_payload` 里的**局部 lambda**（`media_command_bridge.cpp:268`，
+短路在 `:273`），不是成员函数 —— 早期文档写成 `CommandBridge::send_result()` 的说法已在本轮修正。
+
+
+
+
+
+---
 
 1. 提交代码时，同一 commit 里**必须**包含对应的 TESTLOG 记录（L1 或 L2）。
 2. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

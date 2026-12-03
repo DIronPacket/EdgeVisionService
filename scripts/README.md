@@ -13,6 +13,7 @@ scripts/
 │   └── run-all.sh        三进程一起跑（= make run-all，日志 <build>/logs/*.log）
 ├── coredump/          ← 崩溃现场全链路（体检 → 开 core → 归档 → 解析）
 ├── deploy/            ← 部署产物（三进程 systemd unit + 一键安装脚本）
+├── protocol/          ← 协议代码生成（json → 枚举 + 参数表；生成物入库，构建不依赖 python）
 └── tests/             ← 可重跑的回归脚本（T1/T2/T3/T5/T6/T7/T8 + fixtures）
 ```
 
@@ -44,6 +45,7 @@ scripts/
 | `tests/run_t6_comm.sh` | T6：通信层（`CommManager` 工厂 / UDP 回环 / MQTT pub-sub） | 否 | g++ +（MQTT 分支需 broker） | ✅ 43 断言 |
 | `tests/run_t7_upgrade.sh` | T7：升级库（清单 / semver / Ed25519 / 槽位 / 取数 / 探活）+ `evs_upgrade` 一次性动作 | 否 | g++ + `openssl` | ✅ 146 单元 + 13 CLI |
 | `tests/run_t8_deps.sh` | T8：**库依赖边界**（`libcommon_api.so` 不带 MPP / `frame_pool_api` 唯一带 / `evs_comm`·`evs_upgrade` 不链 frame_pool / `evs_media` 必须链） | 否 | `readelf`/`nm`/`ldd`（需先 `make`） | ✅ 12 断言 |
+| `protocol/gen_protocol.py` | **协议代码生成**：`src/comm/protocol/<组件>.json` → `<组件>_protocol_gen.{h,cpp}`（枚举 + 参数表 + 助记符映射）。子命令：默认重新生成、`--check` 判漂移（exit 1）、`--emit-md` 打印命令表。**构建不调用它**（生成物入库），只在改 json 后 / 提交前跑 | 否 | python3（仅标准库） | ✅ `--check` RC=0（11 条命令）；故意改生成物 → RC=1 抓到漂移 |
 
 ## 2. 三条通用约定
 

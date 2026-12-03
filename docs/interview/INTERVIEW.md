@@ -4,7 +4,7 @@
 > 分工：[BUG_CASES.md](../history/BUG_CASES.md) 是「单个 bug 的原理档案」，[TESTLOG.md](../history/TESTLOG.md) 是「证据」，本文是「**别人问起来怎么答**」。
 > **写入门槛（强制，用户 2026-11-30 提出）**：**修完任何问题都要进来补一题**（bug / 边界 / 纠正过的错误判断）。固定四段：**现象 → 根因原理（到函数级代码位置）→ 解决措施（改了什么、为什么这么改）→ 面试怎么讲**；与代码、BUG_CASES 案例、TESTLOG 记录同一批提交。只改代码不写这一节视为未交付（`docs/HANDOFF.md` §2.1 第 12 条）。
 > 原则：**只讲代码里能指到行号的东西**。凡本文写「已验证」的，都能在 TESTLOG 找到对应记录；凡是没做完的，§8.2 有一张诚实清单——面试时说「这块我还没做/只知道思路」比编一个实现要安全得多。
-> 基线：分支 `rk3588`、代码校准点 `14c00ab`、C++14、aarch64 板端本机编译（2026-12-02 快照；`record` 节点三种 `format` 与 §4.13–§4.20 的修复已随 `4842da3` / `feat(record)` 入库；OSD 节点 §4.21–§4.28 已随 `feat(osd)` 入库）。
+> 基线：分支 `rk3588`、代码校准点 `14c00ab`、C++14、aarch64 板端本机编译（2026-12-02 快照；`record` 节点三种 `format` 与 §4.13–§4.20 的修复已随 `4842da3` / `feat(record)` 入库；OSD 节点 §4.21–§4.28 已随 `feat(osd)` 入库；§4.29（指令协议层 `src/comm/protocol/`）为本轮工作树，2026-12-03，**未入库、未接总线**；§4.30 是文档治理，同日，纯文档；§4.31 是 topic 与事件表进真源，同日，工作树；§4.32 是方向→表映射（`transport.directions`），同日晚，工作树）。
 
 ## 目录
 
@@ -14,7 +14,7 @@
 - [1. 项目速览（答任何问题前先在脑里过这张图）](#1-项目速览答任何问题前先在脑里过这张图)
 - [2. 高频问题（20 题 · 一定会被问）](#2-高频问题20-题--一定会被问)
 - [3. 核心问题（15 题 · 考的是"你真的想过为什么"）](#3-核心问题15-题--考的是你真的想过为什么)
-- [4. 深入问题（28 题 · 决定你是"用过"还是"做过"）](#4-深入问题28-题--决定你是用过还是做过)
+- [4. 深入问题（30 题 · 决定你是"用过"还是"做过"）](#4-深入问题30-题--决定你是用过还是做过)
 - [5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）](#5-这个项目到底碰没碰内核面试最容易被追问的一块)
   - [5.1 一句话结论](#51-一句话结论)
   - [5.2 直接碰内核：V4L2 的完整时序（能背下来就赢一半）](#52-直接碰内核v4l2-的完整时序能背下来就赢一半)
@@ -271,7 +271,7 @@ if (user_queue.size() <= 0) return nullptr;   // 被 _stopped 唤醒
 
 ---
 
-## 4. 深入问题（28 题 · 决定你是"用过"还是"做过"）
+## 4. 深入问题（34 题 · 决定你是"用过"还是"做过"）
 
 ### 4.1 为什么"下半屏绿"只在四路并发时出现？
 
@@ -782,7 +782,298 @@ box，然后去录下来的帧里数黄色像素，命中 0 才证明真的没�
 不变''回写后往返一致''并发 300 次不撕裂'这些能红的断言，而不是只看日志。"*
 
 
+### 4.29 一个端口要寻址三个进程：命令协议怎么分层，才不会互相"吃错命令"
+
+**现象**
+1. 要让上位机改 OSD 参数，就得先定"命令长什么样"。最省事的写法是"全局一个 `cmd` 枚举 + 一个
+   `value`"，但仓库已经是三进程（`evs_media` / `evs_comm` / `evs_upgrade`），**一个 UDP 端口或
+   一个 broker 上会同时出现三种进程的命令**，扁平枚举分不清"这条该谁处理"，最后只能靠 if 里
+   手写区间判断，加一个进程就得改所有分发点。
+2. 第二个坑是"参数怎么落到节点"：`OsdNode` 的 `hot_*` 接口有 9 个（`hot_set_enabled` /
+   `hot_set_element_enabled` / `hot_set_element_color` / `hot_apply_patch` / `hot_dump` /
+   `hot_dirty` / `hot_include_file` / `hot_include_key` / `hot_save_now`），如果协议层直接去调
+   它们，协议层就得链 `pipeline_api`，而 `evs_comm` / `evs_upgrade` 只需要"解析命令"、
+   **不该为了一个头文件把整条流水线（MPP / RGA / FFmpeg）拖进依赖闭包**。
+3. 第三个坑是选择器语义：一开始想写"不填 selector = 全部元素"，真去读 `osd_params.cpp` 才发现
+   `FindElements()` **要求 select 至少给 `id` / `type` / `index` 之一**，空 select 直接报
+   `没有匹配的元素`。协议若按"空 = 全部"设计，第一个 `osd.color` 就会在真机上被打回。
+
+**根因原理（到函数级）**
+- **分层**：`cmd` 是 `uint16_t`，**高字节 = 目标进程**（`0x01xx` media / `0x02xx` comm /
+  `0x03xx` upgrade），低字节 = 该进程里的参数号。这样"路由"退化成一次移位，
+  `cmd_protocol.cpp:TargetOfCmd()` 一行就能答"这条归谁"；`ValidateEnvelope()` 再做一次交叉校验：
+  `msg.target` 与 `cmd` 高字节不一致 → `kBadTarget`（防止 `evs_comm` 把 OSD 命令当自己的，
+  也防止 `evs_media` 拿到升级命令后一动不动却不报错）。
+- **通道**：`channel` 单独一个字段（`uint16_t`，`kChannelAll=0xFFFF` 表示"所有通道"），
+  而不是塞进 `cmd` —— 因为"哪一路视频"和"改什么参数"是两个正交维度，塞一起会指数爆炸
+  （`0x0101` × 4 路 = 4 个编号）。
+- **值**：`CmdValue` 用 `ValueType` 标签联合（bool / int / 字符串），不用 `JSON` 直接穿透 ——
+  协议层要先做**类型与范围**校验（`crosshair.size` 是 `1..4096`，和 `osd_params.cpp` 的
+  `kMaxCrosshairSize` 一致），否则非法值一路传到 `ApplyPatch` 才被拒，回执里只能报一句
+  含糊的 `elements[0].size: 越界`。
+- **不链 `pipeline_api`**：`media_protocol.cpp:MediaParamToPatch()` 只负责把
+  `{"param":"osd.enable","value":true,"selector":""}` 翻译成 `hot_apply_patch()` 认的
+  patch JSON（顶层 `{"enable":true}`；元素级 `{"elements":[{"select":{...},"color":"#RRGGBB"}]}`），
+  形状严格对齐 `osd_params.cpp:975`（顶层 `enable`）与 `:1052`（`elements[].select` + 字段合并）。
+  翻译完就交棒给媒体进程，协议库自己不知道 `OsdNode` 长什么样 → `comm_api` 只多两个 `.cpp`，
+  依赖闭包里不会出现 MPP / RGA / FFmpeg（T8 那套 `readelf` 守卫要能继续绿）。
+- **选择器归一化**：`osd.color` 的 selector 为空时**必须**能落到一个具体类型，所以默认填
+  `text`（`FindElements` 的硬约束决定的，见现象 3）；三个 crosshair 命令默认填 `crosshair`；
+  `osd.enable` / `osd.patch` / `osd.query` / `osd.save` 都是"整节点"动作，带 selector 直接
+  回 `kBadValue` 并在 `err` 里写 `selector: …`（**不做"忽略多余字段"**——控制面静默吞字段，
+  排障时最费时间）。★ 协议层的 `CmdError` 只有 9 个值（`kOk` / `kBadVersion` / `kBadTarget` /
+  `kUnknownCmd` / `kBadValue` / `kNoChannel` / `kNoElement` / `kNotReady` / `kRejected`），
+  **没有** `kBadType` / `kOutOfRange` / `kBadSelector` / `kTooLong` —— 类型、范围、长度、
+  selector 四类错误统一是 `kBadValue`，靠 `err` 的字段前缀（`cmd:` / `channel:` / `value:` /
+  `selector:`）区分。这是刻意的：枚举值越少，上位机越好写 switch，而"到底哪个字段错了"由
+  人能读的原文回答。
+- **`gen` 填不出来的原因**：`OsdParams::generation()` 每次成功提交 +1，但 `OsdNode` 的 9 个
+  `hot_*` 里**没有**把它转出来，所以回执里 `gen` 只能是 0。这不是协议设计问题，是"节点少一个
+  转发函数"—— 记在 README §5 注 1，下一轮一行补上，不假装成功。
+
+**解决措施**
+1. 新增 `src/comm/protocol/`：`cmd_protocol.{h,cpp}`（信封 + 编解码 + 回执）、
+   `media_protocol.{h,cpp}`（`MediaParam` 五条命令 + 预留段 + patch 翻译）、
+   `comm_protocol.h` / `upgrade_protocol.h`（空骨架，占住 `0x02xx` / `0x03xx`）+ `README.md`。
+   **按进程分文件**是核心约定：加命令只动自己那一个文件，信封一行不改。
+2. 严格校验、错误可定位：`DecodeJson` 只认 `v=1`；未知助记符 / 未映射的数值 → `kUnknownCmd`；
+   类型不符 / 越界 / 超长（`selector` >96、文本值 >4096）**都归 `kBadValue`**，靠 `err` 前缀区分作用域
+   （`cmd:` / `channel:` / `value:` / `selector:`）。全表只有 **9 个值**：`kOk` `kBadVersion` `kBadTarget`
+   `kUnknownCmd` `kBadValue` `kNoChannel` `kNoElement` `kNotReady` `kRejected` —— 故意的，上位机的 switch
+   越短越好维护，分类信息放 `err` 原文里而不是铺枚举。所有失败都带**原文**，直接可以回给上位机看。
+3. 颜色只接受两种写法：`"#RRGGBB"` 或 `[r,g,b(,a)]`。这条是照着下游能力划的 ——
+   `osd_params.cpp` 的颜色校验是 `sscanf("#%6x")`，协议层若放行 `"red"` / `"#FFF"`，
+   真机上必然被打回，不如在边界就拒（并回 `FormatHexColor()` 归一化后的形式）。
+4. 本轮**不进 CMake、不接总线、不订阅任何 topic**（README §7 写清了接线三步），
+   用仓库外验收程序 `/tmp/t_cmd_protocol.cpp` 覆盖 8 条正向 + 10 条负向 + 回执编码 +
+   `Encode→Decode` 往返：`g++ -std=c++14 -Wall -Wextra -Wswitch …` → **RC=0、0 warning**，
+   运行 **RESULT: PASS**。**没有真跑 OSD 节点**——patch 形状是读 `osd_params.cpp` 核对的，
+   真接线时必须按 README §5 再做一次落地像素验收（这是"没做就不许说已通过"的边界）。
+5. 两条被纠正的判断写进 README §6 与 TESTLOG §5.42：① 没有"空 select = 全部"，
+   `osd.color` 默认 `text` 且要求该通道真有 text 元素；② `gen` 暂时填 0。
+
+**面试怎么讲**：*"我们有三个进程要共用一条控制链路，所以我没做一张全局命令表，而是把 cmd 做成
+'高字节 = 目标进程、低字节 = 参数'，路由就是一次移位，再加一条信封校验挡住'目标与命令段不符'
+的包。通道单独一个字段，因为'哪一路'和'改什么'是两个正交维度。第二个设计点是依赖方向：
+协议库只负责把命令翻译成节点认的 patch JSON，不 include pipeline 的头，这样通信进程编进去也
+不会把 MPP/RGA 拖进依赖闭包——我们有个 readelf 脚本守着这条。第三个点是别自己发明语义：
+我原本想'不填 selector 就全选'，读代码发现下层要求至少给 id/type/index，于是改成默认落到 text，
+并在 README 里写明这个通道必须真有 text 元素；颜色也只放行 #RRGGBB 和数组两种写法，因为下层是
+sscanf("#%6x")。回执里我留了 gen 字段想证明命令真落地，但节点没转出 generation()，我就老实在文档里
+写'现在只能填 0'，而不是编一个假的自增。"*
+
+### 4.30 一个"只加几个文件、还没进 CMake"的改动，为什么最后改动了 6 个 md？
+
+**现象**：2026-12-03 落协议层（`src/comm/protocol/`，5 个文件 + `README.md`，**没进 CMake、没接总线**）。
+按当时的流程，收尾要"同步现状卡"——结果 `docs/HANDOFF.md` §0 / §1.9 / 附录 B、`.clinerules/00-handoff.md`、
+`AGENTS.md`、`TESTLOG.md`、`INTERVIEW.md`、`src/comm/README.md` 各改一遍。量化审计：基线 `14c00ab`
+被写进 **11** 个 md、`T9 256 项` 被写进 **11** 个 md；`.clinerules`（88 行 / 25,371 B）与 `AGENTS.md`
+（36 行 / 20,604 B）里的「现状卡 + 工作树追加」互为近似重复，**约九成是同一段话的两个版本**——
+改一行代码要同步 6 处散文，文档成本开始超过代码成本。
+
+**根因原理**（到文件级）：
+1. **没有"改动级别"概念，只有一种义务 = 回写全部文档**。规则写在 `docs/HANDOFF.md` R6 第 2 条
+   （"同步更新 `.clinerules` 与 `AGENTS.md` 里的现状卡"）与 `.clinerules/00-handoff.md` 原「会话收尾」段：
+   只要动了代码，义务清单就是全量，**与实际影响面无关**——没进构建的东西也被迫写进 §0 事实卡。
+2. **同一事实有三个"真源"**：§0 事实卡本应权威，但两个入口文件各存一份"现状卡"，且由不同批次追加，
+   内容已经漂移（`AGENTS.md` 停更在 OSD S0–S6 段的简版，`.clinerules` 有 S6 与协议层）。于是每轮都要
+   判断"三份里改哪几份"，漏改就会出现自相矛盾的文档——同类事故已有前例（`run_t3_node_json.sh` 写死
+   `build/lib` 造成假绿灯，见 B24）。
+3. **文档按"主题"组织而不是按"变更"组织**：实现细节（谁做了什么、边界、验收数据）被塞进 §0 表格与
+   入口文件；这两处本来是给"接手的人 30 秒看懂"的，越写越长反而破坏了入口的作用。
+
+**解决措施**（2026-12-03，纯文档，按 §2.10 自身判级 = L-A）：
+1. `docs/HANDOFF.md` 新增 **§2.10 文档义务分级**：**L-A** 内部/未入库试验（未进 CMake、未接总线、不改基线）
+   → 只写 TESTLOG L1 一行；**L-B** 新能力（新模块 / 接口 / 构建目标）→ + `WORKLOG.md` 一条 + 模块 README
+   + §1.9 一行；**L-C** 改基线（入库 / 依赖 / 进程结构 / 修 P0·P1 / 有原理含量的 bug）→ + §0 + §1.2 + 附录 B + STATUS。
+2. 新建 `docs/history/WORKLOG.md` 作为**实现细节的唯一归属**（按时间正序、一条一个日期标题），
+   把两处入口的历史段落**逐字搬过去**——不删内容，只搬家。
+3. 入口瘦身成"指针 + 跳读表 + 硬约束"：`AGENTS.md` 20,604 B → **2,415 B（-88%）**、
+   `.clinerules/00-handoff.md` 25,371 B → **5,764 B（-77%）**；两份 + 新建 WORKLOG 合计 45,975 B → 27,743 B（**-40%**）。
+4. **同时改掉会再生产拷贝的规则**：R5 文档分工表登记 `WORKLOG.md`、R6 第 2 条改为"只有 L-C 才回写 §0"、
+   §2.9 自检清单加"是否按 §2.10 判级"、`docs/README.md` 维护规则加一条判级——否则下一轮又会写回去。
+5. 顺手纠正一处**文档不实**：本节前一条（§4.29）原写"类型不符 → `kBadType`；越界 → `kOutOfRange`；
+   超长 → `kTooLong`"，而 `cmd_protocol.h` 的 `CmdError` **只有 9 个值**（这些情况全归 `kBadValue`，
+   靠 `err` 前缀 `cmd:` / `channel:` / `value:` / `selector:` 区分作用域）。已当场改掉——
+   **文档写错枚举比没文档更贵**，因为接手的人会照着错的写代码。
+
+**面试怎么讲**：*"AI 深度参与开发后我遇到一次典型的文档熵增：一个没进构建的改动，收尾要在 6 个 md 里
+各写一段散文，同一段话存在三份拷贝。我没有选择'更努力地同步'，而是先量化（grep 统计某个基线 hash
+出现在 11 个文件里），再动结构：第一，给改动分级，级别决定文档义务，未进构建的一律只留一行测试记录；
+第二，把实现细节从入口文件搬到一个按时间追加的 WORKLOG，入口只留指针，体量降了四成；第三，也是最关键的，
+把会制造新拷贝的规则一起改掉——收尾流程、文档分工表、自检清单，否则下一轮必然写回去。顺带还发现一处
+文档里写的错误码在代码里根本不存在，所以我现在要求文档里出现的枚举、字段名必须能 grep 到定义。"*
+
+### 4.31 协议真源里为什么一条 topic 都没有？topic 该带动作名吗？
+
+**现象**：被问「media 协议里怎么没有 topic」，去查 `src/comm/protocol/media.json`（唯一真源）——
+**零个 topic**。而三份文档都写着 `evs/v1/media/cmd/{start,stop,set_osd}`：`DESIGN_IPC.md` §5.1 表 + §5.3 示例、
+`DESIGN_PROCESS_SPLIT.md` §5.1、`src/comm/protocol/README.md` §4。更严重的是 `start` / `stop` / `set_osd`
+这三个动作名在真源里**一个都不存在**（真实动作是 `osd.enable` / `osd.color` / `osd.crosshair.size` /
+`osd.query` …）。附带查到 `media.json` 里有个**死键** `target`：`target→component` 改名后只剩
+`gen_protocol.py` 的必填列表里还有它，**没有任何代码读它**。
+
+**根因原理**（到函数级）：
+1. **topic 里带动作段 = 同一事实两个可写位置**。动作已经是信封头 `action`（`u16`，`Envelope.action`，
+   `ValidateEnvelope()` 的入参），topic 再写一遍名字就有两处能表达"要做什么"；
+   两处不一致时**没有仲裁者** —— 实测就是漂了，而且没人发现，因为本轮之前**没有任何代码订阅过这些 topic**。
+2. **真源边界画错**：`media.json` 覆盖了"命令表"（编号 / 助记符 / 值类型 / 范围 / patch 形状），
+   却把"传输"留给文档。于是 topic 的真源变成 md，而 md **不会被 `gen_protocol.py --check` 比较、
+   不会随代码编译验证**。任何"只存在于文档里的协议事实"都会漂，只是时间问题。
+3. **改名后没清理旧键**：`gen_protocol.py` 的 `REQUIRED_KEYS` 还留着 `target`，校验只查"必填键是否存在"
+   → 所有 json 都必须写一个没人读的键，校验反而更"绿"。**校验"存在"是很弱的校验，要校验"被消费"。**
+4. **事件的 suffix 不是装饰**：`heartbeat` / `offline` 必须 `retain=1`、`stats` 必须 `retain=0`。
+   这些策略只有和事件编号**同表**才能保持同步；写进部署脚本/运维文档就是第二个真源。
+
+**解决措施**（2026-12-03，工作树，L-B）：
+1. `media.json` 增 `transport` + `events[]`（6 条 `0x01A0`–`0x01A5`，每条
+   `suffix`/`qos`/`retain`），删 `target`；`gen_protocol.py` 生成 topic 常量
+   （`kMediaTopicCmd/Report/Evt` + 两个通配）+ `MediaEvent` 枚举 + `kMediaEvents[]` + `MediaEventTopic()`
+   （switch 返回**静态字符串**，运行期不拼串）。`transport` 同日晚又改成
+   `directions{cmd,report,evt}.{segment,table}`，把"方向 → 表"变成可校验字段（见 §4.32）。
+2. 动作**不进 topic**：方向段只有 `cmd` / `report` / `evt`（`TopicDir` 固定三值，生成器拒绝重名；
+   `ack` 于同日改名为 `report` —— 它表达"结果上报"而不是"确认收到"）。
+3. **交叉自检**：topic 第 3 段与信封头 `component` 同源（同一个 json 的 `component` 键）；
+   `cmd::ParseTopic()` 解段、`cmd::CheckTopicComponent()` 比对 —— 否则「订阅 `comm/cmd`、
+   信封却带 `component=media`」会被 comm 执行 = **跨进程越权**。
+4. 撞号**两处拦**：生成时 `validate_events()`（与 commands 交叉比对，一次列全）、运行期
+   `ValidateMediaEventTable()`（用 `FindSpec` 反查命令表，防"生成物被手改"）。
+5. 验收：4 TU + 临时测试 `g++ -std=c++14 -Wall -Wextra` **RC=0 / 0 warning**、39 项断言全 PASS、
+   `--check` RC=0、4 个负向 json（撞号 / suffix 含 `/` / 方向重名 / 编号出段）**全部报错且一次列全**。
+6. 边界（不许当成已实现）：`evt` **只有表没有收发器**（无发布函数、无 `suffix→EventSpec` 反查）；
+   `Decode*` 只解 cmd 方向，`action=0x01A3` 进去会被判 `kUnknownCmd` —— 事件不是命令，设计如此。
+
+**面试怎么讲**：*"我给设备做了套命令协议，真源是一份 json，脚本生成枚举和查表函数。有天被问
+'协议里怎么没有 topic'，我去查，json 里真的一条 topic 都没有，而三份文档都写着 `.../cmd/{start,stop,set_osd}`
+—— 这三个动作名在协议里一个都不存在，真实动作是 `osd.enable`、`osd.crosshair.size` 这些。
+也就是说 topic 的真源一直是文档。两条教训：第一，topic 里不该带动作名，动作已经是报文头里的编号字段，
+topic 再写一遍就是同一个事实两个可写位置，不一致时没有仲裁者；第二，任何只存在于文档里的协议事实都会漂，
+只是没人订阅过所以没暴露。修法是把 topic 也搬进 json：加 `transport` 段生成主题常量，加一张事件表把
+编号、子主题、QoS、retain 放一起——retain 这种策略是事件语义的一部分，不该散在运维脚本里。再加一条
+交叉校验：topic 第三段必须等于报文头里的 component，否则'订阅 comm 的命令主题、却带 media 的报文头'
+就能跨进程越权执行。顺带删掉一个改名遗留的死键——它只在生成器的必填列表里，没有任何代码读它，
+属于'校验存在'给的安全感假象。"*
+
+
+
+
+### 4.32 `transport.cmd` 和顶层 `commands` 是什么关系？映射为什么不能放消息里？
+
+**现象**：`media.json` 里 `transport.cmd` 是裸字符串 `"cmd"`，顶层表叫 `commands` —— 两者之间
+**没有任何机器可校验的链接**。读者只能靠"`cmd` 和 `commands` 长得像"去推断"这条路走命令表"；
+写成 `"command"`（少个 `s`）`--check` 照样是绿的；`report` 方向干脆没有表，只能靠 README 散文解释。
+用户原话：*"别人一看只能靠猜。"*
+
+**根因原理**（到字段级）：
+1. **方向与表是两个概念，原来只表达了一个**。`transport` 描述"地址"，`commands[]` / `events[]`
+   描述"消息类型"，而"这条路承载哪种消息"完全缺失 —— 信息不在真源里，就只能靠约定俗成。
+2. **为什么不能给 `commands[]` 每条加 `"transport": "cmd"`**：同一条命令**同时出现在两个方向**上 ——
+   `osd.enable (0x0101)` 在 `cmd` 方向是"把 OSD 打开"，在 `report` 方向是"`osd.enable` 的执行结果"
+   （`EncodeResultJson` 把请求的 `action` 原样回带，等价于 HTTP 的 response）。
+   给它标一个方向，`report` 方向无处安放；标两遍就得写两个不同的值，字段语义直接崩。
+   **方向是通道的属性，不是消息的属性。**
+3. **主流协议都这么做**：AsyncAPI 3.0 把方向提升为 `operations`（`action: send|receive` +
+   `channel: $ref` + `messages: [$ref]`），2.x 是 `channel.publish.message.$ref`；OpenAPI 3 是
+   `requestBody` / `responses.200` 各自 `$ref`；gRPC 是 `rpc M(Req) returns (Resp)`。
+   **没有一家把方向标在消息定义上**，全都标在"通道 / 操作 / 方法"这一侧。
+4. 顺带的收益：映射一旦是数据，就能生成成运行期表 —— 下一轮的 `evt` 分发器要"按方向选表"，
+   否则只能 `switch` 硬编码，而硬编码的 `switch` 就是第二份真源。
+
+**解决措施**（2026-12-03 晚，L-B）：
+1. `transport` 从 `{"root":…, "cmd":…, "report":…, "evt":…}` 改成
+   `{"root":…, "directions":{"cmd":{"segment":…,"table":"commands"}, …}}` ——
+   每个方向显式写明它的 topic 段与承载的消息表，**键 / 段名 / 表三者在同一处，无冗余**。
+2. `validate_transport()` 强制四条（一次列全）：方向键必须正好三值、`segment` 合法且互不相同、
+   `table` 必须指向**真实存在的表**、**每张表至少被一个方向引用**（死表报错）。
+3. 生成 `DirectionSpec{segment, table}` + `kMediaDirections[]` + `FindMediaDirection(const char*)`；
+   用法链：`ParseTopic() → TopicDir → ToString(dir) → FindMediaDirection() → ->table`。
+4. 验收：4 TU `-Wall -Wextra` **RC=0 / 0 warning**；测试 **53 passed / 0 failed**（新增 10 条）；
+   `--check` **RC=0**；**6 个负向 json**（缺方向 / 表名写错 / 段重复 / 死表 / 未知方向 / 段非法）
+   **全部 exit=2，报错精确到 json 路径**。
+5. 边界：`MESSAGE_TABLES` 是生成器里的硬编码常量（加第三张表要人工确认，见 README §6 第 11 条）；
+   仍未入库 / 未进 CMake / 未接总线。
+
+**面试怎么讲**：*"我的协议真源里有 `transport.cmd` 字段和一张 `commands` 表，看着挺对，但两者之间
+没有任何机器可校验的链接 —— 读者只能靠'名字像'去猜，拼错了也不报错。有人问我这俩到底什么关系，
+我发现我答不上来，因为真源里压根没写。第一反应是给每条命令加个 direction 字段，立刻发现不行：
+同一条命令既走命令方向（请求）又出现在上报方向（结果回带），一条消息怎么能同时属于两个方向？
+标两遍就是自相矛盾。所以方向是通道的属性，不是消息的属性。主流协议都这么切：AsyncAPI 3.0 把方向
+做成 operation，在 operation 上引用消息类型；OpenAPI 是 requestBody 和 responses 各自引用；
+gRPC 是 rpc 的请求响应位置。我把 transport 改成每个方向显式写 segment 和 table，让生成器强制四件事：
+方向键必须正好三个、段名不能重、table 必须指向真实存在的表、每张表必须被至少一个方向引用 ——
+最后这条抓住了死表。映射变成数据之后还能生成成 C++ 表，下一轮写事件分发器就不用 switch 硬编码选表了。"*
+
+
+### 4.33 把删掉的表键放回 json，生成器既不报错也不生成 —— 白名单外的键没有任何消费者
+
+**现象**：删掉 media 协议的 `evt` 方向与 `events` 表（6 条上报搬进 `reports[]`）后做负例验收，
+其中一条是「把 `events` 键加回 json」，**预期报死表**，实测 `rc=0` 正常生成、`--check` 照样绿。
+
+**根因原理（到函数级）**：`scripts/protocol/gen_protocol.py` 的所有表知识都来自顶部硬编码的
+`MESSAGE_TABLES = ("commands", "replies", "reports")`。`validate_transport()` 里的死表检查
+是 `for tbl in MESSAGE_TABLES: if tbl not in used: bad(...)` —— 它遍历的是**白名单**，
+不是「json 里实际有哪些表」；`gen_header()` / `gen_source()` 也只按下标取
+`doc["commands"]` / `doc["reports"]`。于是白名单外的顶层键**没有任何代码读它**：
+「这张表不该存在」与「这张表不存在」在生成期是同一件事 —— 都没人碰它，也就都不会报错。
+
+**解决措施**：在 `validate()` 加两条检查（一次列全风格）——
+① 已知废弃键残留就报错并给出新键名（`events` → `reports`、`event_segment` → `report_segment`、
+`event_enum` → `report_enum`、`event_array` → `report_array`）；
+② 通用兜底：顶层出现「像消息表」的键（非空 `list`、首元素是带 `id` 的 `dict`）却没登记进
+`MESSAGE_TABLES` → 报错。② 的形状判据刻意避开 `notes`（`list of str`）与 `limits` / `id_segment`
+（`dict`），所以不必维护第二份白名单。验收：3 个新负例全部 `exit=2` 且报错含关键词，
+正例 `--check` 仍 RC=0。
+
+**面试怎么讲**：*"我删协议里一条上行通道，验收时把删掉的表键又加回 json，本以为会报错，
+结果它安安静静生成成功了。查下去发现生成器的所有表知识都来自一个硬编码白名单，
+白名单外的顶层键没有任何代码读 —— 所以'这张表不该存在'和'这张表不存在'是同一件事：都没人碰它。
+这比报错危险，因为报错会逼你处理，静默只会让人以为删干净了。我加了两条检查：一条点名叫出
+已废弃的键并给出新键名，一条用形状判据兜底（顶层非空数组、元素带 id，就算一张没登记的表）。
+教训是：删功能时不能只删消费者，还得留一条'旧键还在'的守卫，否则删除永远静默不彻底。"*
+
 ---
+
+### 4.34 协议写着"`seq=0` 不要求回执"，那这个判断该由哪一层执行？
+
+**现象**：命令通道接上后，发一条**不带 `seq`** 的 `osd.color`，颜色正常改了，但
+`evs/v1/media/rpy` 上仍收到一条回执 —— 体里**没有 `seq`**，订阅方无法把它关联到任何请求。
+而 `Envelope::seq` 的注释（`src/comm/protocol/cmd_protocol.h:108`）和 `protocol/README.md:230`
+都写着"0 = 不要求关联回执"。
+
+**根因原理（到函数级）**：`EncodeResultJson()`（`src/comm/protocol/cmd_protocol.cpp`）里只有
+`if (res.hdr.seq != 0)` —— 它决定**写不写这个字段**；"发不发这条消息"由
+`media_command_bridge.cpp:268` 那个**局部 lambda** `send_result` 的三个调用点
+（信封解码失败 `:319` / `no_channel` `:334` / 正常结果 `:410`）各自 `SendText` 决定，三个点都没看 `seq`。
+也就是说"不要求回执"这条**发送策略**从来没有执行点，被误当成了编码器的语义。
+更深一层：**回执是被请求的，不是被产生的** —— 请求方用 `seq` 表达"要不要关联"，
+响应方必须先读请求再决定发不发；原实现把决定权交给"字符串能不能拼出来"（永远能拼）。
+
+**解决措施**：把判断提到 `send_result` 的**第一件事**（`:273`）：
+
+```cpp
+const auto send_result = [this, &msg](unsigned int ch, evs::cmd::CmdError c,
+                                      const std::string &e, bool dirty) {
+    if (msg.hdr.seq == 0)   // 0 = 不要回执（Envelope::seq 的声明 / protocol/README.md §5.1）
+    {
+        std::cout << "[media/comm] seq=0（不要求回执）→ 不回执，code="
+                  << evs::cmd::ToString(c) << std::endl;
+        return;
+    }
+    ...
+};
+```
+
+三个理由：① **不放进 `EncodeResultJson`** —— 编码器是纯序列化职责，加"发不发"的副作用会让
+"只想拿字符串自己发"的调用点被无声吞掉；② **放 lambda 入口而不是每个调用点** —— 入口是三条路径的
+唯一公共点，一处判断全覆盖，避免"只修了正常路径"；③ **不回执但必打一行日志** ——
+`seq=0` 的调用方本来不要回执，这行日志就是"命令到底到没到"的唯一线索。
+验收（TESTLOG §5.50）：`seq=77` → 恰 1 条回执且带 `seq`；不带 `seq` → 命令生效、
+**0 条回执**、日志出现 `seq=0（不要求回执）`。对外契约写进 `protocol/README.md` §5.1 + §6 第 12 条。
+
+**面试怎么讲**：完整版见 `docs/history/BUG_CASES.md` §2.28（B28）的"面试怎么讲"段。
+一句话版本：**"写进注释的语义必须有明确的执行点，而且这个执行点要放在所有路径都必经的地方；
+否则它只是愿望。"**
+
 
 ## 5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）
 

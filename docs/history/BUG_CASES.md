@@ -38,6 +38,11 @@
 | B23 | `scale=2` 时文字底条只有字宽的一半，右半截字压在原画面上（`scale=1` 完全正常） | 同一份"文本宽度"有两个口径：`text_width()` 返回 **1x** advance 之和，`draw_text()` / `draw_glyph()` 按 `advance * scale` 步进；`draw_banner()` 用前者算底框、后者画字 → 只在 `scale=1` 时两者相等 | 工作树（2026-12-02，`osd_renderer.cpp` 的 `draw_banner()`） | §2.23 |
 | B24 | 改了 `node_config_manager.cpp`（新增 `include` 展开），T3 自检 8 项新断言**全 FAIL**，而真程序 `evs_media` 行为完全正确 | 验收脚本硬编码 `-L build/lib -rpath $ROOT/build/lib`，`build/` 是几周前的历史构建树 → 链接到**旧** `libcommon_api.so`；`NEEDED`/rpath 是链接期事实，源码改了自检仍跑老行为（假绿灯） | 工作树（2026-12-02，`scripts/tests/run_t{2,3}_*.sh`） | §2.24 |
 | B25 | PiP 的 RGA 搬移：落点永远在 (0,0)；128×64 测试帧上 `imcrop` 必失败（dmesg 说「内存 > 4G」，其实是参数） | ① `imcrop(src,dst,rect)` 的 rect **只约束源**，目标固定落原点（S0 探针 dst 与 src 同尺寸 → 假象成立）；② RGA3 的 rect **宽 < 68 一律 FAILED**（与高/缓冲/stride 无关）；③ 中转缓冲 **stride 必须 16 对齐**（68 不 padding 失败、补到 80 通过） | 工作树（2026-12-02，`osd_rga.{h,cpp}` + `draw_pip`/`ensure_pip_buf`） | §2.25 |
+| B26 | 协议真源（`media.json`）里**零个 topic**，而三份文档写着协议中**不存在**的动作名 `{start,stop,set_osd}`；另有一个没人读的死键 `target` | ① topic 里带动作段 = 同一事实两个可写位置（另一个是信封头 `action`），不一致时**没有仲裁者**；② "传输"这一半事实被留给文档 → 文档成了真源，而它既不被编译也不受 `--check` 约束；③ 改名后残留的必填键让校验只验"键存在"、不验"被消费" | 工作树（2026-12-03，`media.json` + `gen_protocol.py` + `cmd_protocol`） | §2.26 |
+| B27 | 把已删除的 `events` 表键加回协议 json，生成器**既不报错也不生成**（`--check` 照样绿） | 生成期只认白名单 `MESSAGE_TABLES`；白名单外的顶层表**没有任何代码读它** → 旧键残留 = 无声失效，比报错更危险（文件看着有这张表，实际没接线） | 工作树（2026-12-03，`gen_protocol.py`） | §2.27 |
+| B28 | 不带 `seq` 的命令（文档写明"0 = 不要求回执"）**照样收到一条回执**，且回执体里没有 `seq` —— 订阅方无法关联 | 「不要求回执」是**发送策略**，却被当成**编码器**的语义：`EncodeResultJson` 的 `if (seq != 0)` 只管"写不写字段"，不管"发不发消息"，于是声明与执行之间空了一段 | 工作树（2026-12-03，`media_command_bridge.cpp` 的 `send_result` 入口短路） | §2.28 |
+
+
 
 **读法建议**：面试前只看 §1 索引 + 每案末尾的「面试怎么讲」；要复盘细节再读中间的定位过程。
 
@@ -949,6 +954,83 @@ g++ -std=c++14 -O2 "scripts/tests/t3_node_json.cpp" \
 中转缓冲按 16 对齐分配，但 wrapbuffer 时逻辑宽和行跨度分开传。
 验收上我特意暴露了'这次到底是硬件还是 CPU 画的'计数——因为 CPU 兜底后画面同样正确，
 只比像素的话硬件路径死了也看不出来。"*
+## 2.26 B26 · 协议真源里零个 topic：topic 带动作名 + 事实只存在于文档（2026-12-03）
+
+**现象**
+
+用户问「media 协议里怎么没有 topic」。核查结果三条：
+
+1. `media.json`（协议**唯一真源**）里**零个 topic**。
+2. 三份文档却都写着 `evs/v1/media/cmd/{start,stop,set_osd}`：`DESIGN_IPC.md` §5.1 表 + §5.3 示例、
+   `DESIGN_PROCESS_SPLIT.md` §5.1、`src/comm/protocol/README.md` §4。
+3. `start` / `stop` / `set_osd` 这三个动作名在真源里**一个都不存在** —— 真实动作是
+   `osd.enable` / `osd.color` / `osd.crosshair.size` / `osd.query` …
+4. 附带：`media.json` 里留着一个**死键** `target` —— `target→component` 改名之后，
+   只有 `gen_protocol.py` 的必填键列表里还有它，**没有任何代码读它**。
+
+**位置（函数级）**
+
+- `src/comm/protocol/media.json`：没有 `transport` 段、没有事件表；顶层却有 `target`。
+- `scripts/protocol/gen_protocol.py`：`REQUIRED_KEYS` 含 `target`（校验"键在不在"，不校验"有没有人用"）。
+- `docs/design/DESIGN_IPC.md`（§5.1 表 / §5.3 示例）、`docs/design/DESIGN_PROCESS_SPLIT.md` §5.1、
+  `src/comm/protocol/README.md` §4：手写 topic 字符串。
+
+**根因（原理）**
+
+1. **topic 里带动作段 = 同一个事实有两个可写位置**。动作本来就是信封头 `action`（`u16` 编号），
+   topic 再写一遍名字就有两处能表达"要做什么"，不一致时**没有仲裁者**。实测就是漂了：
+   文档写的三个动作协议里根本不存在 —— 而没人发现，因为本轮之前**没有任何代码订阅过这些 topic**。
+2. **真源边界画错**：json 覆盖了"命令表"（编号 / 助记符 / 校验 / patch），却把"传输"留给文档。
+   于是 topic 的真源变成 md，而 md 不会被 `--check` 比、不会随代码编译验证。
+   **任何"只存在于文档里的协议事实"都会漂，只是时间问题。**
+3. **改名后没清理旧键**：`target→component` 时校验列表里的 `target` 被留下了。校验只查"必填键是否存在"
+   → 所有 json 都必须写一个没人读的键，校验反而更"绿"。**校验"存在"是很弱的校验，要校验"被消费"。**
+4. **事件的 suffix 不是装饰**：`heartbeat` / `offline` 必须 `retain=1`、`stats` 必须 `retain=0`。
+   这些策略只有和事件编号**同表**才能同步；写进部署脚本或运维文档就是第二个真源。
+
+**修复**
+
+1. `media.json` 增 `transport`（当时是 `{root,cmd,report,evt}` 四个裸字符串，`cmd` 原名 `ack`；
+   同日晚先改名 `report`，后进一步改成 `directions{cmd,report,evt}.{segment,table}` 以显式绑定
+   "方向 → 消息表" —— 见 WORKLOG 第 4 / 5 条）
+   + `events[]`（6 条 `0x01A0`–`0x01A5`，
+   每条 `suffix` / `qos` / `retain`）；删 `target`。
+2. 动作**不进 topic**：方向段只有 `cmd` / `report` / `evt`（`TopicDir` 枚举固定三值，`ack` 同日改名 `report`），
+   事件名只作 `evt` 的子主题。
+3. topic 常量由脚本生成（`kMediaTopicCmd/Report/Evt` + 通配），**不手写**；事件完整 topic 用
+   `MediaEventTopic(action)` 取静态字符串（运行期不拼串）。
+4. topic 第 3 段与信封头 `component` **同源**（同一个 json 的 `component` 键）；收包侧
+   `CheckTopicComponent()` 交叉自检 —— 否则「订阅 `comm/cmd`、信封却带 `component=media`」会被 comm 执行，
+   **跨进程越权**。
+5. 撞号两处拦：生成时 `validate_events()`（与 commands 交叉比对，一次列全）、运行期
+   `ValidateMediaEventTable()`（用 `FindSpec` 反查命令表，防生成物被手改）。
+6. `gen_protocol.py` 去掉 `target` 必填项，新增键交给 `validate_transport()` / `validate_events()`。
+
+**为什么难发现**
+
+- 没人**订阅**过这些 topic → 错误的名字没有任何机会在运行里暴露。
+- `--check` 一直是绿的：它比的是"json 与生成物"，而 topic 压根不在 json 里 ——
+  **守卫再严，也只守它覆盖的范围**。
+- 死键 `target` 是"校验列表里存在"造成的假安全感：字段在、校验过、就是没人用。
+- **同类第二例：`notes`**。有人可能会想"那把说明也搬进 json 总行了吧" —— 不行：
+  生成器对 `notes` **零消费**（`grep -n notes gen_protocol.py` 无命中），写进 json 的说明
+  依然是"没人读的文档"，改错了 `--check` 也照样绿。**搬位置不等于进真源，判据是"有消费者"。**
+  同理 `README` 曾把 `component_id` 写成 json 键（实际不存在，`TargetProcess` 编号手写在
+  `cmd_protocol.h`）—— 文档描述了一个不存在的映射，同样是漂移。
+
+**面试怎么讲**：*"我给设备做了套命令协议，真源是一份 json，脚本生成枚举和查表函数。有天被问
+'协议里怎么没有 topic'，我去查，json 里真的一条 topic 都没有，而三份文档都写着
+`.../cmd/{start,stop,set_osd}` —— 这三个动作名在协议里一个都不存在，真实动作是 `osd.enable`、
+`osd.crosshair.size` 这些。也就是说 topic 的真源一直是文档。两条教训：第一，topic 里不该带动作名，
+动作已经是报文头里的编号字段，topic 再写一遍就是同一个事实两个可写位置，不一致时没有仲裁者；
+第二，任何只存在于文档里的协议事实都会漂，只是没人订阅过所以没暴露。修法是把 topic 也搬进 json：
+加 `transport` 段生成主题常量，加一张事件表把编号、子主题、QoS、retain 放一起 ——
+retain 这种策略是事件语义的一部分，不该散在运维脚本里。再加一条交叉校验：topic 第三段必须等于
+报文头里的 component，否则'订阅 comm 的命令主题、却带 media 的报文头'就能跨进程越权执行。
+顺带删掉一个改名遗留的死键 —— 它只在生成器的必填列表里，没有任何代码读它，
+属于'校验存在'给的安全感假象。"*
+
+
 
 
 
@@ -973,10 +1055,192 @@ g++ -std=c++14 -O2 "scripts/tests/t3_node_json.cpp" \
 | M17 | **测量口径与绘制口径必须同源** | B23 | 底框宽度来自 `text_width()`（1x）而字形按 `scale` 步进，`scale=1` 时恒等 → 默认参数掩盖口径不一致。尺寸一律从"最终几何"推 |
 | M18 | **绿之前先问「自检链的是哪份产物」** | B24 | 脚本写死 `-L build/lib` → 链到几周前的旧库，旧断言全绿、新断言全红。断言里必须至少有一条"只有新代码才能满足"；构建目录用 `${BUILD:-out}` |
 | M19 | **驱动报错先当线索，不当结论** | B25 | dmesg 说「内存 > 4G」，真因是 rect 宽 < 68 + stride 未对齐。把变量拆成单维探针（缓冲尺寸 / stride 写法 / rect 尺寸各扫一遍）才能二分 |
+| M20 | **问「改这个事实要改几个文件」，答案里有 md 就是隐藏真源** | B26 | 文档里的协议事实既不被编译也不被 `--check` 比，只能漂；做法是搬进真源 + 由脚本生成常量，并把交叉约束写成运行期自检 |
+| M21 | **删功能时先问「残留的旧键谁在读」** | B27 | 白名单外的表既不报错也不生成 → 文件看着有、实际没接线。删表要配一条「旧键残留 → 报错」+ 一条「未登记的表 → 报错」，否则删除永远静默不彻底 |
 | M20 | **有降级路径时，判据必须能区分「谁干的」** | B25 | CPU 兜底同样让像素断言全绿；暴露 `pip_stats()`（cpu/rga/fallback 计数）才能证明硬件路径活着，否则回归时"绿着死" |
 
 
-## 4. 维护约定
+## 2.27 B27 · 删掉的表键放回 json，生成器既不报错也不生成（白名单外的表是无声失效）
+
+**现象**
+
+用户要求把 media 协议的 `evt` 方向和 `events` 表整体删掉（6 条消息搬进 `reports[]`）。
+删完后我按惯例做负例验收，其中一条是「把 `events` 键加回 json」，预期生成器会报
+**死表**（`events` 没有任何方向引用）。实测：**RC=0，正常生成，一句话都没说**。
+
+```text
+dead-events-table      rc=0 MISMATCH
+    want: 死表
+    got : 更新 media_protocol_gen.h | 更新 media_protocol_gen.cpp | 共 11 条命令
+```
+
+更糟的是 `--check` 也照样绿 —— 它不是"错了但没报"，而是**根本没看这个键**。
+
+**定位过程**
+
+1. 先怀疑是「死表检查漏了」：读 `validate_transport()` 的死表分支 ——
+   `for tbl in MESSAGE_TABLES: if tbl not in used: bad(...)`，逻辑没错，但它遍历的是
+   **`MESSAGE_TABLES` 白名单**，不是「json 里实际有哪些表」。
+2. 于是 `events` 压根不在这轮遍历里：白名单已经删掉它了，所以既不会报"死表"，
+   也不会有任何代码去读 `doc["events"]`（`validate_reports()` 读的是 `doc["reports"]`）。
+3. 一句话根因：**"这张表不该存在"和"这张表不存在"在生成期是同一件事** ——
+   两者都表现为"没有任何代码碰它"。
+
+**根因（到函数级）**
+
+`gen_protocol.py` 的一切表知识都来自顶部硬编码的
+`MESSAGE_TABLES = ("commands", "replies", "reports")`：
+`validate_transport()` 只校验 `directions.<k>.table ∈ MESSAGE_TABLES`，
+`gen_header()` / `gen_source()` 只按下标取 `doc["commands"]` / `doc["reports"]`。
+白名单之外的一切顶层键**没有任何消费者** —— 这和白名单**之前**的 `target` 死键是同一个形状
+（见 B26：「校验列表里存在」造成假安全感），只是这次是"**根本不在列表里**"，连假安全感都没有。
+
+对使用者的后果：他把 `events: [...]` 留在文件里，读 json 的人（以及下一位接手的模型/同事）
+看到"这张表还在"，但生成物里没有它、也没有任何 warning。等到运行时发现某个上报发不出去，
+才会回头怀疑协议 —— 而那时改动已经提交了。
+
+**解决措施**
+
+两条生成期检查（都是「一次列全」风格，加进 `validate()`）：
+
+```python
+# ① 已知废弃键：残留就报错，并直接给出新键名
+if "events" in doc:
+    bad("events: 该表已删除（2026-12-03 并入 reports）；请把成员搬到 reports[]，"
+        "旧键留着不会被生成，只会让人以为它还在")
+for key, new_key in (("event_segment", "report_segment"),
+                     ("event_enum", "report_enum"),
+                     ("event_array", "report_array")):
+    if key in doc:
+        bad("%s: 已随 evt 通道删除；对应的新键是 %s" % (key, new_key))
+
+# ② 通用兜底：顶层出现「像消息表」的键（非空 list，成员是带 id 的对象）
+#    却没登记进 MESSAGE_TABLES —— 加了表却忘了接线，生成器会当它不存在。
+for key, val in doc.items():
+    if key in MESSAGE_TABLES or not isinstance(val, list) or not val:
+        continue
+    if isinstance(val[0], dict) and "id" in val[0]:
+        bad("%s: 顶层有这张表但 MESSAGE_TABLES 里没有它（生成器会静默忽略）—— "
+            "要么登记进 MESSAGE_TABLES 并接方向，要么删掉" % key)
+```
+
+② 的形状判据（`list` + 首元素是带 `id` 的 `dict`）刻意避开 `notes`（`list of str`）
+与 `limits` / `id_segment`（`dict`），不必维护第二份白名单。
+
+验收：3 个新增负例全部 `exit=2` 且报错含关键词 ——
+`events` 键复活 → `events: 该表已删除`；`event_enum` 残留 → `event_enum: 已随 evt 通道删除`；
+顶层塞一张 `extra_table` → `顶层有这张表但 MESSAGE_TABLES 里没有它`。正例 `--check` 仍 RC=0。
+
+**为什么难发现**
+
+- 它不是"校验写错"，而是"**没有任何校验覆盖这个位置**"—— 写错的地方永远比缺的地方显眼。
+- 报"死表"需要**两个**条件同时成立：表存在 + 没被方向引用。删掉方向的同时删掉表，
+  两个条件都归零，于是"什么都没有发生"，看起来完全正常。
+- 同一天里我先在 `notes` 上吃过一次同类亏（B26 的第二例：写进 json 的说明生成器零消费），
+  这次换了个位置（顶层表键）又是同一个形状 —— 说明这不是偶发失误，
+  而是"白名单驱动"的生成器的**结构性盲区**。
+
+**面试怎么讲**
+
+*"我删协议里一条上行通道，验收时把删掉的表键又加回 json，本以为会报错，结果它安安静静地
+生成成功了。查下去发现生成器所有表知识都来自一个硬编码白名单，白名单外的顶层键没有任何代码读 ——
+所以'这张表不该存在'和'这张表不存在'在我这边是同一件事：都没有人碰它。这比报错危险得多，
+因为报错会逼你处理，静默只会让人以为删干净了。我加了两条检查：一条点名叫出已废弃的键并给出
+新键名，一条用形状判据兜底（顶层非空数组、元素带 id 字段，就算一张没登记的表），
+后者刻意不维护第二份白名单。教训是：**删功能时不能只删消费者，还得加一条'旧键还在'的守卫**，
+否则删除永远静默不彻底。"*
+
+## 2.28 B28 · `seq=0` 说好"不要求回执"，回执却照发（声明与执行之间空了一段）
+
+**现象**
+
+`evs_media` 接上命令通道后，用 `mosquitto_pub` 发一条**不带 `seq`** 的 `osd.color`：
+
+```json
+{"v":1,"component":"media","action":"osd.color","msg":{"channel":0,"selector":"text","value":"#0000FF"}}
+```
+
+颜色正常改了（日志 `[osd0] 热更: …`），但 `evs/v1/media/rpy` 上**也收到一条回执** ——
+体里**没有 `seq` 字段**。订阅方拿到的是"无法关联到任何请求"的消息：既不知道它回应哪条命令，
+也不能拿它做超时判定。按 `seq` 批量下发 N 条命令时，这些无 `seq` 回执会混进结果流，
+让"等 N 条回执"的判定提前满足或错配。
+
+而两处文档写的是相反的话：
+
+- `src/comm/protocol/cmd_protocol.h:108` 的 `Envelope::seq` 注释：`0 = 不要求回执`；
+- `src/comm/protocol/README.md:230`：`` `seq` 可选（0 = 不要求关联回执） ``。
+
+**位置**
+
+`src/main/media/media_command_bridge.cpp:268` —— `CommandBridge` 收包处理里定义的**局部 lambda**
+`send_result`（回执的唯一出口），短路写在 `:273`（`if (msg.hdr.seq == 0)`）。
+`EncodeResultJson()`（`src/comm/protocol/cmd_protocol.cpp`）里确实有 `if (res.hdr.seq != 0)` ——
+但它**只决定写不写 `seq` 字段，不决定发不发这条回执**。
+
+**根因（原理）**
+
+「不要求回执」是一条**发送策略**（要不要调 `SendText`），却被当成了**编码器**的语义。
+
+1. **声明与执行之间空了一段**：协议层把 `seq` 声明成"可选关联号"，但没有任何一层负责执行
+   这条声明 —— 编码器只序列化（它连 `CommManager` 都不知道），调用方 bridge 也没判断。
+   这段空白由"没人想起来"填上了。
+2. **"回执是被请求的，不是被产生的"**：请求方用 `seq` 表达"要不要关联"，响应方必须**先读请求、
+   再决定发不发**；原实现把决定权交给了"字符串能不能拼出来"（`EncodeResultJson` 永远能拼）。
+3. **多出口让语义更容易漂**：三个调用点（信封解码失败 `:319` / `no_channel` `:334` / 正常结果 `:410`）
+   各自 `SendText`，想修就得改三处，很容易"只修看得见的那一处"（正常结果路径），漏掉错误路径。
+
+**修复**
+
+`send_result` 的**第一件事**就短路（一处覆盖三条路径）：
+
+```cpp
+// media_command_bridge.cpp:268 —— 回执唯一出口（on_payload 里的局部 lambda）
+const auto send_result = [this, &msg](unsigned int ch, evs::cmd::CmdError c,
+                                      const std::string &e, bool dirty) {
+    // seq == 0 = 调用方不要求关联回执：回执里不带 seq 就没人能把它对上请求，发出去纯属噪声
+    if (msg.hdr.seq == 0)   // Envelope::seq 的声明 / protocol/README.md §5.1
+    {
+        std::cout << "[media/comm] seq=0（不要求回执）→ 不回执，code="
+                  << evs::cmd::ToString(c) << std::endl;
+        return;
+    }
+    ...
+};
+```
+
+三个取舍：
+
+- **放 bridge 不放 `EncodeResultJson`**：编码器是纯序列化职责，不该有"发不发"的副作用；
+  塞进去会让"只想拿字符串、自己决定怎么发"的调用点被无声吞掉。
+- **放 lambda 入口而不是每个调用点**：入口是三条路径的唯一公共点，一处判断全覆盖。
+- **不回执但一定打日志**：调用方本来就不要回执，可观测性只剩服务端日志 ——
+  这行日志是排查"命令到底到没到"的唯一线索。
+
+**为什么难发现**
+
+1. **默认路径是对的**：带 `seq` 发命令行为完全正常（1 条回执、带 `seq`）；只有"不带 `seq`"
+   这条**被文档描述为合法**的用法才暴露，而 TESTLOG §5.49 的 17 项验收全部带 `seq`。
+2. **两处文档都写对了**，于是"读文档 → 读代码"这条常规核查会得出"实现没问题"的结论：
+   注释说了 `0 = 不要求回执`，`EncodeResultJson` 里有 `if (seq != 0)` —— 两个"证据"都在，
+   但一个是被注释的字段、一个是字段的序列化条件，**都不负责"发不发"**。
+3. **缺陷形态是"多了一份没人要的东西"**：多余回执不让任何既有功能失效，只是噪声 ——
+   噪声在人工测试里几乎必然被忽略（"反正命令生效了"）。
+
+**面试怎么讲**
+
+*"我实现了一条命令通道，回执里带 `seq` 关联号，协议注释写明 `seq=0` 表示'不要求回执'。
+用 `seq=77` 发命令收到 1 条回执，一切正常。后来特意用不带 `seq` 的方式发了一次，
+发现命令照常生效，但回执也发了一条 —— 只不过体里没有 `seq` 字段，订阅方根本没法关联到请求，
+纯噪声。查下去发现：注释和 README 都写对了，编码函数里也确实有 `if (seq != 0)`，
+但那个判断只决定'要不要写这个字段'，不决定'要不要发这条消息' —— 于是'不要求回执'这条声明
+实际上没有任何一层在执行。我把判断挪到了回执的唯一出口函数入口：`seq == 0` 就记一行日志返回。
+选这个位置两个原因：编码器是纯序列化职责，不该有'发不发'的副作用；函数入口是三条调用路径
+（解码失败 / 通道不存在 / 正常结果）的唯一公共点，改一处全覆盖，避免'只修了正常路径'。
+教训是：**写进注释的语义必须有一个明确的执行点**，否则它只是愿望；这个执行点还应放在
+所有路径都必经的地方。"*
+
+
+
 
 1. **新修一个满足文件开头「记录规则」的 bug ⇒ 在同一次提交里追加本文章节**，同时更新 §1 索引表（#、症状一句话、根因一句话、提交、详见）。
 2. 案例小节固定顺序：**现象 → 位置 → 根因（原理）→ 修复 → 为什么难发现 → 面试怎么讲**。缺「根因原理」或「位置不到函数级」的，视为无效记录。

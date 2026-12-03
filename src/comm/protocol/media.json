@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "component": "media",
+  "enum": "MediaParam",
+  "spec_array": "kMediaSpecs",
+  "id_segment": { "min": "0x0100", "max": "0x01FF" },
+  "report_segment": { "min": "0x01A0", "max": "0x01BF" },
+  "report_enum": "MediaReport",
+  "report_array": "kMediaReports",
+
+  "transport": {
+    "root": "evs/v1",
+    "directions": {
+      "cmd": { "segment": "cmd", "table": "commands" },
+      "reply": { "segment": "rpy", "table": "replies" },
+      "report": { "segment": "report", "table": "reports" }
+    }
+  },
+
+  "limits": { "selector_bytes": 96, "text_bytes": 4096 },
+  "notes": [
+    "本文件是媒体进程命令协议的**唯一真源**。改协议 = 只改这里 + 跑",
+    "  python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json",
+    "生成物 media_protocol_gen.{h,cpp} 入库；构建不依赖 python。",
+    "枚举 / 助记符 / 范围 / patch 形状 / topic / 上报表 / README 表格全部由本文件派生，不再手写。",
+    "",
+    "transport 段为什么在这里（2026-12-03）：topic 的组件段就是信封头的 component，",
+    "  它是协议契约而不是部署细节 —— 写在文档散文里必然与 commands 漂移",
+    "  （漂移实例：DESIGN_IPC.md 曾写 evs/v1/media/cmd/{start,stop,set_osd}，",
+    "   而本文件里根本没有 start / stop / set_osd 这三个动作）。",
+    "  方向段只到 cmd / reply / report，**不带动作**：action 已经是信封头的字段，",
+    "  topic 再带一个动作就是双重寻址（两个『谁说了算』的源）。",
+    "  ★ 三个方向的分工（2026-12-03 定稿：key 是语义名，segment 是 wire 上那一段）：",
+    "    cmd    → /cmd    → commands   下行请求（订阅方 = 目标组件）",
+    "    reply  → /rpy    → replies    命令结果：action 原样回带请求编号，体是固定结构",
+    "                                 ReportBody（code/err/gen/dirty）—— 没有独立编号空间，",
+    "                                 所以 replies 表是**空表**（结果体是统一的）。",
+    "    report → /report → reports    上行：**一条通道装全部上报**（事件 + 周期状态），",
+    "                                 每条带 suffix → 完整主题 = /report/<suffix>。",
+    "  ★ reply 的 segment 用 rpy 而不是 reply：与 cmd 同为 3 字母，且 /rpy 与 /report",
+    "    一眼可辨 —— 若两个都写全词，/reply 与 /report 在前缀上几乎分不出来。",
+    "  ★ report 的后缀不是装饰：它决定 QoS 与 retain（heartbeat/offline 要 retain=1），",
+    "  所以完整主题 = <root>/<component>/report/<reports[].suffix>。",
+    "",
+    "为什么把原来的 evt 通道并进 report（2026-12-03，evt / events 已删除）：",
+    "  原来按『跃变 vs 周期』把上行拆成 evt 与 report 两条通道。这个边界是**假设**而非契约：",
+    "  同一个 started 既是『状态变了一次』也是『当前状态』，判据一换归属就变；",
+    "  代价却是实打实的 —— 订阅方要收全所有上行就必须订阅两条主题，",
+    "  分发器要按两种表结构做两套解析，而两套解析的字段完全一样（都是 suffix/qos/retain）。",
+    "  合并后：**表只有一张、主题段只有一种**，而『按 suffix 过滤』的能力一点没丢",
+    "  （/report/error、/report/heartbeat 照样能单独订阅，retain 也仍然是逐条的）。",
+    "  ★ 判据不再是『该不该进 events』，而是『要不要带 suffix』：带 suffix 进 reports。",
+    "",
+    "directions 为什么每个方向都要写明 table（2026-12-03 晚）：",
+    "  原来 transport.cmd 与本文件的 commands[] 之间没有任何机器可校验的链接，",
+    "  读者只能靠『cmd 和 commands 长得像』去猜，写错（command 少个 s）也没人报错。",
+    "  主流做法都是『方向侧显式引用消息类型』：AsyncAPI 3.x 的 operations.messages.$ref、",
+    "  OpenAPI 的 requestBody / responses.$ref、gRPC 的 rpc 请求/响应位置 ——",
+    "  消息体本身从不标注方向，因为同一条命令既走 cmd（请求）又出现在 reply（结果回带），",
+    "  标在消息上根本无法表达（每条命令标两遍就自相矛盾）。",
+    "  ★ 生成期强制：三张表都必须至少被一个方向引用（否则是死表 → 报错）；",
+    "    方向键必须正好是 cmd / reply / report 三个，段名互不相同。"
+  ],
+  "commands": [
+    {
+      "id": "0x0101",
+      "cxx": "kOsdEnable",
+      "name": "osd.enable",
+      "value": { "type": "bool" },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "top_enable" },
+      "action": false,
+      "since": 1,
+      "note": "整节点开关；不接受 selector（元素级开关用 osd.element.enable）"
+    },
+    {
+      "id": "0x0102",
+      "cxx": "kOsdColor",
+      "name": "osd.color",
+      "value": { "type": "color" },
+      "selector": { "mode": "default", "value": "text" },
+      "patch": { "shape": "element", "field": "color" },
+      "action": false,
+      "since": 1,
+      "note": "OSD 文字颜色；selector 缺省 = text（十字有专属命令）"
+    },
+    {
+      "id": "0x0103",
+      "cxx": "kCrosshairEnable",
+      "name": "osd.crosshair.enable",
+      "value": { "type": "bool" },
+      "selector": { "mode": "default", "value": "crosshair" },
+      "patch": { "shape": "element", "field": "enable" },
+      "action": false,
+      "since": 1,
+      "note": "十字光标开关；selector 缺省 = crosshair（该通道全部十字）"
+    },
+    {
+      "id": "0x0104",
+      "cxx": "kCrosshairColor",
+      "name": "osd.crosshair.color",
+      "value": { "type": "color" },
+      "selector": { "mode": "default", "value": "crosshair" },
+      "patch": { "shape": "element", "field": "color" },
+      "action": false,
+      "since": 1,
+      "note": "十字光标颜色；selector 缺省 = crosshair"
+    },
+    {
+      "id": "0x0105",
+      "cxx": "kCrosshairSize",
+      "name": "osd.crosshair.size",
+      "value": { "type": "int", "min": 1, "max": 4096 },
+      "selector": { "mode": "default", "value": "crosshair" },
+      "patch": { "shape": "element", "field": "size" },
+      "action": false,
+      "since": 1,
+      "note": "十字光标单侧臂长（总跨度 2N+1）；与 osd_params.cpp 的 kMaxCrosshairSize 对齐"
+    },
+    {
+      "id": "0x0110",
+      "cxx": "kOsdElementEnable",
+      "name": "osd.element.enable",
+      "value": { "type": "bool" },
+      "selector": { "mode": "required" },
+      "patch": { "shape": "element", "field": "enable" },
+      "action": false,
+      "since": 1,
+      "note": "任意元素开关，selector 必填（元素 id 或类型名）"
+    },
+    {
+      "id": "0x0111",
+      "cxx": "kOsdElementColor",
+      "name": "osd.element.color",
+      "value": { "type": "color" },
+      "selector": { "mode": "required" },
+      "patch": { "shape": "element", "field": "color" },
+      "action": false,
+      "since": 1,
+      "note": "任意元素颜色，selector 必填"
+    },
+    {
+      "id": "0x0112",
+      "cxx": "kOsdElementSize",
+      "name": "osd.element.size",
+      "value": { "type": "int", "min": 1, "max": 4096 },
+      "selector": { "mode": "required" },
+      "patch": { "shape": "element", "field": "size" },
+      "action": false,
+      "since": 1,
+      "note": "任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略"
+    },
+    {
+      "id": "0x011F",
+      "cxx": "kOsdPatch",
+      "name": "osd.patch",
+      "value": { "type": "text", "max_len": 4096 },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "raw" },
+      "action": false,
+      "since": 1,
+      "note": "逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）"
+    },
+    {
+      "id": "0x0180",
+      "cxx": "kOsdQuery",
+      "name": "osd.query",
+      "value": { "type": "none" },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "none" },
+      "action": true,
+      "since": 1,
+      "note": "查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB"
+    },
+    {
+      "id": "0x0181",
+      "cxx": "kOsdSave",
+      "name": "osd.save",
+      "value": { "type": "none" },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "none" },
+      "action": true,
+      "since": 1,
+      "note": "立刻回写 config/osd.json（动作型，调 hot_save_now）"
+    }
+  ],
+
+  "replies": [],
+
+  "reports": [
+    {
+      "id": "0x01A0",
+      "cxx": "kReportStarted",
+      "name": "report.started",
+      "suffix": "started",
+      "qos": 1,
+      "retain": false,
+      "note": "流启动完成；带原因码与耗时"
+    },
+    {
+      "id": "0x01A1",
+      "cxx": "kReportStopped",
+      "name": "report.stopped",
+      "suffix": "stopped",
+      "qos": 1,
+      "retain": false,
+      "note": "流已停止（正常或按命令）"
+    },
+    {
+      "id": "0x01A2",
+      "cxx": "kReportError",
+      "name": "report.error",
+      "suffix": "error",
+      "qos": 1,
+      "retain": false,
+      "note": "运行期错误；带原因码（采集 / 编码 / 推流哪一层失败）"
+    },
+    {
+      "id": "0x01A3",
+      "cxx": "kReportHeartbeat",
+      "name": "report.heartbeat",
+      "suffix": "heartbeat",
+      "qos": 0,
+      "retain": true,
+      "note": "1 Hz 在线心跳；retain=1 让云端一连上就知在线（丢了不影响业务，所以 QoS0）"
+    },
+    {
+      "id": "0x01A4",
+      "cxx": "kReportStats",
+      "name": "report.stats",
+      "suffix": "stats",
+      "qos": 0,
+      "retain": false,
+      "note": "1 Hz 聚合统计：fps / 码率 / 丢帧 / 编码耗时"
+    },
+    {
+      "id": "0x01A5",
+      "cxx": "kReportOffline",
+      "name": "report.offline",
+      "suffix": "offline",
+      "qos": 1,
+      "retain": true,
+      "note": "遗嘱（LWT）：连接异常断开时由 broker 代发，所以 retain=1 且本进程不发"
+    }
+  ]
+}
