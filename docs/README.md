@@ -13,8 +13,10 @@
 | 搞清**分层、数据流、内存/线程模型、怎么加一个节点** | [ARCHITECTURE.md](ARCHITECTURE.md) | 根 |
 | 看**模块完成度、P0/P1 清单、哪些功能是假的** | [STATUS.md](STATUS.md) | 根 |
 | **敲命令**：构建 / 运行 / 看内存 / 探针 / git / 崩溃 / 自启 | [ops/COMMANDS.md](ops/COMMANDS.md) | `ops/` |
+| **终端怎么用 / 关掉多余的 VS Code 集成终端** | [../.clinerules/01-terminal.md](../.clinerules/01-terminal.md)（纪律）+ [ops/COMMANDS.md](ops/COMMANDS.md) §13（清理脚本与判据） | 仓库根 / `ops/` |
 | **程序崩了 / 卡死 / 要抓 core 看变量** | [ops/CRASH_DUMP.md](ops/CRASH_DUMP.md) | `ops/` |
 | 记测试结果 / 证明"已修复" / 查回归 | [history/TESTLOG.md](history/TESTLOG.md) | `history/` |
+| 查**某次改动做了什么、边界在哪**（实现细节流水） | [history/WORKLOG.md](history/WORKLOG.md) | `history/` |
 | 复盘某个 bug 为什么发生 / 面试怎么讲 | [history/BUG_CASES.md](history/BUG_CASES.md) | `history/` |
 | 看**未来做什么**、三进程拆分、多链路设计、进程通信协议、叠加节点 | [design/ROADMAP.md](design/ROADMAP.md) · [design/DESIGN_MULTI_PIPELINE.md](design/DESIGN_MULTI_PIPELINE.md) · [design/DESIGN_PROCESS_SPLIT.md](design/DESIGN_PROCESS_SPLIT.md) · [design/DESIGN_IPC.md](design/DESIGN_IPC.md) · [design/DESIGN_OSD.md](design/DESIGN_OSD.md) | `design/` |
 | 准备面试（怎么讲、内核问到哪、C 语言落点） | [interview/INTERVIEW.md](interview/INTERVIEW.md) | `interview/` |
@@ -47,11 +49,12 @@ docs/
 ├── history/               ← 记录与证据（"发生过什么"时来这）
 │   ├── README.md
 │   ├── TESTLOG.md         ← 测试留痕：L1 一行 / L2 任务小节 / L3 里程碑
+│   ├── WORKLOG.md         ← 实现细节流水（按时间正序，一条一个日期标题；L-B 起才写）
 │   └── BUG_CASES.md       ← bug 原理档案（现象→位置→根因→修复→为何难发现→面试说法）
 │
 └── interview/             ← 输出型文档
     ├── README.md
-    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 28 + 内核边界 + C 落点）
+    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 30 + 内核边界 + C 落点）
 ```
 
 **分区判据（新增文档按这个对号入座）**：
@@ -82,4 +85,5 @@ docs/
 3. **移动 / 改名**：必须同时改所有引用（`grep -rn '<旧名>' docs README.md AGENTS.md .clinerules scripts src`），
    并跑一次链接体检：`python3 - <<'PY'` 自检所有相对链接（见 [ops/COMMANDS.md §8](ops/COMMANDS.md)）。
 4. **history/ 只追加**：`TESTLOG.md` 与 `BUG_CASES.md` 的既有条目不得回改结论；新结论另起一条并注明日期。
-5. **行号会漂移**：读大文件前先 `grep -nE '^#{1,2} ' <文件>` 拿章节行号，再定向读区间。
+5. **先判级再动笔**：改动的文档义务按 [HANDOFF §2.10](HANDOFF.md) 分 **L-A（只写 TESTLOG 一行）/ L-B（+ WORKLOG 一条 + 模块 README + §1.9 一行）/ L-C（+ §0 + §1.2 + 附录 B + STATUS）**；未进 CMake、未接总线的一律按 L-A 处理。
+6. **行号会漂移**：读大文件前先 `grep -nE '^#{1,2} ' <文件>` 拿章节行号，再定向读区间。

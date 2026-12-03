@@ -4,7 +4,7 @@
 > 1. **共享通信库已落地**：`src/comm/` → `libcomm_api.so`（`CommBase` 抽象基类 + `UdpComm`/`MqttComm` + 全局单例 `CommManager`）。位置与本文原计划的 `src/common/comm/` 不同，接口以代码为准（[../../src/comm/README.md](../../src/comm/README.md)）。
 > 2. **媒体 / 通信两个进程入口已拆**：`src/main/media/` → `evs_media`、`src/main/comm/` → `evs_comm`。**不按本文 §2 放在 `src/media/`、`src/comm/`**：`src/comm` 已被通信库占用，且约定进程代码集中在 `src/main/`。两者可分别编译（`-DEVS_PROCESS=media|comm|media,comm`、`make media` / `make comm`，不指定 = 都编）。
 > 3. **升级进程骨架已落地（2026-11-15）**：`src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`（`-DEVS_PROCESS=upgrade`、`make upgrade` / `make run-upgrade`）；清单/验签/取数/槽位/状态机已实现，解包、`systemctl`、ffprobe 帧率仍是桩（独立设计见 [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md)，验收见 [TESTLOG §5.25](../history/TESTLOG.md)）。
-> 4. **仍未做**：`evs_comm` 拉起并守护 broker、消息编解码 / 命令路由 / 心跳超时判定、媒体进程真正收发 `media/evt/*`、跨进程联调。
+> 4. **仍未做**：`evs_comm` 拉起并守护 broker、消息编解码 / 命令路由 / 心跳超时判定、媒体进程真正收发 `media/report/*` 与 `media/cmd`、跨进程联调。
 > 最后更新：2026-11-15；适用分支：`rk3588`；代码校准点：`422b2c4`（+ 工作树：通信层 + 进程拆分 + 升级骨架）。
 > 相关文档：[ARCHITECTURE.md](../ARCHITECTURE.md)（当前单进程架构）· [ROADMAP.md](ROADMAP.md)（功能路线与 OTA）· [STATUS.md](../STATUS.md)（完成度与问题）· [TESTLOG.md](../history/TESTLOG.md)（验证记录）· [HANDOFF.md](../HANDOFF.md)（接手规范）
 
@@ -152,7 +152,7 @@ target_link_libraries(media_domain INTERFACE pipeline_api platform_api)
 
 | 进程 | 目录（计划 → 实际） | 产物 | 配置 | 主要依赖 | 职责 |
 | --- | --- | --- | --- | --- | --- |
-| 媒体处理 | `src/media/` → **`src/main/media/`** | `evs_media`（+ 兼容壳 `EdgeVisionService`） | `config/node.json` | common + comm + pipeline + platform | 采集/编码/推流；发 `media/evt/*`；收 `media/cmd/*`（**收发尚未接线**） |
+| 媒体处理 | `src/media/` → **`src/main/media/`** | `evs_media`（+ 兼容壳 `EdgeVisionService`） | `config/node.json` | common + comm + pipeline + platform | 采集/编码/推流；收 `media/cmd`（**2026-12-03 已接**：`media_command_bridge` → `OsdNode::hot_*` → 回执 `/rpy`，`seq=0` 不回执）；发 `media/report/*`（**仍未接**） |
 | 通信服务 | `src/comm/` → **`src/main/comm/`**（`src/comm/` 是库 `comm_api`） | `evs_comm` | `config/comm.json` | common + comm | 命令路由、状态汇聚、心跳超时判定；broker 拉起/守护**尚未实现** |
 | 升级服务 | `src/upgrade/`（库）→ **`src/upgrade/` + `src/main/upgrade/`（骨架已落地 2026-11-15）** | `evs_upgrade` | `config/upgrade.json` | common + comm + upgrade | 收 `upgrade/cmd/*`、上报 `upgrade/evt/*`、版本/包校验与切换（解包/切换/健康检查仍是桩） |
 
@@ -215,18 +215,34 @@ private:
 
 `Stop()` 的顺序注释不是装饰：**已实测**，未先 `mosquitto_disconnect()` 就调用 `mosquitto_loop_stop(m, false)` 会挂死；正确序列 `disconnect → loop_stop → destroy → lib_cleanup` 可正常退出。
 
-### 5.1 topic 命名（写进 `mqtt_topics.h`，C++14 用 `static const char* const`）
+### 5.1 topic 命名（媒体段已由 `media.json` 生成，常量不手写）
 
 ```text
-evs/v1/media/evt/{started,stopped,error,heartbeat}
-evs/v1/media/cmd/{start,stop,set_osd}
-evs/v1/upgrade/cmd/{check,download,apply}
-evs/v1/upgrade/evt/{progress,done,failed}
-evs/v1/comm/evt/{peer_online,peer_offline}
-evs/v1/comm/cmd/{health}
+evs/v1/media/cmd                  ← 动作在信封头 action，不在 topic
+evs/v1/media/rpy                  ← 命令结果：一条主题，用 action + seq 关联（段名 rpy，不是 reply）
+evs/v1/media/report/<suffix>      ← 上行上报（事件 + 周期状态）：
+                                     suffix ∈ started|stopped|error|heartbeat|stats|offline
+evs/v1/upgrade/cmd                ← 动作 upgrade.check/download/apply
+evs/v1/upgrade/evt/<suffix>       ← suffix ∈ progress|done|failed
+evs/v1/comm/cmd                   ← 动作 comm.health
+evs/v1/comm/evt/<suffix>          ← suffix ∈ peer_online|peer_offline
 ```
 
-约定：`evs/<协议版本>/<域>/<方向>/<动作>`；`evt` 上报、`cmd` 下发、`ack` 留作确认回执。
+生成物（`src/comm/protocol/media_protocol_gen.h`）里的常量：
+`kMediaTopicRoot` / `kMediaTopicCmd` / `kMediaTopicReply` / `kMediaTopicReport` +
+两个 `...#Wildcard`；上报完整 topic 用 `MediaReportTopic(action)` 取。
+
+★ 约定：`evs/<协议版本>/<组件>/<方向>[/<子主题>]`；media 只有 **`cmd` 下发命令、
+`rpy` 回报命令结果、`report` 上报状态**三个方向（`reply` 的段名是 `rpy`）。
+**方向段后面不再带动作** —— 动作是信封头 `action` 字段（`u16` 编号），topic 再带一个就是
+双重寻址。`<子主题>` 只用于 `report` 的上报名（它决定 QoS / retain 策略，属于上报语义）。
+
+★ 2026-12-03：media 原来的第四方向 `evt`（`evs/v1/media/evt/<suffix>`）已删除，
+6 条成员整体并入 `report` / `reports[]`（编号、suffix、qos、retain 不变，只换主题段）。
+`upgrade` / `comm` 的 `evt` 是各自组件的事，未受影响 —— 见 `src/comm/protocol/README.md` §4.1。
+
+★ topic 第 3 段与信封头 `component` **同源**（`media.json` 里 `transport` 和 `component`
+是同一个文件的键），收包侧必须 `cmd::CheckTopicComponent()` 交叉自检，否则跨进程越权。
 
 ### 5.2 payload 约定
 

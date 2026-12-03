@@ -43,7 +43,7 @@
 | 板端工具 | `curl`、`gzip`、`zstd 1.4.8`、`ffmpeg/ffprobe 5.0.3` 均存在；但 **`ffprobe` 只在 `3rdparty/rk3588/ffmpeg/bin/` 下**，不在系统 `PATH` | 下载方案 A 可行；健康检查依赖 `ffprobe` 时必须指定绝对路径或自带 |
 | Docker | 29.5.3 / overlayfs / cgroup v2 / 当前 0 镜像 / `registry-1.docker.io` **不可达** | 容器路线只能离线导入（§14） |
 | CMake 预留位 | `src/main/CMakeLists.txt:44-47`：`EVS_PROCESS=upgrade` 目前抛 `FATAL_ERROR "尚未实现"` | 落地时改成正常分支，不新建机制 |
-| 通信协议预留 | `DESIGN_PROCESS_SPLIT` §5.1 已定 `evs/v1/upgrade/cmd/{check,download,apply}` 与 `evt/{progress,done,failed}` | 直接沿用，不另造 topic |
+| 通信协议预留 | `DESIGN_PROCESS_SPLIT` §5.1 已定 `evs/v1/upgrade/cmd`（动作 `upgrade.check/download/apply` 走信封头 `action`）与 `evs/v1/upgrade/evt/<suffix>`（`progress`/`done`/`failed`） | 直接沿用，不另造 topic；**动作不进 topic** |
 | 通信库 API | `CommManager::getInstance()` / `Create(CommConfig)` / `SetReceiveCallback(name, frame)` / `StartAll` / `StopAll` / `Clear` | 升级进程照 `main_comm.cpp` 的骨架写，零新依赖 |
 | MQTT 角色语义 | `CommRole::kServer` = 订阅通配主题的**订阅端**，broker 是独立进程 | 升级进程当 client（发布 evt、订阅 cmd） |
 | 崩溃采集 | `InstallCrashHandler(CrashConfig)` + `SetCrashTag` + `EVS_CRASH_DIR` + systemd `LimitCORE=infinity` | 升级进程必须同样接入，现场崩了才留得下证 |

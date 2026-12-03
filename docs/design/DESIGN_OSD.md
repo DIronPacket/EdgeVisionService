@@ -338,7 +338,7 @@ raw_ (json，与 osd.json 的段同构)  ──ParseOsdSegment──▶  snapsho
 
 ### 9.4 不做什么
 
-- 不做"改完立刻广播给其它进程"：媒体进程还没接总线（`docs/design/DESIGN_IPC.md` 是设计稿）。
+- 不做"改完立刻广播给其它进程"：命令入口只有 MQTT 下行一条（2026-12-03 起 `evs_media` 已接，见 `src/comm/protocol/README.md` §5），**没有进程间广播**；`docs/design/DESIGN_IPC.md` 的 UDP / shm 仍是设计稿。
 - 不做"崩溃也回写"：那需要每次热更后立刻 `hot_save_now()`（一次 fsync），默认不做。
 - 不做运行期拓扑变更（加节点 / 改连线）：那属于重建链路，不在参数范畴。
 

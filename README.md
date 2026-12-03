@@ -10,10 +10,10 @@
 | --- | --- |
 | **能跑什么** | `config/node.json` 描述的 **4 路链路**（1 个摄像头 + 3 路 mp4）同时出帧并推 RTSP；`Ctrl+C` → 正序停线程 → 释放 ZLM 流 → `FreeMem` 归还 50 块 → 程序退出码 0。实测 `[print3] 实测=23.82fps` |
 | **进程形态** | **三个进程 + 一个兼容壳**（2026-11-14 拆分 + 2026-11-15 加升级）：`evs_media`（媒体）/ `evs_comm`（通信）/ `evs_upgrade`（OTA 升级，**骨架**：检查/验签/取数/槽位切换已实现，解包与 `systemctl` 仍是桩）/ `EdgeVisionService`（旧名字，与 `evs_media` 共用同一份 `media_service` 逻辑；**该 target 已在 `45466ae` 注释掉，`make` 不再重建，`out/bin/EdgeVisionService` 为旧产物**） |
-| **通信** | `src/comm/` = `libcomm_api.so`：`CommBase` + `UdpComm` / `MqttComm` + 全局 `CommManager`，`scripts/tests/run_t6_comm.sh` 43 项断言。**媒体进程尚未接总线**（不建通道、不上报 `media/evt/*`）；`libcomm_api.so` 不链帧内存池 / MPP（T8 守卫） |
+| **通信** | `src/comm/` = `libcomm_api.so`：`CommBase` + `UdpComm` / `MqttComm` + 全局 `CommManager`，`scripts/tests/run_t6_comm.sh` 43 项断言。**媒体进程已接命令下行（2026-12-03）**：`media_command_bridge` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`（**`seq=0` 不回执**）；上报 `report/*` 仍未接；`libcomm_api.so` 不链帧内存池 / MPP（T8 守卫） |
 | **升级（OTA）** | `src/upgrade/` = `libupgrade_api.so`（清单解析 / semver 兼容判定 / SHA-256 + Ed25519 验签 / file·http 取数 / releases·current·previous 槽位原子切换 / RTSP + TCP 探活）+ `evs_upgrade` 进程，`scripts/tests/run_t7_upgrade.sh` 146 单元 + 13 CLI。**仍是桩**（`E_NOTIMPL`，不假装成功）：解包、逐文件校验、`systemctl`、ffprobe 帧率、旧版本清理、掉电轮转恢复；`libupgrade_api.so` 同样不链 MPP（T8 守卫） |
-| **叠加（OSD）** | `src/pipeline/module_osd/` = 声明式叠加节点（`text` / `box` / `crosshair` / `track` / `pip`，配置里写"画什么"），在 `push` 之前原地改 NV12；配置外置 `config/osd.json`（`general` + `channels["<id>"]` **整段替换**）；PiP 走 RGA 两段式（`imcrop` → 私有缓冲 → `improcess`，框宽 < 68 回退 CPU），文字 / 框 / 十字全 CPU 直写 NV12（板端 `imrectangle` / `imblend`→NV12 均 EIO）。**S6 起带参数对象 `OsdParams`**：运行期 `hot_*` 热更（写时复制快照，绘制线程看不到半份配置）+ `stop()` 时原子回写该段（`.tmp` + fsync + rename，只写 dirty，保留 `_comment`）；`scripts/tests/run_t9_osd.sh` **256 项**。★ **通信入口未接**：`evs_comm` 侧还没有 OSD 命令，`hot_apply_patch()` 等接口已就绪 |
-| **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**媒体与通信两进程之间还没有消息路由**（含 OSD 热更指令）；升级的解包与 `systemctl` 未实现 |
+| **叠加（OSD）** | `src/pipeline/module_osd/` = 声明式叠加节点（`text` / `box` / `crosshair` / `track` / `pip`，配置里写"画什么"），在 `push` 之前原地改 NV12；配置外置 `config/osd.json`（`general` + `channels["<id>"]` **整段替换**）；PiP 走 RGA 两段式（`imcrop` → 私有缓冲 → `improcess`，框宽 < 68 回退 CPU），文字 / 框 / 十字全 CPU 直写 NV12（板端 `imrectangle` / `imblend`→NV12 均 EIO）。**S6 起带参数对象 `OsdParams`**：运行期 `hot_*` 热更（写时复制快照，绘制线程看不到半份配置）+ `stop()` 时原子回写该段（`.tmp` + fsync + rename，只写 dirty，保留 `_comment`）；`scripts/tests/run_t9_osd.sh` **256 项**。★ **通信入口已接（2026-12-03）**：`evs_media` 收 MQTT 命令 → `hot_*` → 回执 `/rpy`（见上「通信」行；`seq=0` 不回执） |
+| **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**上行上报 `report/*` 与 `evs_comm` 的转发/分发仍未接**（命令下行已通）；升级的解包与 `systemctl` 未实现 |
 | **P0 现状** | 共 14 项：已修 10 项、核实假阳性 1 项（P0-5）、剩 3 项（P0-1 / P0-8 / P0-10 残余）。明细见 [docs/STATUS.md](docs/STATUS.md) |
 
 ## 2. 30 秒跑起来
@@ -36,7 +36,8 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 - **ZLM 日志太吵**：2026-11-15 起默认只留 **error**（启动时仍有 14 行 `Load codec: …`，那是库静态初始化打的，压不掉）；排查时 `EVS_ZLM_LOG_LEVEL=2 make run-media` 临时放开，级别表与实测见 [docs/ops/COMMANDS.md](docs/ops/COMMANDS.md) §2.6。
 - **播放**：`ffplay rtsp://<板端IP>:8550/live/ch0`（每路 `ch0`~`ch3`）。
 - **自检**：`bash scripts/tests/run_t6_comm.sh`（43 项）/ `bash scripts/tests/run_t7_upgrade.sh`（146 单元 + 13 CLI）/ `bash scripts/tests/run_t8_deps.sh`（13 条库边界断言）/ `bash scripts/tests/run_t9_osd.sh`（256 项 OSD：解析 / 像素 / 接线 / PiP / 参数对象热更与回写）；都需先 `make`，其余见 [scripts/tests/README.md](scripts/tests/README.md)。
-- 命令细节、实测输出与踩坑：**[docs/ops/COMMANDS.md](docs/ops/COMMANDS.md)** §1 构建 / §2 运行 / §3 内存 / §11 崩溃 / §12 自启。
+- 命令细节、实测输出与踩坑：**[docs/ops/COMMANDS.md](docs/ops/COMMANDS.md)** §1 构建 / §2 运行 / §3 内存 / §11 崩溃 / §12 自启 / §13 终端。
+- **发 MQTT 命令改 OSD**（2026-12-03 起）：先 `make run-broker`，再 `make run-media`；命令发到 `evs/v1/media/cmd`、回执在 `evs/v1/media/rpy`。**回执必须带 `seq >= 1` 才回**（`seq=0` / 不带 `seq` = 不需要关联回执，命令照常生效但静默）。报文样例、命令编号表与校验规则见 [src/comm/protocol/README.md](src/comm/protocol/README.md) §3/§4。
 
 ## 3. README 索引（每个目录一篇，改哪块先看哪篇）
 
@@ -55,10 +56,10 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 | `scripts/run/` | [README.md](scripts/run/README.md) | `out/` 与 `build/` 两个同名 `start.sh` + `run-all.sh`（三进程一键起停） |
 | `scripts/deploy/` | [README.md](scripts/deploy/README.md) | broker + 三进程开机自启：`evs.target` + broker/media/comm/upgrade/rollback 六个 unit + `install.sh` |
 | `docs/design/` | [README.md](docs/design/README.md) | 设计与规划（多链路 / 三进程拆分 / 升级 OTA / 通信协议 / ROADMAP） |
-| `docs/history/` | [README.md](docs/history/README.md) | `TESTLOG.md`（测试证据）+ `BUG_CASES.md`（bug 原理复盘） |
+| `docs/history/` | [README.md](docs/history/README.md) | `TESTLOG.md`（测试证据）+ `WORKLOG.md`（实现细节流水）+ `BUG_CASES.md`（bug 原理复盘） |
 | `docs/ops/` | [README.md](docs/ops/README.md) | `COMMANDS.md`（命令手册）+ `CRASH_DUMP.md`（崩溃链路） |
 | `docs/interview/` | [README.md](docs/interview/README.md) | 面试问答（高频 / 核心 / 深入 + 内核边界 + C 落点） |
-| 仓库根（AI 入口） | [AGENTS.md](AGENTS.md) · [.clinerules/00-handoff.md](.clinerules/00-handoff.md) | 自动加载的接手卡，二者都指向 `docs/HANDOFF.md` |
+| 仓库根（AI 入口） | [AGENTS.md](AGENTS.md) · [.clinerules/00-handoff.md](.clinerules/00-handoff.md) · [.clinerules/01-terminal.md](.clinerules/01-terminal.md) | 自动加载的接手卡（指向 `docs/HANDOFF.md`）+ **终端纪律**（单 agent 单终端 · 命令自证结束 · 不留后台进程 · 存量清理） |
 
 ## 4. 四篇必读（按这个顺序）
 
@@ -82,6 +83,6 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 1. **ffplay**：ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay -framedrop -x 1280 -y 720 rtsp://192.168.1.101:8550/live/ch0
 ---
 
-最后更新：2026-12-02（**OSD S0–S6**：S6 = `OsdParams` 参数对象 + 运行期 `hot_*` 热更 + `stop()` 原子回写 `config/osd.json`；S0–S5 = 五类元素 / 像素基元 / 文字 / 接线 / PiP RGA 两段式；T9 256 项。其余：三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
-适用分支：`rk3588` · 代码校准点 = 本笔 `feat(osd)`（OSD S0–S6，2026-12-02；hash 用 `git log -1` 查），前一代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30· 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· 再前校准点 `45466ae` = 注释掉兼容壳 target + `config/2.mp4` 入库
+最后更新：2026-12-03（**命令通道端到端 + `seq=0` 不回执**：`evs_media` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`；回执策略 = `seq>=1` 才回；新增 `.clinerules/01-terminal.md` 终端纪律。其余：OSD S0–S6 / 三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
+适用分支：`rk3588` · 代码校准点 = 本笔 `feat(osd)`（OSD S0–S6，2026-12-02；hash 用 `git log -1` 查），前一代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30 · 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· **工作树另有未入库的协议层 `src/comm/protocol/` 与 `src/main/media/media_command_bridge.{h,cpp}`（2026-12-03）**
 

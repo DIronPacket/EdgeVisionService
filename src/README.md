@@ -17,7 +17,7 @@
 | `out/lib/libcomm_api.so` | SHARED | `src/comm/**` | 通信层：`CommBase` 抽象基类 + `UdpComm`/`MqttComm` 两种后端 + 全局单例 `CommManager`（依赖 `install/<平台>/lib/libmosquitto.so`） |
 | `out/lib/libupgrade_api.so` | SHARED | `src/upgrade/**` | 升级对象库：`upgrade_types`（状态码）+ `manifest`（清单/semver/兼容性）+ `verifier`（SHA-256 + Ed25519）+ `fetcher`（file/http 取数）+ `slot_manager`（releases/current/previous 原子切换）+ `health_check`（RTSP 探活）。依赖 `OpenSSL::Crypto`（**必须取 `install/<平台>` 的 3.5.4**） |
 | `out/bin/test_upgrade` | 可执行 | `scripts/tests/t7_upgrade.cpp` | T7 升级库验收（146 项断言；含真 Ed25519 验签，密钥由 `run_t7_upgrade.sh` 现生成） |
-| `out/bin/test_comm` | 可执行 | `scripts/tests/t6_comm.cpp` | T6 通信层验收（43 项断言；MQTT 无 broker 时 SKIP）。**`evs_media` 已链 `comm_api` 但尚未调用**（不建通道、不上报 `media/evt/*`） |
+| `out/bin/test_comm` | 可执行 | `scripts/tests/t6_comm.cpp` | T6 通信层验收（43 项断言；MQTT 无 broker 时 SKIP）。**`evs_media` 已用上 `comm_api`**（2026-12-03 起订阅 `evs/v1/media/cmd/#`、回执发 `/media/rpy`，见 `src/main/media/media_command_bridge.{h,cpp}`）；上报 `report/*` 尚未接 |
 | `capture` / `decoder` / `encoder` / `rtsp` | 子库（由 `platform_api` 以 `INTERFACE` 聚合） | `src/platform/{capture,decoder,encoder,rtsp}` | 采集 / 解码 / 编码 / 推流的具体后端实现 |
 | `src/main/test/*.cpp` | **当前不参与构建** | `main_node.cpp` / `main_testpool.cpp` / `main_encode.cpp` / `main_pushStream.cpp` | 历史验证程序（`build/bin` 里的 `testnode`/`testpool`/… 是 2026-11 的旧产物）。`src/main/CMakeLists.txt` 末尾 `# add_subdirectory(test)` 处于注释状态 |
 
@@ -57,6 +57,7 @@ src/
 │   ├── media/              → evs_media（进程 1）
 │   │   ├── main_media.cpp          入口：argv → app_name="evs_media" → evs::media::Run()
 │   │   ├── media_service.{h,cpp}   编排真源（配置 → MemInit → build_all → 信号 → stop_all → FreeMem，日志前缀 [main]）
+│   │   ├── media_command_bridge.{h,cpp}  命令通道（2026-12-03）：订阅 evs/v1/media/cmd/# → 解码 → OsdNode::hot_* → 回执 /rpy；收包只入队，主循环 drain()；seq=0 不回执
 │   │   └── CMakeLists.txt          链 common_api + frame_pool_api + comm_api + pipeline_api + platform_api，-rdynamic
 │   ├── comm/               → evs_comm（进程 2）
 │   │   ├── main_comm.cpp           读 config/comm.json → CommManager 建通道 → 收包/状态打印 → 信号 → StopAll+Clear
@@ -141,7 +142,8 @@ src/
 | 内存池 / 块生命周期 | `common/MemManager/**`、`common/frame_mem.*` | 红线 5；改完按 `docs/history/TESTLOG.md` 记 L2 |
 | 加通信后端 / 改通信行为 | `src/comm/{comm_base,udp_comm,mqtt_comm,comm_manager}.cpp` | 新后端：`CommType` 加枚举 + `CommManager::Create` 加分支 + 实现 5 个钩子；`run_t6_comm.sh` 必跑 |
 | 加 / 拆进程、改进程编排 | 媒体：`main/media/media_service.cpp`；通信：`main/comm/main_comm.cpp` | `main/CMakeLists.txt` 的 `EVS_PROCESS`、`Makefile` 的 `media`/`comm`/`proc`/`run-media`/`run-comm`、TESTLOG §5.22 |
-| 通信进程的通道配置（不动代码） | `config/comm.json` 的 `channels[]` | 字段语义见 `comm/comm_types.h::CommConfig`；`make run-comm` 冒烟 |
+| 改命令分发 / 加一条命令（协议 → OSD） | 分发：`src/main/media/media_command_bridge.cpp`；协议：`src/comm/protocol/media_protocol.cpp` + 真源 `src/comm/protocol/media.json`（改完跑 `scripts/protocol/gen_protocol.py`，`--check` 必须绿） | **加命令不改 bridge**：改 `media.json` → 重跑生成器 → 在 `MediaParamToPatch` 加一行映射；回执策略在 `send_result` 入口（`seq=0` 不回执），不要每个调用点各判一次；步骤见 `src/comm/protocol/README.md` §8 |
+| 通信进程的通道配置（不动代码） | `config/comm.json` 的 `channels[]` | 字段语义见 `comm/comm_types.h::CommConfig`；`make run-comm` 冒烟。**`evs_media` 的命令通道不读它**（走环境变量，见 `config/README.md` §13） |
 
 ## 7. 两个"看起来能改其实是空的"地方
 

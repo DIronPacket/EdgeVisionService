@@ -22,7 +22,9 @@
 同机 且 单包 > 1 KB 或 > 1 MB/s  → 共享内存 / fd 传递，绝不进 MQTT
 ```
 
-> 现在项目里**媒体进程还没接任何总线**（`media_service.cpp` 不建通道），所以上表是目标态，不是现状。
+> **2026-12-03 起媒体进程已接一条总线**（`evs_media` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`，见 [src/comm/protocol/README.md](../../src/comm/protocol/README.md) §5），
+> 但**只有控制面的一条 MQTT 命令下行**；下表里 UDP / shm 环 / fd 传递**全部仍是目标态**，不是现状。
+> （`media_service.cpp` 现在会建通道，此前"不建通道"的表述已失效。）
 
 ## 2. 事实前提（全部来自仓库已有结论）
 
@@ -78,23 +80,46 @@
 
 ### 5.1 Topic 表
 
-命名沿用 `evs/<协议版本>/<域>/<方向>/<动作>`（`DESIGN_PROCESS_SPLIT` §5.1），`evt` 上报、`cmd` 下发、`ack` 回执。
+命名 = `evs/<协议版本>/<组件>/<方向>[/<子主题>]`。media 段三个方向：`cmd` 下发命令、
+`rpy` 回报命令结果、`report` 上报状态（★ 方向键与段名分开：键 `reply` 的段名是 `rpy`）。
+其它域（`upgrade` / `comm` / `sys` / `sensor`）仍按设计中保留 `evt` 方向，尚未实现。
+
+★ **方向段之后不再带"动作"**：动作是**信封头字段** `action`（见 §5.2 与
+`src/comm/protocol/README.md` §2），topic 再带一个就是**双重寻址**（两个"谁说了算"的源）。
+本文只描述设计意图；**媒体段已落定并生成**（`media.json` 的 `transport` + `reports[].suffix`
+→ `kMediaTopicCmd/Reply/Report` + `MediaReportTopic()`），冲突时以 json 为准。
 
 | Topic | 方向 | 谁发 | 谁收 | QoS | retain | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `evs/v1/media/cmd/{start,stop,set_osd}` | cmd | 云 / `evs_comm` | `evs_media` | 1 | 否 | 不 retain：避免重启后重放旧命令 |
-| `evs/v1/media/evt/{started,stopped,error}` | evt | `evs_media` | 云 / `evs_comm` | 1 | 否 | 状态迁移 + 原因码 |
-| `evs/v1/media/evt/heartbeat` | evt | `evs_media` | `evs_comm` | 0 | **是** | 1 Hz；retain 让云端一连上就知在线 |
-| `evs/v1/media/evt/offline` | evt | broker（LWT） | 云 | 1 | **是** | 遗嘱：连接异常断开时 broker 代发 |
-| `evs/v1/media/evt/stats` | evt | `evs_media` | 云 | 0 | 否 | 1 Hz 聚合：fps/码率/丢帧/编码耗时 |
-| `evs/v1/upgrade/cmd/{check,download,apply}` | cmd | 云 | `evs_upgrade` | 1 | 否 | 见 `DESIGN_UPGRADE` §9 |
-| `evs/v1/upgrade/evt/{progress,done,failed}` | evt | `evs_upgrade` | 云 | 1（progress 可 0） | 否 | 同上 |
-| `evs/v1/comm/evt/{peer_online,peer_offline}` | evt | `evs_comm` | 云 | 1 | 否 | 通道状态 |
-| `evs/v1/comm/cmd/health` | cmd | 云 | `evs_comm` | 1 | 否 | 立即回一条 health |
-| `evs/v1/sys/evt/{boot,shutdown,ipc_stats}` | evt | 任一进程 | 云 | 1 / 0 | 否 | `boot` 带 `boot_id`；`ipc_stats` 见 §6.5 |
-| `evs/v1/sensor/evt/{health,stats}` | evt | 采集端 | 云 | 0 | 否 | **只放聚合**，原始波形走 §7 |
+| `evs/v1/media/cmd` | cmd | 云 / `evs_comm` | `evs_media` | 1 | 否 | 不 retain：避免重启后重放旧命令；**动作在 `action` 字段**，不在 topic |
+| `evs/v1/media/rpy` | reply | `evs_media` | 云 / `evs_comm` | 1 | 否 | **命令结果**；一条主题，用头里的 `action` + `seq` 关联请求（`msg_id` 不进 topic）。★ 段名是 `rpy` 不是 `reply` |
+| `evs/v1/media/report/` + `started`·`stopped`·`error` | report | `evs_media` | 云 / `evs_comm` | 1 | 否 | 状态迁移 + 原因码（编号 `0x01A0`–`0x01A2`） |
+| `evs/v1/media/report/heartbeat` | report | `evs_media` | `evs_comm` | 0 | **是** | 1 Hz；retain 让云端一连上就知在线（`0x01A3`） |
+| `evs/v1/media/report/offline` | report | broker（LWT） | 云 | 1 | **是** | 遗嘱：连接异常断开时 broker 代发（`0x01A5`） |
+| `evs/v1/media/report/stats` | report | `evs_media` | 云 | 0 | 否 | 1 Hz 聚合：fps/码率/丢帧/编码耗时（`0x01A4`） |
+| `evs/v1/upgrade/cmd` | cmd | 云 | `evs_upgrade` | 1 | 否 | 动作 `upgrade.check/download/apply` 走 `action`；见 `DESIGN_UPGRADE` §9 |
+| `evs/v1/upgrade/evt/` + `progress`·`done`·`failed` | evt | `evs_upgrade` | 云 | 1（progress 可 0） | 否 | 同上（该组件未落 `transport` 段，方向名仍是设计值） |
+| `evs/v1/comm/evt/` + `peer_online`·`peer_offline` | evt | `evs_comm` | 云 | 1 | 否 | 通道状态（同上，设计值） |
+| `evs/v1/comm/cmd` | cmd | 云 | `evs_comm` | 1 | 否 | 动作 `comm.health`：立即回一条 health |
+| `evs/v1/sys/evt/` + `boot`·`shutdown`·`ipc_stats` | evt | 任一进程 | 云 | 1 / 0 | 否 | `boot` 带 `boot_id`；`ipc_stats` 见 §6.5 |
+| `evs/v1/sensor/evt/` + `health`·`stats` | evt | 采集端 | 云 | 0 | 否 | **只放聚合**，原始波形走 §7 |
 
-`ack` 约定（留位，首期不强制）：`evs/v1/<域>/ack/<msg_id>`，payload `{"v":1,"ts":…,"src":…,"ok":true}`。
+★ **topic 第 3 段（组件名）与信封头 `component` 同源**，必须一致（`media.json` 的
+`transport` 和 `component` 是同一个文件里的两个键）。收包侧要交叉自检
+（`cmd::CheckTopicComponent()`），否则「订阅 `evs/v1/comm/cmd` 却带 `component=media` 的信封」
+会被 comm 收下并执行 = 跨进程越权。
+
+`reply` 约定（2026-12-03 起命令结果走 `/rpy`，不再走 `/report`）：
+**一条 `evs/v1/<组件>/rpy`，payload 就是信封 + `ReportBody`**
+（`{"v":1,"component":"media","action":261,"seq":45,"msg":{"channel":0,"ok":true,"code":"ok"}}`）。
+不把 `<msg_id>` 拼进 topic —— 那会让订阅方替协议层做关联；关联键 `action` + `seq`
+都在同一个 payload 里，一次解析就够。
+
+`report` 约定（2026-12-03 定稿）：**上行只有这一条通道**，全部上报（事件 + 周期状态）都走它，
+每条带 `suffix` → 完整主题 = `/report/<suffix>`。上一版把上行拆成 `evt`（跃变）与 `report`（周期）
+两条通道，实测代价大于收益：那个边界是**假设**而非契约（同一个 `started` 既是"跃变"也是"当前状态"），
+换来的是订阅方要订两条主题、分发器两套表结构，而两套解析字段完全一样（`suffix` / `qos` / `retain`）。
+合并后"按 suffix 过滤"的能力一点没丢（`/report/error`、`/report/heartbeat` 照样能单独订阅）。
 
 ### 5.2 Payload 通用字段
 
@@ -107,31 +132,48 @@
 | `v` | int | 是 | 协议版本；不认识就丢弃并记日志 |
 | `ts` | int64 | 是 | **毫秒** Unix 时间（跨机可对时；同机高精度用 `ts_us`） |
 | `src` | string | 是 | `media` / `comm` / `upgrade` / `sensor:<名>` |
-| `msg_id` | string | cmd 必填 | `<src>-<ns>-<seq>`；用于幂等去重与 ack 关联 |
+| `msg_id` | string | cmd 必填 | `<src>-<ns>-<seq>`；用于幂等去重与 reply 关联 |
 | `boot_id` | string | 建议 | 每次进程启动生成（`/proc/sys/kernel/random/boot_id` 或随机 hex），用来识别"重启后 seq 归零" |
 
 规则：陌生字段**必须忽略**（向前兼容）；缺必填 → 丢包 + 记日志；单条 ≤ 4 KB。
 
+**与协议信封的关系**（`src/comm/protocol/README.md` §2）：协议层只解析
+**`v` / `component` / `action` / `seq` / `msg`** 五个键 —— `action` 是**编号**（助记符在解码时查表折算），
+`msg` 是**体**（命令体 / 回执体 / 各事件自己的 JSON）。上表的 `ts` / `src` / `msg_id` / `boot_id`
+是**运维与关联字段**，由进程层（`evs_comm` / `evs_media`）在转发时补，**协议层不解析也不生成**。
+两者可以并列出现在同一个顶层对象里：协议层忽略不认识的键，所以加这些字段不需要改协议。
+
 ### 5.3 示例
 
 ```json
-// ① 云 → 媒体：改 OSD（cmd，QoS1）  topic: evs/v1/media/cmd/set_osd
-{ "v":1, "ts":1763000000123, "src":"cloud", "msg_id":"c-1-42",
-  "channel":"ch0", "osd":{"text":"Gate-A 2026-11-15","x":16,"y":16,"font_size":28} }
+// ① 云 → 媒体：改 OSD 文字（cmd，QoS1）  topic: evs/v1/media/cmd
+{ "v":1, "component":"media", "action":"osd.color", "seq":42, "msg_id":"c-1-42",
+  "msg":{ "channel":0, "selector":"text", "value":"#FFFF00" } }
 
-// ② 媒体 → 云：心跳（1 Hz，QoS0，retain=1）  topic: evs/v1/media/evt/heartbeat
-{ "v":1, "ts":1763000001000, "src":"media", "boot_id":"9f2c...",
-  "uptime_s":8642, "streams":4, "fps_total":96.1, "rss_mb":212, "state":"running" }
+// ①b 同一条命令的命令结果  topic: evs/v1/media/rpy（段名 rpy，不是 reply）
+{ "v":1, "component":"media", "action":"osd.color", "seq":42,
+  "msg":{ "channel":0, "ok":true, "code":"ok", "gen":7, "dirty":true } }
 
-// ③ 媒体 → 云：1 Hz 聚合统计  topic: evs/v1/media/evt/stats
-{ "v":1, "ts":1763000002000, "src":"media",
-  "channels":[{"name":"ch0","fps":25.0,"kbps":2048,"drop":0,"enc_cost_ms":6.2},
-              {"name":"ch1","fps":23.9,"kbps":1536,"drop":1,"enc_cost_ms":5.8}] }
+// ② 媒体 → 云：心跳（1 Hz，QoS0，retain=1）  topic: evs/v1/media/report/heartbeat
+{ "v":1, "component":"media", "action":"report.heartbeat", "seq":0,
+  "boot_id":"9f2c...",
+  "msg":{ "uptime_s":8642, "streams":4, "fps_total":96.1, "rss_mb":212, "state":"running" } }
+
+// ③ 媒体 → 云：1 Hz 聚合统计  topic: evs/v1/media/report/stats
+{ "v":1, "component":"media", "action":"report.stats", "seq":0,
+  "msg":{ "channels":[{"name":"ch0","fps":25.0,"kbps":2048,"drop":0,"enc_cost_ms":6.2},
+                       {"name":"ch1","fps":23.9,"kbps":1536,"drop":1,"enc_cost_ms":5.8}] } }
 
 // ④ 采集端 → 云：sensor 健康（原始数据不走这里）  topic: evs/v1/sensor/evt/stats
-{ "v":1, "ts":1763000002000, "src":"sensor:imu0",
-  "hz_nominal":1000, "hz_actual":999.4, "lost":2, "max_latency_us":1800, "ring_drop":0 }
+{ "v":1, "component":"sensor", "action":"sensor.stats", "seq":0, "src":"sensor:imu0",
+  "msg":{ "hz_nominal":1000, "hz_actual":999.4, "lost":2, "max_latency_us":1800, "ring_drop":0 } }
 ```
+
+★ ②③ 的 `action` 是**真的助记符**（`report.heartbeat` / `report.stats`），与 `media.json` 的
+`reports[].name` 逐字相同 —— 所以 `ParseMediaReport("report.stats", …)` 能反查回 `0x01A4`。
+（2026-12-03 之前这里是 `evt.heartbeat` / `events[]` / `/evt/`，与 media 的 evt 通道一起删掉了。）
+早先版本这里写的是"裸 JSON、无信封"（`{"uptime_s":…}` 直接挂在顶层），那样**同一个 topic 上的
+两种消息没有共同的解析入口**，云端得按 topic 猜格式；现在头统一、体各异，一个 `Decode` 就能分流。
 
 ### 5.4 连接参数与三条硬约束
 
@@ -140,7 +182,7 @@
 | keepalive | 30 s | 与 `CommConfig.keepalive_sec` 默认一致 |
 | `clean_session` | false（`client_id` 固定时） | 断线期间 QoS1 消息由 broker 暂存；否则会丢命令 |
 | `client_id` | `evs-<proc>-<boot_id 前 8 位>` | 固定 client_id + clean_session=true 会互踢，必须二选一 |
-| LWT | `evs/v1/<域>/evt/offline`，retain=1 | 云端不用等心跳超时就知道掉线 |
+| LWT | media 段：`evs/v1/media/report/offline`，retain=1 | 云端不用等心跳超时就知道掉线 |
 | 重连退避 | 1 s → 2 s → 4 s … 上限 30 s | 板端断网时不要打爆 CPU |
 
 三条硬约束（来自 `src/comm/README.md` §5，必须遵守）：
@@ -158,7 +200,7 @@
 | --- | --- | --- | --- |
 | 0 | `magic` | u32 | `0x31535645`（小端即字节 `E V S 1`）；不匹配直接丢 |
 | 4 | `ver` | u16 | 协议版本 = 1 |
-| 6 | `type` | u16 | `1`=telemetry `2`=event `3`=ack `4`=heartbeat |
+| 6 | `type` | u16 | `1`=telemetry `2`=event `3`=report `4`=heartbeat |
 | 8 | `src` | u8 | `1`=media `2`=comm `3`=upgrade `16+n`=sensor n |
 | 9 | `flags` | u8 | bit0 = `is_fragment`，bit1 = `is_last_fragment`，其余保留 0 |
 | 10 | `len` | u16 | payload 字节数（不含头，**≤ 1200**） |
@@ -321,7 +363,7 @@ while (r < w) {
 
 | 阶段 | 内容 | 前置 | 验收（写进 TESTLOG） |
 | --- | --- | --- | --- |
-| **P1** | 控制面接进媒体进程：`evs_media` 建一条 MQTT 通道，发 `media/evt/heartbeat`（1 Hz）+ `media/evt/stats` | `comm_api`（已有）、`config/node.json` 加 `comm` 段 | 无 broker 时不崩（只告警）；有 broker 时 `mosquitto_sub -t 'evs/v1/#'` 看到 1 Hz 心跳 |
+| **P1** | 控制面接进媒体进程：`evs_media` 建一条 MQTT 通道，发 `media/report/heartbeat`（1 Hz）+ `media/report/stats` | `comm_api`（已有）、`config/node.json` 加 `comm` 段 | 无 broker 时不崩（只告警）；有 broker 时 `mosquitto_sub -t 'evs/v1/#'` 看到 1 Hz 心跳 |
 | **P2** | UDP 快通道：`src/comm/ipc_protocol.{h,cpp}`（32 B 头 + CRC16 + 序列化）、收发各一条通道 | P1 | 回环 1 kHz 跑 60 s：`lost_pct ≤ 0.01%`、`max_gap_us ≤ 5 ms`；坏 CRC 包被丢弃且计数 |
 | **P3** | 共享内存环：`src/comm/shm_ring.{h,cpp}`（header + slot + 写读 + drop 计数）、eventfd 通知 | P2 | 1 kHz 写、100 Hz 读，慢读者注入（`sleep`）验证 `drop_count` 单调且不阻塞写者 |
 | **P4** | 大块数据 fd 传递（DMA-BUF over UDS） | P3、跨进程 import 实测 | 一次传递 1080p NV12（3.1 MB）：`recvmsg` 拿到 fd 后像素校验一致；CPU 拷贝次数 = 0 |
@@ -338,7 +380,7 @@ while (r < w) {
 | 3 | 跨进程 DMA-BUF import 是否可行 | P4 是否零拷贝 | **必须实测**；失败则退化为 shm 内 memcpy |
 | 4 | 环满策略（覆盖最旧 vs 拒绝写） | 数据语义 | 遥测用覆盖最旧 + `drop_count`；控制类用拒绝写 + 返回错 |
 | 5 | `evs_comm` 是否兼作 broker 守护 | 部署形态 | **已定（2026-11-30）：不兼** —— broker 由 `evs-broker.service` 单独托管（`evs.target` 的 `Wants=` + `Before=` 保证先起），`evs_comm` 只管路由 + 指数退避重连（见 `DESIGN_PROCESS_SPLIT.md` §4.1 方案 B、TESTLOG §5.33） |
-| 6 | 是否需要 `ack` 通道 | 命令幂等 | 首期用 `msg_id` + 幂等实现，ack 留位不实现 |
+| 6 | 是否需要 `report` 通道 | 命令幂等 | 首期用 `msg_id` + 幂等实现，report 留位不实现 |
 
 ## 11. 与仓库红线的关系
 

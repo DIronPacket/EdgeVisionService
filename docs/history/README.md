@@ -3,14 +3,15 @@
 > 这个目录**只追加、不回改**。每一条记录的日期与结论就是证据，事后调整会毁掉"可复现"这个唯一价值。
 > 现状看 [../STATUS.md](../STATUS.md)；怎么办事看 [../HANDOFF.md](../HANDOFF.md) 与 [../ops/](../ops/)。
 
-## 1. 两篇文档的分工
+## 1. 三篇文档的分工
 
 | 文档 | 记什么 | 不记什么 |
 | --- | --- | --- |
 | [TESTLOG.md](TESTLOG.md) | **跑过什么、输出什么、结论是什么**（命令 + ≤5 行摘要 + 结论） | 不贴长日志全文；不讲原理 |
+| [WORKLOG.md](WORKLOG.md) | **某次改动做了什么、边界在哪、怎么验的**（按时间正序，一条一个 `### YYYY-MM-DD · 主题`；2026-12-03 起由 `.clinerules` / `AGENTS.md` 的历史段落收编而来） | 不写现状（在 `../HANDOFF.md` §0）；不写提交级（在附录 B）；不重复测试结论 |
 | [BUG_CASES.md](BUG_CASES.md) | **这个 bug 为什么会发生、怎么一眼看出来、下次怎么办**（原理 + 代码位置 + 定位手法 + 面试说法） | 不重复测试结论（引用 TESTLOG 的 § 号即可） |
 
-一句话：**TESTLOG 是证据，BUG_CASES 是原理**。同一个修复在两处各写一半，不能互相替代。
+一句话：**TESTLOG 是证据，BUG_CASES 是原理，WORKLOG 是流水**。同一个修复在三处各写一半，不能互相替代。
 
 ## 2. TESTLOG 的三级粒度（写之前先选级）
 
@@ -51,10 +52,11 @@ L1 一行的格式：
 - 从别的文档引用一个案例：`BUG_CASES.md §2.12（B12）`。
 - 本目录内部引用另一篇：`[BUG_CASES.md](BUG_CASES.md)`（同目录，直接写文件名）。
 
-## 5. 索引快照（截至 2026-11-30）
+## 5. 索引快照（截至 2026-12-03）
 
 | 项 | 规模 |
 | --- | --- |
-| TESTLOG L1 条目 | 34 节（§5.1–§5.34），覆盖 T1/T2/T3/T5/T6/T7/T8/T10a、崩溃采集、录像三格式、broker 与库边界守卫 |
-| BUG_CASES 案例 | B1–B20（含 B12 handler 信号屏蔽无 core、B13 符号偏移语义、B15 FFmpeg 头缺 `extern "C"`、B20 `common_api` 的 MPP `DT_NEEDED`） |
-| 最新一批 | 2026-11-30 拆出 `frame_pool_api` + T8 依赖守卫（TESTLOG §5.34 / BUG_CASES §2.20 / INTERVIEW §4.21） |
+| TESTLOG 条目 | **§5.1–§5.50**（L1 冒烟行 + L2 任务小节），覆盖 T1/T2/T3/T5/T6/T7/T8/T9/T10a、崩溃采集、录像三格式、broker 与库边界守卫、OSD S0–S6、指令协议层与命令通道 |
+| WORKLOG 条目 | 按 `### YYYY-MM-DD · 主题`：2026-11 的进程拆分 / 崩溃采集 / 录像 / T6 / T7 / T8，2026-12 的 OSD S0–S6 与协议层（含同日九次演变） |
+| BUG_CASES 案例 | **B1–B28**（B12 handler 信号屏蔽无 core、B13 符号偏移语义、B15 FFmpeg 头缺 `extern "C"`、B20 `common_api` 的 MPP `DT_NEEDED`、B26 协议真源零 topic、B27 白名单外表无声失效、B28 `seq=0` 说好不回执却照发） |
+| 最新一批 | 2026-12-03：`evs_media` 接上命令通道（TESTLOG §5.49）+ `seq=0` 不回执（§5.50 / BUG_CASES §2.28 / INTERVIEW §4.34）+ 终端纪律 `.clinerules/01-terminal.md` |
