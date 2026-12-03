@@ -38,9 +38,9 @@
 | B23 | `scale=2` 时文字底条只有字宽的一半，右半截字压在原画面上（`scale=1` 完全正常） | 同一份"文本宽度"有两个口径：`text_width()` 返回 **1x** advance 之和，`draw_text()` / `draw_glyph()` 按 `advance * scale` 步进；`draw_banner()` 用前者算底框、后者画字 → 只在 `scale=1` 时两者相等 | 工作树（2026-12-02，`osd_renderer.cpp` 的 `draw_banner()`） | §2.23 |
 | B24 | 改了 `node_config_manager.cpp`（新增 `include` 展开），T3 自检 8 项新断言**全 FAIL**，而真程序 `evs_media` 行为完全正确 | 验收脚本硬编码 `-L build/lib -rpath $ROOT/build/lib`，`build/` 是几周前的历史构建树 → 链接到**旧** `libcommon_api.so`；`NEEDED`/rpath 是链接期事实，源码改了自检仍跑老行为（假绿灯） | 工作树（2026-12-02，`scripts/tests/run_t{2,3}_*.sh`） | §2.24 |
 | B25 | PiP 的 RGA 搬移：落点永远在 (0,0)；128×64 测试帧上 `imcrop` 必失败（dmesg 说「内存 > 4G」，其实是参数） | ① `imcrop(src,dst,rect)` 的 rect **只约束源**，目标固定落原点（S0 探针 dst 与 src 同尺寸 → 假象成立）；② RGA3 的 rect **宽 < 68 一律 FAILED**（与高/缓冲/stride 无关）；③ 中转缓冲 **stride 必须 16 对齐**（68 不 padding 失败、补到 80 通过） | 工作树（2026-12-02，`osd_rga.{h,cpp}` + `draw_pip`/`ensure_pip_buf`） | §2.25 |
-| B26 | 协议真源（`media.json`）里**零个 topic**，而三份文档写着协议中**不存在**的动作名 `{start,stop,set_osd}`；另有一个没人读的死键 `target` | ① topic 里带动作段 = 同一事实两个可写位置（另一个是信封头 `action`），不一致时**没有仲裁者**；② "传输"这一半事实被留给文档 → 文档成了真源，而它既不被编译也不受 `--check` 约束；③ 改名后残留的必填键让校验只验"键存在"、不验"被消费" | 工作树（2026-12-03，`media.json` + `gen_protocol.py` + `cmd_protocol`） | §2.26 |
-| B27 | 把已删除的 `events` 表键加回协议 json，生成器**既不报错也不生成**（`--check` 照样绿） | 生成期只认白名单 `MESSAGE_TABLES`；白名单外的顶层表**没有任何代码读它** → 旧键残留 = 无声失效，比报错更危险（文件看着有这张表，实际没接线） | 工作树（2026-12-03，`gen_protocol.py`） | §2.27 |
-| B28 | 不带 `seq` 的命令（文档写明"0 = 不要求回执"）**照样收到一条回执**，且回执体里没有 `seq` —— 订阅方无法关联 | 「不要求回执」是**发送策略**，却被当成**编码器**的语义：`EncodeResultJson` 的 `if (seq != 0)` 只管"写不写字段"，不管"发不发消息"，于是声明与执行之间空了一段 | 工作树（2026-12-03，`media_command_bridge.cpp` 的 `send_result` 入口短路） | §2.28 |
+| B26 | 协议真源（`media.json`）里**零个 topic**，而三份文档写着协议中**不存在**的动作名 `{start,stop,set_osd}`；另有一个没人读的死键 `target` | ① topic 里带动作段 = 同一事实两个可写位置（另一个是信封头 `action`），不一致时**没有仲裁者**；② "传输"这一半事实被留给文档 → 文档成了真源，而它既不被编译也不受 `--check` 约束；③ 改名后残留的必填键让校验只验"键存在"、不验"被消费" | `43383a2`（2026-12-03，`media.json` + `gen_protocol.py` + `cmd_protocol`） | §2.26 |
+| B27 | 把已删除的 `events` 表键加回协议 json，生成器**既不报错也不生成**（`--check` 照样绿） | 生成期只认白名单 `MESSAGE_TABLES`；白名单外的顶层表**没有任何代码读它** → 旧键残留 = 无声失效，比报错更危险（文件看着有这张表，实际没接线） | `43383a2`（2026-12-03，`gen_protocol.py`） | §2.27 |
+| B28 | 不带 `seq` 的命令（文档写明"0 = 不要求回执"）**照样收到一条回执**，且回执体里没有 `seq` —— 订阅方无法关联 | 「不要求回执」是**发送策略**，却被当成**编码器**的语义：`EncodeResultJson` 的 `if (seq != 0)` 只管"写不写字段"，不管"发不发消息"，于是声明与执行之间空了一段 | `43383a2`（2026-12-03，`media_command_bridge.cpp` 的 `send_result` 入口短路） | §2.28 |
 
 
 

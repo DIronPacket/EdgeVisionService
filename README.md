@@ -84,5 +84,5 @@ make info                # 看当前编哪些进程（EVS_PROCESS）与构建参
 ---
 
 最后更新：2026-12-03（**命令通道端到端 + `seq=0` 不回执**：`evs_media` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`；回执策略 = `seq>=1` 才回；新增 `.clinerules/01-terminal.md` 终端纪律。其余：OSD S0–S6 / 三进程 / `make run-all` / `evs_upgrade` 骨架 / 录像节点 / 设备侧 broker 见各目录 README）
-适用分支：`rk3588` · 代码校准点 = 本笔 `feat(osd)`（OSD S0–S6，2026-12-02；hash 用 `git log -1` 查），前一代码校准点 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30 · 远端 `origin/rk3588` = `05d821f`（2026-11-30 推送，含 `feat(record)` / `feat(comm)` / `build(deps)` / `docs:` 4 笔）· **工作树另有未入库的协议层 `src/comm/protocol/` 与 `src/main/media/media_command_bridge.{h,cpp}`（2026-12-03）**
+适用分支：`rk3588` · 代码校准点 = `43383a2`（`feat(comm)`：指令协议层 + `evs_media` 命令通道，`seq >= 1` 才回执，2026-12-03），前一个 `97a84af`（`feat(osd)`：OSD S0–S6，2026-12-02），再前 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30 · 远端 `origin/rk3588` = `d71be99`（2026-12-03 推送 `97a84af..d71be99` 3 笔：`feat(comm)` / `chore(rules)` / `docs:`）
 

@@ -2036,6 +2036,8 @@ OpenAPI 的 `requestBody`/`responses.$ref`、gRPC 的 `rpc` 都在**通道侧**�
 
 ### 5.49 L2 · `evs_media` 接上命令通道：全局 CommManager + MQTT 订阅 `/media/cmd/#` → OsdNode 热更 → 回执 `/media/rpy`（2026-12-03）
 
+**代码基线**：`rk3588` 工作树（本节测的就是后来那笔 `43383a2`（`feat(comm)`）的内容，2026-12-03 已入库并推送）。
+
 **触发**：用户「在 media 启用一个全局 comm 对象，把 mqtt 的服务端启动，让 media 去订阅 cmd 里面的 topic」。
 = 落地 `src/comm/protocol/README.md` §5 那条链路 + §7 的接线三步（此前一直是"下一轮不做"）。
 
@@ -2099,6 +2101,8 @@ OpenAPI 的 `requestBody`/`responses.$ref`、gRPC 的 `rpc` 都在**通道侧**�
 
 
 ### 5.50 2026-12-03 `seq=0` = 不要求回执（代码对齐已声明的语义）
+
+**代码基线**：`rk3588` 工作树 → 已入库 `43383a2`（`feat(comm)`，与 §5.49 同一笔）。
 
 **背景**：`Envelope::seq` 的注释（`src/comm/protocol/cmd_protocol.h:108`）与 `src/comm/protocol/README.md:230`
 都写"`seq` 可选（0 = 不要求关联回执）"，但 `media_command_bridge.cpp` 的 `send_result` **无条件**发回执 ——
