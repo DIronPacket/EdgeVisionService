@@ -4,8 +4,9 @@
 # 不要手工拷贝：用 scripts/deploy/install.sh（会渲染占位符）。
 # 设计依据：docs/design/DESIGN_UPGRADE.md §7.4 / §11.4
 #
-# 首期（骨架）行为：解包 / systemctl / 帧率检查是桩（E_NOTIMPL），
-# 所以 apply 一定停在 STAGING 并回 E_NOTIMPL —— 这是**有意的**，不是没装好。
+# 现状（2026-12-04，M0–M3）：解包 / 逐文件校验 / 晋升 / 多服务停起 / ffprobe 帧率 /
+# 单组件升级 + ABI·闭包门禁都已落地，apply 会真的切链并做健康检查（失败自动回滚）。
+# 仍缺：掉电轮转恢复、配置外置到 data_root/config。见 src/upgrade/README.md §6/§7。
 # ============================================================================
 [Unit]
 Description=EVS upgrade agent (evs_upgrade)
@@ -21,11 +22,12 @@ StartLimitBurst=5
 Type=simple
 # 需要写 install_root / data_root 并（P3 起）调 systemctl，首期就是 root
 User=@@EVS_USER@@
-WorkingDirectory=@@EVS_ROOT@@/out
+WorkingDirectory=@@EVS_APP@@
 Environment=EVS_CRASH_DIR=@@EVS_DATA@@/crash
-Environment=LD_LIBRARY_PATH=@@EVS_ROOT@@/out/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
+# 组件闭包：upgrade 只带自己的 .so（upgrade_api + common_api + comm_api）
+Environment=LD_LIBRARY_PATH=@@EVS_APP@@/current/upgrade/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
 LimitCORE=infinity
-ExecStart=@@EVS_ROOT@@/out/bin/evs_upgrade @@EVS_ROOT@@/config/upgrade.json
+ExecStart=@@EVS_APP@@/current/upgrade/bin/evs_upgrade @@EVS_ROOT@@/config/upgrade.json
 KillSignal=SIGTERM
 TimeoutStopSec=30
 Restart=on-failure

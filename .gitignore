@@ -27,3 +27,6 @@ lib/
 # Python 缓存（scripts/protocol/gen_protocol.py 跑一次就产生 __pycache__/，不进仓库）
 __pycache__/
 *.pyc
+
+# 构建戳（make 真重编时刷新，标识「这一批二进制」；本机状态，跨机器复制反而会错配）
+/.build_stamp

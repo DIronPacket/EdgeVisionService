@@ -2,7 +2,7 @@
 
 > 记录当前代码“做到哪、哪里会坏、先修什么”，不描述未来计划。
 > 架构与扩展方式见 [ARCHITECTURE.md](ARCHITECTURE.md)；未来排期见 [ROADMAP.md](design/ROADMAP.md)；项目入口见 [README](../README.md)。
-> 最后更新：2026-12-03（§1 新增「指令协议层 / 命令通道」行：`evs_media` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`，`seq=0` 不回执；测试行仍为八套 722 项 —— 命令通道的端到端验收是板端手工 17 项 + `seq` 实测 2 项，见 TESTLOG §5.49/§5.50）；适用分支：`rk3588`（代码校准点 = `feat(osd)` 叠加节点 S0–S6；前一校准点 `14c00ab`；**工作树含未入库的命令通道与协议层**）。
+> 最后更新：2026-12-04（§1「升级运行时」行补 M3（单组件升级 + `abi_stamp` 门禁 + `E_DEPS` 闭包检查）+ 测试项数 738 → **831**（T7 171 → 247 → **264**，T8 13 → 17）+ §1「升级运行时」行补「版本与判重」段（每进程组件版本 `.versions` + 构建戳 `.build_stamp` 跟着编译走）；适用分支：`rk3588`（代码校准点 = `feat(comm)` `43383a2`；**工作树含未入库的升级运行时 M0–M3 + FreeType 剥离**）。
 
 ## 1. 模块完成度总览
 
@@ -27,10 +27,11 @@
 | 节点配置管理 | `common/configmgr/*` | 🟢 90% | v1 `node.json` 解析 + 字段级校验（错误带字段路径）+ `${global.*}` 引用展开 + 默认值合并 + v0 `push.json` 单链路适配；`PipelineBuilder`（T5）与真实入口 `main_node.cpp`（T6）已能消费，**入口不再手写装配**（TESTLOG §5.8 / §5.9），`global.pool.blocks/queue_depth/quota_per_channel` 仍未被内存池读取（T10a）。`config/node.json` 已按 4 路定稿（ch0 摄像头 1080p@30 + ch1~ch3 三个 mp4 实测 1024×576@24），T3 验收 `passes=116`（TESTLOG §5.7），**4 路同时出帧已实测（TESTLOG §5.10，T7）**，mp4 播完不重播待 T7b |
 | 通信层（T6，2026-11-14） | `src/comm/{comm_types,comm_base,udp_comm,mqtt_comm,comm_manager}.{h,cpp}` | 🟡 60% | 抽象基类 `CommBase`（模板方法 + 接收线程 + 状态机 + `last_error()`）+ `UdpComm`（POSIX socket/poll，**零第三方依赖**；server 记住最近对端，client connect）+ `MqttComm`（libmosquitto C API + pimpl，`NO_CONN`/`CONN_LOST` 重连并重订阅，通配订阅时发布主题落到 `evs/v1/comm/evt/*`）+ 全局单例 `CommManager`（工厂/注册表/统一回调）。★ MQTT 的 `kServer` 是**订阅端角色**，broker 是独立进程（libmosquitto 只有客户端 API）。验收 `scripts/tests/run_t6_comm.sh` → 43 项 PASS（MQTT 分支真起 broker 跑通 pub/sub）。**未接主链路、无 TLS、无协议分帧**，见 `src/comm/README.md` §9 |
 | 算法 / 流媒体扩展 | 注释中的 `algorithm/streamer` | ⚪ 0% | 仅目录规划 |
-| 测试 | `scripts/tests/*` + `main/test/*` | 🟡 70% | 八套可重跑验收脚本 T1/T2/T3/T5/T6/T7/T8/T9（共 **722** 项断言：18+53+116+64+43+146 单元+13 CLI+13 条库边界+256 OSD）；T8 用 `readelf`/`nm -D`/`ldd` 守库边界（负向实验 6 条 FAIL 证明能抓回退）；`main_testpool.cpp` 已与当前代码脱节；仍无 CTest/CI |
-| 文档/配置/脚本 | `README.md`、`docs/*`、`config/`、`scripts/` | 🟢 80% | HANDOFF / ARCHITECTURE / STATUS + `docs/{ops,design,history,interview}/` 已成体系；`config/` 有 node/push/comm/upgrade/mosquitto/osd 六份；`scripts/{tests,coredump,deploy,run}/` 四类，T1–T9 共 **722** 项断言；仍无 CI |
-| 进程入口 / 构建选择（2026-11-14） | `src/main/media/`（`evs_media`）· `src/main/comm/`（`evs_comm`）· `src/main/main.cpp`（兼容壳 `EdgeVisionService`）· `src/main/CMakeLists.txt`（`EVS_PROCESS`）· 顶层 `Makefile` | 🟡 50% | 媒体与通信已拆成两个独立可执行，均支持选择性编译（`-DEVS_PROCESS=media\|comm\|upgrade`、`make media`/`comm`/`upgrade`/`proc`），媒体行为与拆分前一致（4 路 `实测=23.82fps`）。**业务面已部分互联（2026-12-03）**：`evs_media` 已建通道收命令（`media_command_bridge` → `OsdNode::hot_*` → 回执 `/rpy`）；**仍缺**上报 `report/*` 的发布路径、`evs_comm` 的转发/分发、心跳超时判定（协议设计见 DESIGN_IPC）；设备侧 broker（`config/mosquitto.conf` + `evs-broker.service` + `make run-broker`）与 `evs_upgrade` 骨架已落地 |
-| 库依赖边界（2026-11-30） | `src/common/CMakeLists.txt`（`common_api` / `frame_pool_api` 两目标）· `scripts/tests/run_t8_deps.sh` | 🟢 95% | `common_api` = crash / configmgr / preprocess，**不带 MPP、不带 librga**；`frame_pool_api` = MemManager + frame_mem，**唯一带 MPP 的公共库**；`pipeline_api` PUBLIC、`evs_media` / `decoder` PRIVATE 链它；`evs_comm` / `evs_upgrade` 递归依赖不含 MPP/FFmpeg/ZLM/frame_pool/librga（**13 条** T8 断言 + 负向实验） |
+| 测试 | `scripts/tests/*` + `main/test/*` | 🟡 70% | 八套可重跑验收脚本 T1/T2/T3/T5/T6/T7/T8/T9（共 **831** 项断言：18+53+116+64+43+**264**（T7 单元+CLI）+**17**（T8 库边界）+256 OSD）；T8 用 `readelf`/`nm -D`/`ldd` 守库边界（负向实验 6 条 FAIL 证明能抓回退），2026-12-04 新增 4 条（freetype/osd_api 边界）；T7 的 systemd 停起顺序与失败反补用**假 `systemctl` 脚本**验证（不碰真实 unit）；`main_testpool.cpp` 已与当前代码脱节；仍无 CTest/CI |
+| 文档/配置/脚本 | `README.md`、`docs/*`、`config/`、`scripts/` | 🟢 80% | HANDOFF / ARCHITECTURE / STATUS + `docs/{ops,design,history,interview}/` 已成体系；`config/` 有 node/push/comm/upgrade/mosquitto/osd 六份；`scripts/{tests,coredump,deploy,run}/` 四类，T1–T9 共 **831** 项断言；仍无 CI |
+| 进程入口 / 构建选择（2026-11-14） | `src/main/media/`（`evs_media`）· `src/main/comm/`（`evs_comm`）· `src/main/main.cpp`（兼容壳 `EdgeVisionService`）· `src/main/CMakeLists.txt`（`EVS_PROCESS`）· 顶层 `Makefile` | 🟡 50% | 媒体与通信已拆成两个独立可执行，均支持选择性编译（`-DEVS_PROCESS=media\|comm\|upgrade`、`make media`/`comm`/`upgrade`/`proc`），媒体行为与拆分前一致（4 路 `实测=23.82fps`）。**业务面已部分互联（2026-12-03）**：`evs_media` 已建通道收命令（`media_command_bridge` → `OsdNode::hot_*` → 回执 `/rpy`）；**仍缺**上报 `report/*` 的发布路径、`evs_comm` 的转发/分发、心跳超时判定（协议设计见 DESIGN_IPC）；设备侧 broker（`config/mosquitto.conf` + `evs-broker.service` + `make run-broker`）与 `evs_upgrade` 均已落地（升级见下行） |
+| 库依赖边界（2026-11-30 起；**2026-12-04 再拆 `osd_api`**） | `src/common/CMakeLists.txt`（`common_api` / `osd_api` / `frame_pool_api` 三目标）· `scripts/tests/run_t8_deps.sh` | 🟢 95% | `common_api` = crash / configmgr，**不带 MPP、不带 librga、不带 freetype**；`osd_api` = `preprocess/*`（OSD/预处理，**唯一带 freetype 的库**，`PRIVATE` 链）；`frame_pool_api` = MemManager + frame_mem，**唯一带 MPP 的公共库**；`pipeline_api` PUBLIC 链 `common_api`/`osd_api`/`frame_pool_api`，`evs_media` / `decoder` PRIVATE 链 `frame_pool_api`；`evs_comm` / `evs_upgrade` 递归依赖不含 MPP/FFmpeg/ZLM/frame_pool/librga/**freetype**/osd_api（**17 条** T8 断言 + 负向实验） |
+| 升级运行时（2026-12-04，**未入库**） | `scripts/deploy/install.sh`（新增 `layout` + 组件 `abi.json`）· `scripts/deploy/evs-*.{service,target}`（`@@EVS_APP@@`）· `src/upgrade/{proc_util,service_control,slot_manager,health_check,elf_abi,abi_stamp}` · `src/main/upgrade/upgrade_service.cpp` · `config/upgrade.json` 的 `services` / `components` / `own_lib_prefixes` / `platform_lib_dirs` / `abi` 段 | 🟢 85% | **部署形态**：产物按组件闭包装成 `<install-root>/releases/<ver>/{media,comm,upgrade}/{bin,lib}` + `current`/`previous` 相对指针（出厂预置 previous = current），unit `ExecStart` 指向 `current/<组件>/bin`，`out/lib` 移出 `LD_LIBRARY_PATH`；数据根统一 `/data/edgevision`。**库层**：`proc_util`（不经 shell 的子进程 + 超时杀进程组）、`service_control`（白名单两道 + 逆序停/正序起 + 失败反补）、`slot_manager` 四个桩全部落地（解包 tar 两跳 / 逐文件 sha256+mode+白名单 / rename 原子晋升 / 清理保 current·previous）、`CheckFps` 用 ffprobe 真算帧率。**编排层**：ACTIVATING = 逆序停 → 切链 → 正序起 → 健康检查（停服失败不切链、切链失败起回）；`--apply --dry-run` 打印完整计划；COMMIT 后 `restart --no-block` 重启自身。<br>**M3（单组件）**：`PromoteComponentStaged`（本组件 `rename` + 其余组件**硬链接**克隆 + `version.json` 记来源）+ `elf_abi`（自己解析 ELF64-LE 的 `DT_NEEDED`/导出符号，不调 binutils、不 `dlopen`）+ `abi_stamp`（`sha256(component\|proto_ver\|libs\|non_elf\|exports\|headers)`，存 `<组件>/abi.json`）+ 三道切链前门禁（`CheckOwnAbiStamp` / `CheckAbiRequirements` / `CheckClosure` → `E_ABI` / `E_DEPS`）；发布侧 `evs_upgrade --gen-abi-stamp` 由 `layout` 自动调。<br>**远程命令通道**：`check`/`download` 收尾回 `IDLE` 并补发 `evt/done`（B32：原来 `check` 后 `phase` 卡在 `CHECKING`，`Busy()` 据此把后续 `apply` 永远拒成 `E_BUSY`，云端还拿不到终态）；手工步骤 → `COMMANDS.md` §12.6，细节 → TESTLOG §5.53 / BUG_CASES §2.32。<br>**版本与判重（2026-12-04）**：`.versions` 给每个进程一个版本号（**不带构建戳**）→ 落到 `<组件>/abi.json.version`（**不进 ABI stamp 哈希**）/ `version.json`（组件版本 + 整包 release）/ 清单 `component_version`；设备侧 `CheckManifest` **在整包 `cmp` 之前**判组件版本（同版本 → `E_DOWNGRADE`+「组件版本未变」→ 幂等收尾，实测 18 ms、零下载、不切链；老包缺字段 → 跳过判重）。整包 build stamp 改由**编译**生成（`.build_stamp`；`make` 的 `stamp` target 只在产物 mtime 变新时刷新）→ 同一份二进制反复打包版本号不变，整包判重也能命中。说明 `src/upgrade/README.md` §7.10 / §7.11；证据 TESTLOG §5.60–§5.62；原理 BUG_CASES §2.36 / §2.37。<br>**未做**：配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装（需 root）、掉电轮转恢复、跨机戳一致性 |
 
 ## 2. 已实现的主链路能力
 
@@ -62,6 +63,13 @@
 - ~~`scripts/` 为空~~ —— 已过时：`scripts/{tests,coredump,deploy,run}/` 四类齐全；采集源路径已由 `vi.src` 前缀配置化，**编码 QP 仍未配置化**。
 - 没有统一日志（`printf`/`std::cout` 混用）、没有指标、没有健康检查。
 - 通信层（`src/comm/`，T6，2026-11-14）**已可用，命令下行已接入**：`evs_media` 通过 `media_command_bridge` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`（`seq=0` 不回执）；**仍缺**上行 `report/*` 发布路径、`evs_comm` 侧转发/分发、心跳超时判定；UDP/MQTT 均无 TLS。设备侧 broker 已随项目托管（`config/mosquitto.conf` + `evs-broker.service`）。
+- **升级运行时（2026-12-04）仍未做完的部分**：① ~~单组件升级（M3）~~ —— **已落地**（`kind=component`
+  + 硬链接组合 release + `abi_stamp` 门禁，见 §1 的 M3 行与 TESTLOG §5.52）；剩下 ② 配置外置到
+  `data_root/config`（`install.sh install` 只建目录，不写配置，unit 仍读仓库 `config/*.json`）；
+  ③ 真实 `/opt/edgevision` 安装（本轮只在 `--install-root /tmp/...` 验证过布局）；
+  ④ 掉电轮转恢复（`state` 里停在 `ACTIVATING` / `HEALTH_CHECKING` 时的启动自愈）；
+  ⑤ 崩溃归因：`crash_handler` 没有 `dladdr` 与 `/proc/self/maps` 快照，共享 `.so` 崩了定位不到模块；
+  ⑥ 跨机 ABI 戳一致性（x86 发布机算戳 / aarch64 板端验戳）未实测。
 - 没有 CTest/GoogleTest 单测；测试程序均为 `main()` 手工验证。
 - `main_testpool.cpp` 仍是旧 API（`GlobalMemManager`、`FrameBuffer*`、`link_to(shared_ptr)`），与当前头文件不匹配，未参与编译。
 
@@ -114,6 +122,7 @@
 | 22 | `MemBlock::subUser(name)` 按名 `remove` **全部**同名项却只 `--user_cnt`（同名 `addUser` 两次后计数与列表不一致） | `MemPool.cpp::MemBlock::subUser` | 改成"找到第一个就 `erase` 并返回"，或用 `unordered_map<name,cnt>` 记计数 |
 | 23 | `MemQueue::getBlock(uint64_t timeout)` 的 `timeout` 是无符号，函数内却判 `timeout < 0`（死分支），也无法表达"永久阻塞" | `MemPool.cpp::MemQueue::getBlock` | 改 `int64_t`（`-1` = 永久等待）或改用枚举；删死分支 |
 | 24 | **fan-out 拓扑不可达**：`PipelineBuilder` 只连 `i→i+1`，`push_input_pipe()` 的多下游分支（含引用计数路径）从未被真实触发 | `pipeline_builder.cpp:156-159` | 配置支持 `next: []` 多下游；补一条多分支 L2 用例（同块两下游、下游各自 `release`）后再启用 |
+| 25 | ✅ 已修复（2026-12-04）：OTA 下载层四处 —— ① `evt/progress.percent` **恒 0**（`curl -sS` 关掉输出 + `waitpid(…,0)` 阻塞 = 无观测点）；② 父进程被停后 **curl 变孤儿**继续下完；③ `.part` 被污染后**永久 `E_HASH`**（`-C -` 只按偏移续、校验失败又不删 `.part` → 毒化自持）；④ 远端不支持 Range 时**永久 `E_NET` + 裸「curl 退出码 33」** | `src/upgrade/fetcher.{h,cpp}`、`src/main/upgrade/upgrade_service.cpp::DoDownload` | 已修：`ProgressFn` + `stat(.part)` 轮询（上限 99）；`PR_SET_PDEATHSIG`；「下载+校验」两轮自愈（删 `.part` 只一次）；curl 33 删 `.part` 全量重下。原理 BUG_CASES §2.33 / INTERVIEW §4.40 / TESTLOG §5.58。仍未做：**中途取消接口**、速率与剩余时间估算 |
 
 ### 4.3 P2：工程质量
 
@@ -196,7 +205,7 @@
 
 ## 6. 测试与验证现状
 
-- **可重跑验收（`scripts/tests/`）**：T1 RTSP key（18）· T2 配置解析（53）· T3 `node.json` 全量（116）· T5 builder（64）· T6 通信（43，MQTT 分支需 broker）· T7 升级（146 单元 + 13 CLI）· T8 库依赖边界（13）· T9 OSD（256），共 **722 项**；`make test` 按 `run_t*.sh` glob 串联。
+- **可重跑验收（`scripts/tests/`）**：T1 RTSP key（18）· T2 配置解析（53）· T3 `node.json` 全量（116）· T5 builder（64）· T6 通信（43，MQTT 分支需 broker）· T7 升级（**264** 单元+CLI）· T8 库依赖边界（17）· T9 OSD（256），共 **831 项**；`make test` 按 `run_t*.sh` glob 串联。
 - **冒烟 / 长跑**：`make run-media`（4 路出帧，SIGINT → `FreeMem` → rc 0）、`make run-all`（broker + 三进程）、`make run-comm` / `make run-upgrade ARGS="--status"`；崩溃采集链路见 TESTLOG §5.19 / §5.23。
 - 仍没有 CTest/GoogleTest 与 CI；`main_testpool.cpp` 使用旧 API，未参与编译；`run_t1/t2/t3/t5` 仍硬编码历史构建目录 `build/`（`run_t6/t7/t8` 用 `out/`，见 `scripts/tests/README.md` §3）。
 - x86 侧仍会在 CMake 配置阶段失败（P0-1，缺 `install/x86_64`）；RK 侧主链路已实测。

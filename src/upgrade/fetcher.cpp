@@ -8,10 +8,13 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/prctl.h>  // PR_SET_PDEATHSIG（父进程死了子进程跟着死）
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <csignal>
 
 #include "manifest.h"  // ReadFileBytes
 
@@ -135,8 +138,18 @@ bool Fetcher::Resolve(const std::string &name, std::string *location,
 namespace {
 
 // 跑一次 curl（不经 shell）。返回 false 只表示"没跑起来"，退出码走 *exit_code。
+//
+// watch_path 非空 + progress 非空时：不阻塞在 waitpid 上，而是每 ~200ms 轮询一次
+// **已落盘文件大小**并回调（见 fetcher.h 的 ProgressFn 注释：盘上大小才是事实，
+// 不解析 curl 的终端进度条）。
+//
+// 子进程一律设 PR_SET_PDEATHSIG：evs_upgrade 被 systemd 停掉 / 被 kill 时，
+// 正在跑的 curl 必须跟着死 —— 否则它会变成孤儿继续把几十 MB 下完（还会占着
+// .part 不放，下一次启动的 `-C -` 看到的是别人正在写的文件）。
 bool RunCurl(const std::string &curl_bin, const std::vector<std::string> &args,
-             int *exit_code, std::string *err) {
+             int *exit_code, std::string *err,
+             const std::string &watch_path = std::string(),
+             const ProgressFn &progress = ProgressFn()) {
   std::vector<char *> argv;
   argv.reserve(args.size() + 2);
   argv.push_back(const_cast<char *>(curl_bin.c_str()));
@@ -150,24 +163,48 @@ bool RunCurl(const std::string &curl_bin, const std::vector<std::string> &args,
     return false;
   }
   if (pid == 0) {
-    // 子进程：只 exec。失败用 _exit（不要触发父进程的 atexit / 崩溃 handler）
+    // 子进程：先挂"父死我死"，再只 exec。失败用 _exit（不要触发父进程的 atexit /
+    // 崩溃 handler）。SIGKILL 是内核直接收尸，不给 curl 留清理机会 —— 它写的是
+    // .part，半成品本来就是允许存在的状态（下次 `-C -` 续上）。
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
     ::execvp(argv[0], &argv[0]);
     ::_exit(127);
   }
 
   int status = 0;
+  const bool monitor = !watch_path.empty() && static_cast<bool>(progress);
   for (;;) {
-    const pid_t r = ::waitpid(pid, &status, 0);
+    const int flags = monitor ? WNOHANG : 0;
+    const pid_t r = ::waitpid(pid, &status, flags);
     if (r == pid) break;
-    if (r < 0 && errno == EINTR) continue;
-    if (err != nullptr) *err = std::string("waitpid 失败: ") + std::strerror(errno);
-    return false;
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      if (err != nullptr) *err = std::string("waitpid 失败: ") + std::strerror(errno);
+      return false;
+    }
+    // r == 0：子进程还在跑，读一眼盘上大小
+    struct stat st;
+    if (::stat(watch_path.c_str(), &st) == 0 && st.st_size > 0) {
+      progress(static_cast<long long>(st.st_size));
+    }
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 200L * 1000000L;  // 200ms
+    nanosleep(&ts, nullptr);
   }
   if (!WIFEXITED(status)) {
     *exit_code = -1;
     return true;
   }
   *exit_code = WEXITSTATUS(status);
+  // 成功收尾时再报一次最终大小：轮询可能刚好错过最后一次写入（19MB 本地下载
+  // 只要几十毫秒，200ms 的采样间隔根本抓不到中间态）
+  if (monitor && *exit_code == 0) {
+    struct stat st;
+    if (::stat(watch_path.c_str(), &st) == 0 && st.st_size > 0) {
+      progress(static_cast<long long>(st.st_size));
+    }
+  }
   return true;
 }
 
@@ -197,6 +234,12 @@ ErrorCode MapCurlExit(int exit_code, const std::string &location,
     case 56:
       msg = "接收数据失败（连接被重置）: " + location;
       break;
+    case 33:
+      // curl 原话 "HTTP server doesn't seem to support byte ranges. Cannot
+      // resume." —— 只有 .part 比远端文件还大、或删了 .part 仍带 -C - 才会走到
+      // 这里（正常情况下面 FetchHttpOnce 会自己删 .part 重下一次）
+      msg = "远端不支持断点续传（Range），且 .part 无法续上: " + location;
+      break;
     case 127:
       msg = "找不到可执行的 curl（source.curl_bin='" + curl_bin +
             "'）；方案 A 需要系统 curl，见 §5.6";
@@ -210,7 +253,8 @@ ErrorCode MapCurlExit(int exit_code, const std::string &location,
 }
 
 bool FetchHttpOnce(const FetchConfig &cfg, const std::string &location,
-                   const std::string &part, ErrorCode *code, std::string *err) {
+                   const std::string &part, ErrorCode *code, std::string *err,
+                   const ProgressFn &progress, bool allow_range_restart) {
   std::vector<std::string> args;
   args.push_back("-fsSL");   // -f：HTTP 非 2xx 当失败；-sS：安静但保留错误；-L：跟重定向
   args.push_back("--connect-timeout");
@@ -229,10 +273,23 @@ bool FetchHttpOnce(const FetchConfig &cfg, const std::string &location,
 
   int exit_code = -1;
   std::string run_err;
-  if (!RunCurl(cfg.curl_bin, args, &exit_code, &run_err)) {
+  if (!RunCurl(cfg.curl_bin, args, &exit_code, &run_err, part, progress)) {
     if (code != nullptr) *code = ErrorCode::kNet;
     if (err != nullptr) *err = run_err;
     return false;
+  }
+  // 33 = 远端不支持 Range（curl 原话 "HTTP server doesn't seem to support byte
+  // ranges. Cannot resume."）。此时 .part 是障碍不是帮手：只要它在，下一次 curl
+  // 照样带 -C -、照样 33，重试 N 次结论都一样 —— 现场表现就是永远 E_NET
+  // 「curl 退出码 33」，只能人工进板子手删。
+  // 所以这里直接删掉 .part 从头下一次：代价是一次全量流量，收益是「老 server +
+  // 残留 .part」这个组合能自愈（allow_range_restart 防无限递归，只降级一次）。
+  if (exit_code == 33 && allow_range_restart && ::access(part.c_str(), F_OK) == 0) {
+    std::printf("[upgrade] 远端不支持断点续传（curl 33），丢弃 .part 从头下载: %s\n",
+                location.c_str());
+    std::fflush(stdout);
+    ::unlink(part.c_str());
+    return FetchHttpOnce(cfg, location, part, code, err, progress, false);
   }
   const ErrorCode mapped = MapCurlExit(exit_code, location, cfg.curl_bin, err);
   if (code != nullptr) *code = mapped;
@@ -243,7 +300,8 @@ bool FetchHttpOnce(const FetchConfig &cfg, const std::string &location,
 
 bool Fetcher::FetchLocationToFile(const std::string &location,
                                   const std::string &dst, ErrorCode *code,
-                                  std::string *err) const {
+                                  std::string *err,
+                                  const ProgressFn &progress) const {
   if (code != nullptr) *code = ErrorCode::kNone;
   const int attempts = cfg_.retry > 0 ? cfg_.retry : 1;
   const std::string part = dst + ".part";
@@ -262,7 +320,7 @@ bool Fetcher::FetchLocationToFile(const std::string &location,
     std::string one_err;
     bool ok = false;
     if (IsHttpLocation(location)) {
-      ok = FetchHttpOnce(cfg_, location, part, &one_code, &one_err);
+      ok = FetchHttpOnce(cfg_, location, part, &one_code, &one_err, progress, true);
     } else {
       // 本地 / U 盘导入：直接拷（同样先写 .part，保证下游看到的是"要么没有、要么完整"）
       ok = CopyLocalFile(StripFileScheme(location), part, &one_err);
@@ -319,7 +377,8 @@ bool Fetcher::FetchToString(const std::string &name, std::string *out,
 }
 
 bool Fetcher::FetchToFile(const std::string &name, const std::string &dst,
-                          ErrorCode *code, std::string *err) const {
+                          ErrorCode *code, std::string *err,
+                          const ProgressFn &progress) const {
   if (dst.empty()) {
     if (code != nullptr) *code = ErrorCode::kApply;
     if (err != nullptr) *err = "目标路径为空";
@@ -330,7 +389,7 @@ bool Fetcher::FetchToFile(const std::string &name, const std::string &dst,
     if (code != nullptr) *code = ErrorCode::kNet;
     return false;
   }
-  return FetchLocationToFile(location, dst, code, err);
+  return FetchLocationToFile(location, dst, code, err, progress);
 }
 
 }  // namespace upgrade

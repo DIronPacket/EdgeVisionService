@@ -328,4 +328,259 @@
 
 
 
+### 2026-12-04 升级运行时 M0–M2：组件闭包布局 + 解包/校验/晋升/清理 + 多服务事务 + FreeType 剥离
+
+- **背景（三个致命现状，都是"配置写的和部署做的不是一回事"）**：
+  ① unit 的 `ExecStart=@@EVS_ROOT@@/out/bin/evs_media` 渲染出来是**仓库源码目录**（`install.sh` 的
+  `ROOT` = 仓库根），所以"切 `current` 符号链接"这套 A/B 机制在板上**完全无效**；
+  ② 两个数据根打架：`install.sh` 默认 `DATA_DIR=/var/lib/evs`、`config/upgrade.json` 写
+  `/data/edgevision`，且 `/data` 根本不存在；③ `upgrade.json` 只有 `services.media`，
+  `upgrade_service.cpp` 也只读 `media` —— **comm 没有任何被停起的入口**。
+- **M0/M1 部署形态（`scripts/deploy/install.sh` 新增 `layout` 动作）**：
+  `out/` 产物按**组件闭包**装成 `<install-root>/releases/<ver>/{media,comm,upgrade}/{bin,lib}`
+  （闭包 = `readelf -d` 递归算出的自研 `.so`，第三方库留在 `install/<平台>/lib` 作为平台基线），
+  再落 `current` / `previous` 两个指针（**出厂预置 previous = current**，第一次升级就有回滚点）。
+  新增 `@@EVS_APP@@` 占位符；三个业务 unit 的 `ExecStart`/`LD_LIBRARY_PATH` 改指
+  `<install-root>/current/<组件>/{bin,lib}`，`out/lib` **有意移出**搜索路径（否则残留旧构建会盖住
+  release 里的库）。实测：media 8 个 .so / comm 2 个 / upgrade 3 个，**总计 59 MB**；
+  三个二进制在"只有闭包 + 平台库"下 `ldd` 无 `not found`；`evs_upgrade --help` 正常。
+- **M2 库层（`src/upgrade/`）**：新增 `proc_util`（非交互子进程：不经 shell、超时杀进程组）+
+  `service_control`（systemd 白名单两道 + `StopAll` 逆序停/失败反补 + `StartAll` 正序起/失败停回）；
+  `slot_manager` 四个桩全部落地：`ExtractPackage`（tar 两跳 + 拒绝非普通文件 + 逐文件/逐目录 fsync）、
+  `VerifyStagedFiles`（sha256 + mode 纠正 + 清单白名单）、`PromoteStaged`（`rename` 原子晋升）、
+  `PruneOldReleases`（current/previous 永不删）+ 新增 `RemoveTree`/`ListSubdirs`；
+  `health_check::CheckFps` 用 `ffprobe -count_frames -read_intervals %+N` 真算帧率。
+- **M2 编排层（`src/main/upgrade/upgrade_service.cpp`）**：ACTIVATING 改成
+  「逆序停 → 一次 rename 切链 → 正序起 → 健康检查」，停服失败**不切链**、切链失败把服务起回；
+  STAGING 后新增 `PromoteStaged`；`--apply --dry-run` 打印完整计划（解包/停哪些服务/切到哪版/清理）
+  且**不落盘不停服**；COMMIT 后按配置 `restart_self` 用 `systemctl restart --no-block` 重启自己
+  （阻塞 restart 会与我们互相等到超时）。`config/upgrade.json` 的 `services` 段扩成
+  `units[]/allowed[]/systemctl_bin/tar_bin/stop_timeout_sec/start_timeout_sec/restart_self`。
+- **FreeType 剥离（`src/common/CMakeLists.txt`）**：`preprocess/` 6 个源文件从 `common_api` 拆成
+  新库 `osd_api`（FreeType `PRIVATE` 只给它）。修掉"通信进程凭空加载一个字体解析器"的缺陷：
+  `libcommon_api.so` 的 `DT_NEEDED` 只剩 `libstdc++/libgcc_s/libc/ld-linux`，`evs_comm`/`evs_upgrade`
+  运行期 `ldd` 里 **freetype 归零**；T8 依赖守卫新增 4 条断言（13b/14/15/16）守住这条边界。
+- **验证**：T7 **171 项全 PASS**（新增解包/校验/晋升/清理 + 假 systemctl 的停起顺序与反补断言，
+  原先"桩必须 E_NOTIMPL"的 3 条已替换为真行为断言）；T8 **17/17 PASS**；T9 **ALL PASS**；
+  全量构建 RC=0 无 warning；`install.sh layout` 与 `install --dry-run`（含 `systemd-analyze verify`）通过。
+- **边界**：仍未入库。单组件升级（M3：`kind=component` + 硬链接组合 release + `abi_stamp` 门禁）未做；
+  配置外置到 `data_root/config` 未做（目录已建、不写入）；`/opt/edgevision` 真实安装需 root，本轮只在
+  `/tmp` 布局验证。
+
+### 2026-12-04 升级运行时 M3：单组件升级（硬链接组合 release）+ `abi_stamp` ABI 门禁 + `E_DEPS` 闭包检查
+
+- **为什么要有 M3**：M0–M2 只能整包升级（三个组件一起换）。现场真正想要的是**只换 comm**，
+  带着 8 MB 的 media 一起下发/一起停起既慢又把风险面放大；而“只换一半”正是最难查的故障形态：
+  新 comm 起得来，老 media 第一次调用新符号才 `-ENOSYS`，表现成“升级成功但不出图”。
+  M3 = 允许单组件升级，同时把这条契约变成**可比较的字符串**（两道门禁）。
+- **组合式 release（`slot_manager::PromoteComponentStaged` + `HardLinkTree`）**：
+  `.staging/<ver>`（只有本组件内容）`rename` 进 `releases/<ver>/<component>`，其余组件从
+  `releases/<prev>` **硬链接**克隆（不是复制、不是符号链接）。选硬链接的理由：同 inode 省空间，
+  且**删掉旧版本不会让新版本悬空**（符号链接实现会）——T7 有断言守住“删 1.0.0 后 1.0.1 仍可读”。
+  没 previous（首装）时多组件包一律拒：组出来的 release 会缺组件，比“升级失败”更糟。
+- **ELF 只读解析（`elf_abi.{h,cpp}`）**：自己读 `ELF64-LE` 的 `DT_NEEDED` 与 `.dynsym` 导出
+  （GLOBAL/WEAK），**不用 `readelf`/`nm`/`dlopen`**。三条理由写进了头文件：板端不一定有 binutils；
+  `nm -D` 的**输出格式**会随版本漂移，而它是哈希输入（格式一变同二进制算出两个戳）；
+  `dlopen` 会真把库映射进升级进程并跑静态构造器——“验证手段本身污染现场”。
+  非 ELF（脚本、被误当 `.so` 的文本）返回 `false`，调用方必须当作“不参与 ABI 判定”，不是“检查失败”。
+- **ABI 戳（`abi_stamp.{h,cpp}`）**：`sha256(component|proto_ver|libs|non_elf|exports_sha256|headers_sha256)`。
+  headers 也算进来是因为**只比导出符号会漏掉“结构体加字段但符号名没变”**这类破坏（公开头是唯一可靠信号）。
+  文件固定放在 `<组件目录>/abi.json`：跟着硬链接组合、跟着回滚一起走，不需要额外版本映射表。
+- **两道门禁（`E_DEPS` / `E_ABI`）**：`CheckClosure` 只看命中 `own_lib_prefixes` 的 `DT_NEEDED`
+  （系统库由 rootfs 负责，缺了进程本来就起不来），可用集合 = release 内所有 `<comp>/lib/*` ∪
+  `platform_lib_dirs`；`CheckAbiRequirements` 比对清单 `requires[]` 与设备上 `abi.json` 的 stamp，
+  `abi.require_stamp=true` 时“缺 abi.json”也算失败（产线建议开，存量布局先关）；
+  `CheckOwnAbiStamp` 防“清单说这是 media-1.2.3，包里其实是另一个构建”。三道都在**切链之前**跑。
+- **清单新增字段**：`kind`（`full`/`component`，缺省 `full` → 老清单一个字节都不用改）、
+  `component`、`proto_ver`、`abi_stamp`、`requires[]{component,abi_stamp}`；
+  严格校验：`kind=component` 缺 `component` → `E_SCHEMA`、组件名含 `..` → `E_SCHEMA`、
+  `requires` 缺 `abi_stamp` → `E_SCHEMA`、`requires` 指向自己 → `E_SCHEMA`（永远对不上）。
+- **发布侧接线（`install.sh layout` + `--gen-abi-stamp`）**：`evs_upgrade --gen-abi-stamp=<组件目录>`
+  `[--headers=…] [--proto-ver=N] [--component=…]` 算戳并写 `abi.json`（stdout 最后一行是戳，过程走 stderr）；
+  `layout` 每装完一个组件就调它一次，`component_abi_inputs()` 显式列“哪个头目录进哈希”（**不自动扫 `src/`**：
+  扫全仓会让一次无关注释改动就改掉戳）；`proto_ver` 目前统一 0（协议还没有独立版本号字段），
+  一旦引入必须与协议改动同一提交里改这一列。
+- **修一个真问题**：`PromoteComponentStaged` 原实现先 `rename` 消耗暂存区、**之后**才校验 previous 里
+  其余组件是否齐全，失败回退时暂存内容已找不回来（现场表现：同一个包重试一次反而报“暂存目录不存在”）。
+  已把全部前置条件（组件名/版本号/是否在 `components` 列表/暂存区存在/previous 及其余组件是否齐全）
+  前移到动盘之前 → BUG_CASES §2.31 / INTERVIEW §4.37。
+- **修第二个真问题（B32，远程命令通道）**：为回答"从远程通信怎么升级"，用真 MQTT 命令跑了一遍
+  `cmd/#` 通道，撞出 `check` 完成后 `phase` 停在 `CHECKING`、`Busy()` 据此把后续命令全拒
+  （含本该执行的 `apply`，云端只收到 `E_BUSY` 与一条 `progress`、没有终态；`phase` 还落盘，
+  重启不愈）。`DoCheck` 只写 `from`/`to` 不收尾，而命令 `check` 是**无副作用**动作（不下载/不停服/不切链）
+  —— "阶段"与"在飞动作"被同一段代码复用、收尾责任没定义。修法只动 `HandleCommand`：
+  ① `check` 发现新版本补发 `evt/done`（"已是最新"分支在 `DoCheck` 内已发过，不能重复）；
+  ② `check`/`download` 结束后 `phase` 收回 `kIdle` 并落盘 → BUG_CASES §2.32 / INTERVIEW §4.38 /
+  TESTLOG §5.53；手工命令清单 → `docs/ops/COMMANDS.md` §12.6。
+- **验证**：T7 **247 项全 PASS**（+76 = 第 10–13 段：ELF 解析 / ABI 戳 / 组合式 release / 两道门禁）、
+  T8 **17/17**、T9 **ALL PASS**、全量构建 RC=0 无 warning；`--gen-abi-stamp` 确定性（同参数同戳、
+  改 `proto_ver` 变戳、目录不存在 `rc=2`）；`layout` 三个组件各出 `abi.json`（media 8 / comm 2 /
+  upgrade 3 个 `.so`，`non_elf=0`），总计 61 MB。
+- **边界**：仍未入库。板端真机单组件升级全流程、`require_stamp=true` 在存量布局上的迁移、
+  跨机（x86 发布机 ↔ aarch64 板端）戳一致性都**未实测**；掉电轮转恢复未做。
+- 细节与断言清单 → TESTLOG §5.52；部署形态那一半 → 上一条（M0–M2）。
+### 2026-12-04 · 升级包样例与一键演练（`src/upgrade/examples/`，工作树未入库）
+
+要回答的问题不是"代码写得对不对"，而是**"换个人、换台机器，能不能自己造包并升一遍"**。
+以前这条路只存在于临时脚本里（造包命令、`manifest.json` 字段、签名口径、沙箱配置全靠口述），
+一旦离开这台机器就复现不了。收进 `src/upgrade/examples/` 两个入口：
+
+- **`build_packages.sh`**：不自己重算库闭包，而是**调 `scripts/deploy/install.sh layout`**
+  到一个临时 `install_root`，再按 target 打 tar —— 发布侧和部署侧用同一段 `lib_closure()` 与
+  同一个 `--gen-abi-stamp`，否则两边各算一套、迟早对不上（这类不一致第一现场极难看出来）。
+  同一个 release 出**四份包**：`full` + `media`/`comm`/`upgrade` 各一份；
+  **每个 target 独占一个目录**，因为设备侧包名写死 `evs-app-<version>-<hw>.tar.gz`
+  （`DoDownload` 的默认规则），四份放一起会互相覆盖。
+  清单与签名：`tools/manifest.py` 逐文件 `sha256`+`mode` 生成 `files[]`（白名单口径，
+  多一个没声明的文件就是 `E_SCHEMA`），`tools/requires.py` 给组件包写 `requires[]`
+  = 另外两个组件的 `abi_stamp`；签名用 `openssl pkeyutl -sign -rawin` 对**原始字节**签，
+  签完立刻用公钥验回来（与设备侧 `verifier` 同一条密码学路径）。
+- **`run_upgrade.sh`**：`full` / `single <组件>` / `check` / `rollback` / `status`，
+  三种模式 —— `sandbox`（默认）、`mqtt`、`real`。
+  **`sandbox` 是重点**：造隔离的 `install_root`/`data_root`（都在 `examples/payloads/sandbox/`），
+  `systemctl_bin` 换 `/bin/true`、`base_url` 用 `file://`、`comm.protocol=none`
+  → 不要 root、不碰本机服务，但**下载/验签/解包/逐文件校验/晋升/硬链接组合/切链/回滚全是真跑**。
+  沙箱基线（`--baseline`，默认 `0.9.0`）用 `install.sh layout` 现铺一份，与新包同源 → ABI 戳一致，
+  这样单组件升级的 `requires` 门禁是**真在比对**，不会靠"缺 `abi.json` 就跳过"混过去（日志实测
+  `requires 2 条已比对`）。
+  `mqtt` 模式本机 `python3 -m http.server` 发包装 + `mosquitto_pub/sub` 发命令收事件；
+  顺手踩到一个真坑：板端 `mosquitto_*` 在 `install/<平台>/bin`、动态库在 `../lib` 不在
+  ld 缓存里 → 必须自带 `LD_LIBRARY_PATH`，否则 `libmosquitto.so.1: cannot open shared object file`。
+- **诚实边界（脚本里写死，不假装）**：沙箱没有真视频流 → 健康检查必然失败 → 自动回滚；
+  脚本把这个终态当"按预期拦截"（数据面已跑通）并 `rc=0`，要 `COMMITTED` 只能真机 + 真流。
+- **补一次体验层缺陷（用户实跑反馈）**：第一次跑直接报"缺 `out/bin/evs_upgrade`"。
+  这不是 bug 而是 `out/` 在 `.gitignore` 里（构建产物），但**示例脚本的第一屏就卡在环境上**
+  等于把成本转给使用者 → 两个脚本先改成缺产物时自己补编
+  （`make media comm upgrade` / `make upgrade`，日志 `payloads/build.log`，`--no-build` 可关），
+  并且**只编 target、不动 CMakeCache 的 `EVS_PROCESS`**（否则会把用户
+  `make proc PROC=media` 的选择悄悄改回 all）。实测重编出的三个二进制与原产物
+  **sha256 逐字节一致**，增量构建 10.5 s。
+- **又把默认翻回去了（同一天，用户第二次反馈）**：自动补编有三个副作用 ——
+  ① `run_upgrade.sh status`（只看状态）也会触发构建，命令语义被偷偷放大；
+  ② `--mode mqtt` 根本用不到本机二进制（命令发给设备、设备自己执行），却仍被拦；
+  ③ 脚本该只做它名字说的事。现在 `NO_BUILD=1` 默认，缺产物只 `die` + 打印该敲的 `make`，
+  `--build` 才补编；调用点改成 `[ "$MODE" = "mqtt" ] || ensure_upgrade_bin`。
+  TESTLOG §5.56（推翻 §5.55 的默认，旧记录保留）。
+- 验证 → TESTLOG §5.54 / §5.56；用法/结构/限制 → `src/upgrade/examples/README.md`，
+  原理一节 → `src/upgrade/README.md` §7.8。
+### 2026-12-04 · `examples/mqtt_upgrade.sh`：把"远程升级"收成一个纯 MQTT 客户端脚本（工作树未入库）
+
+用户第三次反馈把需求说清了：**"我想要一个脚本，直接当 MQTT 客户端，向 upgrade 发升级数据"**，
+不要造包、不要沙箱、不要本机二进制。原来 `run_upgrade.sh --mode mqtt` 虽然能做，
+但造包 / 沙箱 / 真机 / 发布包装全挤在一个入口里，前置与语义都太重。
+
+- **`examples/mqtt_upgrade.sh`**：`--broker HOST:PORT [--action check|download|apply|rollback]`
+  `[--url URL] [--serve DIR] [--wait N] [--force] [--reason …]`。
+  先 `mosquitto_sub -t evs/v1/upgrade/evt/#`、再 `mosquitto_pub -t evs/v1/upgrade/cmd/<action>`
+  `{"action","url","reason","force"}`（字段名与 `Session::OnFrame` 的解析逐字对齐），
+  逐行打 `phase` / `percent` / 终态，收 `evt/done|failed` 就退。
+  退出码 `0/2/3/1` = done / failed / 超时 / 用法·环境错。
+- **说清一件事**：包体不走 MQTT（几十 MB，协议里没这个设计）。MQTT 只传命令与事件，
+  tar.gz 由设备按 http(s) 自己下 —— 要么设备 `source.base_url` 指对，
+  要么 `--url` 显式覆盖包地址（清单/签名永远按 `base_url` 取，命令里的 `url` 只覆盖包）。
+  `--serve DIR` 顺手起 `python3 -m http.server` 把包发出去，省得再开一个终端。
+- **rollback 的终态语义**：设备对主动 rollback 上报的是 `failed + rolled_back=true + code 空`
+  （语义是"这次升级尝试失败、已回滚"）。对 `--action rollback`，回滚做完就是用户要的结果，
+  脚本认成成功（`rc=0`），否则 CLI 永远只能拿到 `2`。
+- **过程中两个"自己错却表现为成功"**：① 插入落点差一行 → serve 分支收尾 `fi` 跑到第 3 段之后，
+  不带 `--serve` 时整段发命令/等事件被 `if` 吞掉、脚本静默 `rc=0`（靠 `bash -x` 定位）；
+  ② 事件叶片用 `${line##*/}` 取最后一个 `/` 之后，被 payload 里 `http://…/manifest.json` 打断，
+  `case` 全不匹配 → 失败事件识别不到、本该 `rc=2` 拖成超时 `rc=3`。改 `topic="${line%% *}"; leaf="${topic##*/}"`。
+  → INTERVIEW §4.39 / TESTLOG §5.57。
+
+
+### 2026-12-04 · 下载层四处硬化：真实进度 / 不留孤儿 curl / `.part` 毒化与 Range 不支持自愈（工作树未入库）
+
+起点是用户问「`fork/exec` 调 curl 这套下载设计靠谱吗」。逐项核对后：传输层机制是齐的
+（`.part` + `rename` 原子、`-C -` 续传、size+sha256 独立校验、curl 退出码分类），
+但有**三处短板**，而且都不是"再加一层防护"能解决的，得改机制。
+
+- **进度**（原先恒 0）：`curl -sS` 关掉输出 + `waitpid(pid,&st,0)` 阻塞 = 没有任何观测点。
+  新增 `ProgressFn(done_bytes)`；`RunCurl` 用 `waitpid(WNOHANG)` + 200 ms 轮询
+  `stat(.part).st_size` 回调，成功后再补报一次最终大小（19 MB 本地下载几十毫秒，采样抓不到中间态）。
+  `DoDownload` 换算百分比：**两级节流**（Fetcher 采样 200 ms + 只在百分比真变时发）、
+  **上限 99**（100 留给校验通过之后），重下时归 0（0 由 `EnterPhase(kDownloading,0)` 发）。
+  **不解析 curl 的 `--progress-bar`**：终端控制序列、格式随版本漂，且会破坏
+  "`fork/exec` 不解析子进程输出"这条既有约束；盘上大小才是事实。只覆盖 http(s)，
+  file:// 是内存 64 KB 循环拷贝、不回调（不让同一份代码有两种时序）。
+- **孤儿 curl**（原先父进程被 `kill` 后 curl 继续下完）：`fork` 后 `execvp` 前
+  `prctl(PR_SET_PDEATHSIG, SIGKILL)`。`.part` 停在原地当续传点（半成品本来就是合法状态）。
+- **`.part` 毒化自愈**（原先永久 `E_HASH`）：根因是 `-C -` 只按**偏移**续、不校验"配不配这个远端包"，
+  而校验失败不删 `.part` → 自持的永久失败。`DoDownload` 改成「下载+校验」最多两轮循环，
+  size/sha256 不符 → 删包 + 删 `.part` → 整包重下（**只允许一次**，避免放大流量）。
+- **Range 不支持自愈**（原先永久 `E_NET` + 裸「curl 退出码 33」）：`FetchHttpOnce` 遇 33 且
+  `.part` 在 → 打印原因、删 `.part`、递归一次全量下载（`allow_range_restart=false` 防无限递归）；
+  `MapCurlExit` 补 `case 33` 文案。
+- **接口**：`FetchToFile` / `FetchLocationToFile` 的 progress 参数带默认值 → 老调用点一字不改
+  （T7 的 `TestFetcher` 零改动）。
+
+验收（TESTLOG §5.58）：`make upgrade` rc=0 零 warning；file:// 回归 rc=0 且 percent 只有 `0/100`；
+http 限速下 `0 5 10 … 99`、0 只发一次；毒化 `.part` 首条 `percent:39`（真在续传）→ 丢弃重下 → 通过；
+`kill -9` 后 curl 归零、`.part` 停在 851,968 B；Range 不支持场景 **rc=2 → rc=0**；T7 **247 项全 PASS / 0 失败**。
+原理 → BUG_CASES §2.33 / INTERVIEW §4.40；模块说明 → `src/upgrade/README.md` §7.9。
+
+- **MQTT 端到端实测（同日补）**：按真实通道（broker 常驻 + `evs_upgrade` 常驻 + `mqtt_upgrade.sh`）
+  跑 `check` / `download` / `apply`，暴露 `download` 只打本地日志、**不发 `evt/done`** →
+  远程脚本等满 900 s 后 `rc=3`（设备侧日志却写着「命令 download 完成」）。
+  修：`upgrade_service.cpp::OnFrame` 的 `download` 分支，`DoDownload` 成功后补
+  `PublishDone(false, …)` + `AppendAudit("download","done")`；三条边界（失败由 `Fail()` 发、
+  已是最新由 `DoCheck` 发、`apply` 不走这里）见 BUG_CASES §2.34。
+  复测：`download` `rc=0`（`✅ 已下载并校验`）、`apply` 走完
+  `staging 100% → activating → health_checking → rolling_back` 并 `E_HEALTH` 自动回滚（沙箱无真视频流，按设计）。
+  原理 → BUG_CASES §2.34 / INTERVIEW §4.41；证据与「T7 不覆盖 MQTT 通道」这个盲区 → TESTLOG §5.59。
+
+## 2026-12-04 · 每个进程一个版本号：组件版本进 `abi.json`/`version.json`/manifest，设备侧按它判重
+
+**起因**：整包版本带构建戳（`1.00.00.20261204.201616`），天生「总是比设备上那个大」，
+于是**判不出「media 根本没改」**——只改一个组件的包每次重发，设备都要白下一次 8.4 MB、
+白停一次服务、白切一次链。
+
+**做了什么**
+
+1. **新增 `.versions`（入库）**：一组件一行 `media=1.00.00`，人工维护、**不带构建戳**；
+   `make package COMP_VERSIONS="…"` 覆盖并写回（与 `.version` 同构）。
+2. **三处落地**（都跟着组件目录走，硬链接组合 / 回滚时自动跟随）：
+   - `<comp>/abi.json` 新增 `version`（**不进 stamp 哈希**——戳答的是「导出了什么」，
+     版本答的是「叫什么」；算进哈希会出现「改版本号 → ABI 门禁说 media 不匹配」）；
+   - `<comp>/version.json` 的 `version` 改成组件版本，新增 `release` = 整包版本；
+   - 组件 `manifest.json` 新增 `component_version`（3~5 段纯数字，非法 `E_SCHEMA`），
+     `full` 包带 `components{}`。
+3. **设备侧判重**（`manifest.cpp::CheckManifest`）：单组件包先比组件版本，
+   **位置在整包 `cmp` 之前**（否则单组件包永远走不到：它的整包版本永远更大）。
+   `==` → `E_DOWNGRADE`+「组件版本未变」→ 上层幂等收尾（`evt/done result=up-to-date`），
+   不下载不切链；`<` → 拒绝组件降级。读不到（老包 `abi.json` 无 `version`）→ 跳过判重。
+   ★ `slot_manager::ReadComponentVersion` **刻意不回退读 `version.json`**：老包里那是整包版本
+   （带戳），拿来比会把正常升级误判成「组件降级」而拒装。
+4. **`--status` 新增** `component_versions: media=1.00.00 comm=1.00.00 upgrade=1.00.01（release …）`，
+   老包显示 `unknown`。
+5. **顺带修 B36**：判重收尾的 `evt/done` 曾报 `from=0.9.0/to=0.9.0`（设备实际在 201001）——
+   `PublishDone/PublishProgress` 直接读 `state_.from/to`，而 `state_` 是从磁盘恢复的
+   **上一次会话残值**。改成 `DoCheck` 进 `CHECKING` **之前**校正成真实 `current` 并清空 `to`。
+   原理 → BUG_CASES §2.36 / INTERVIEW §4.42。
+
+**验证**：T7 **264 PASS / 0 FAIL**（+17）；`make package ONLY=media` 三处落地均正确；
+组件版本相同 → 判重命中（`duration_ms=18`、零下载、不切链）；
+组件版本 +1 → 正常下载 8.4 MB → 切链 → `E_HEALTH` 自动回滚。证据 → TESTLOG §5.60。
+
+**★ 同日补两个「只打一个组件」时的静默缺口**（BUG_CASES §2.37 / INTERVIEW §4.43）：
+`COMP_VERSIONS` 是**增量**语义（只写要改的那个），但 ① `Makefile::package` 写回用 `>` **全量覆盖**
+→ 只升 media 会把 `comm`/`upgrade` 两行从 `.versions` 里删掉；② `build_packages.sh` 把「命令行没
+提到」当「没有版本」→ 那两个组件的 `component_version` 在包里静默缺失 → 设备侧判重从「18 ms
+up-to-date」悄悄退回「每次都重下 8.4 MB」，而打包 rc=0、包大小不变、构建链路零告警。
+修法：写回改 **awk 合并**（已存在的键改值、未提到的保留、新键追加，临时文件 + `mv`）；
+打包脚本对未提到的组件**按 `.versions` 补齐**并打一行日志。证据 → TESTLOG §5.61。
+
+**★ 同日改：构建戳从「打包时现算」改为「编译时生成」**（用户 2026-12-04 明确要求：*"我需要是每次编译变化，
+因为我可能一个稳定版本多次打包，而没有编译"*）。原实现 `BUILD_STAMP := $(shell date)` 在 `make package` 那一刻
+取值 → 同一份二进制每打包一次就换一个版本号 → 「稳定版本反复打包」造出 N 个 `1.00.00.<不同戳>`，
+设备侧判重全废。现在：`stamp` target 比较 `out/bin/evs_*` / `out/lib/lib*.so` 的 mtime 与 `.build_stamp`，
+**只有产物真的更新了才换戳**；`build` / `media` / `comm` / `upgrade` / `proc` 编完各调一次；
+`package` 改成 `package: build`（增量）并读戳。实测：同一二进制连打两次 → 都是 `1.00.00.20261204.210618`；
+`touch` 一个源文件重编 → `20261204.210908` → 包名随之变。要「只改配置也出新版本」就 `VERSION=1.00.01`。
+`.build_stamp` 进 `.gitignore`（本机状态）。证据 → TESTLOG §5.62。
+
+
+
+
+
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

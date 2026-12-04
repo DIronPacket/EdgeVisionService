@@ -179,7 +179,7 @@ check_bin_present() { # $1=bin 名 $2=编号前缀 $3=描述 $4=应出现的库�
   fi
 }
 
-HEAVY='librockchip_mpp|libframe_pool_api|libavcodec|libavformat|libavutil|libmk_api|librga'
+HEAVY='librockchip_mpp|libframe_pool_api|libavcodec|libavformat|libavutil|libmk_api|librga|libfreetype|libosd_api'
 
 check_bin_absent  "evs_comm"    "9. "  "MPP/FFmpeg/ZLM/frame_pool"    "$HEAVY"
 check_bin_absent  "evs_upgrade" "10."  "MPP/FFmpeg/ZLM/frame_pool"    "$HEAVY"
@@ -194,6 +194,50 @@ if readelf -d "${LIB_DIR}/libcommon_api.so" 2>/dev/null | grep -q 'Shared librar
   bad "13. libcommon_api.so 不应 DT_NEEDED librga（硬件 2D 通路属于 pipeline_api/module_osd）"
 else
   ok "13. libcommon_api.so 无 librga 的 DT_NEEDED"
+fi
+
+# ---------------------------------------------------------------- 断言 13b~16
+# OSD / FreeType 边界（2026-12-04 拆分）：
+#   preprocess 曾编在 common_api 里，于是 libcommon_api.so 带 libfreetype 的
+#   DT_NEEDED —— evs_comm / evs_upgrade 也白白加载一个字体解析器（多一份 mmap，
+#   而且它的崩溃会同时打挂三个进程）。现在只有 osd_api 能带 freetype。
+if readelf -d "${LIB_DIR}/libcommon_api.so" 2>/dev/null | grep -q 'Shared library: \[libfreetype'; then
+  bad "13b. libcommon_api.so 不应 DT_NEEDED libfreetype（OSD 预处理必须留在 osd_api）"
+else
+  ok "13b. libcommon_api.so 无 libfreetype 的 DT_NEEDED"
+fi
+
+if [ -f "${LIB_DIR}/libosd_api.so" ]; then
+  ok "14. libosd_api.so 存在（OSD/预处理独立成库）"
+  FREETYPE_BUILD="$(sed -n 's/^BUILD_FREETYPE_OSD:BOOL=//p' "${BUILD}/CMakeCache.txt" 2>/dev/null || true)"
+  HAS_FT=0
+  readelf -d "${LIB_DIR}/libosd_api.so" 2>/dev/null | grep -q 'Shared library: \[libfreetype' && HAS_FT=1
+  if [ "${FREETYPE_BUILD:-ON}" = "ON" ]; then
+    if [ "$HAS_FT" = "1" ]; then
+      ok "15. BUILD_FREETYPE_OSD=ON：libosd_api.so 正确 DT_NEEDED libfreetype"
+    else
+      bad "15. BUILD_FREETYPE_OSD=ON 但 libosd_api.so 没有 libfreetype（矢量字会静默失效）"
+    fi
+  else
+    if [ "$HAS_FT" = "1" ]; then
+      bad "15. BUILD_FREETYPE_OSD=OFF 但 libosd_api.so 仍带 libfreetype（开关没生效）"
+    else
+      ok "15. BUILD_FREETYPE_OSD=OFF：libosd_api.so 无 freetype 依赖（点阵字体路径）"
+    fi
+  fi
+else
+  bad "14. 缺少 ${LIB_DIR}/libosd_api.so"
+  bad "15. （跳过）libosd_api.so 不存在"
+fi
+
+if [ -f "${BIN_DIR}/evs_media" ]; then
+  if ldd "${BIN_DIR}/evs_media" 2>&1 | grep -q 'libosd_api'; then
+    ok "16. evs_media 正确加载 libosd_api（OSD 节点要用）"
+  else
+    bad "16. evs_media 未加载 libosd_api（OSD 节点会缺符号）"
+  fi
+else
+  skip "16. evs_media 不存在（EVS_PROCESS 未含 media？）"
 fi
 
 # ---------------------------------------------------------------- 汇总

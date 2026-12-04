@@ -12,6 +12,23 @@
 add_library(common_api SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/crash/crash_handler.cpp  # 崩溃现场：信号处理 + 报告 + 触发 core
     ${CMAKE_CURRENT_SOURCE_DIR}/configmgr/node_config_manager.cpp
+)
+
+# ---------------------------------------------------------------------------
+# 1b. osd_api —— OSD / 图像预处理（**唯一**依赖图形库的那一层）
+#
+# ★ 为什么要从 common_api 拆出来（2026-12-04）：
+#   preprocess/ 里的 osd_renderer / freetype_glyph_source 在 BUILD_FREETYPE_OSD=ON
+#   时对 libfreetype 有 DT_NEEDED。它们原本编在 common_api 里，而 common_api 被
+#   evs_comm / evs_upgrade 直接链接 —— 结果**通信进程和升级进程凭空加载一个字体
+#   解析器**（多一份 mmap + 多个 INIT_ARRAY，且它的崩溃会同时打挂三个进程）。
+#   拆开后：common_api 只留崩溃处理 + 配置管理，与图形/硬件无关；
+#   只有画 OSD 的 pipeline_api 才拉 osd_api。
+#
+# 与 frame_pool_api 的拆分是同一个教训（见下方第 9 段与 run_t8_deps.sh），
+# 断言方式也一样：不靠人记，靠脚本查 DT_NEEDED。
+# ---------------------------------------------------------------------------
+add_library(osd_api SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/preprocess/frame_converter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/preprocess/frame_drawer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/preprocess/glyph_source.cpp
@@ -21,12 +38,16 @@ add_library(common_api SHARED
 )
 
 # 2. 动态库必须开启 PIC（位置无关代码）
-set_target_properties(common_api PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(common_api osd_api PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # 3. 统一输出目录，方便其他模块找到 .so
-set_target_properties(common_api PROPERTIES
+set_target_properties(common_api osd_api PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
+
+target_link_libraries(osd_api PUBLIC common_api)
+target_compile_features(osd_api PUBLIC cxx_std_14)
+
 
 # 4. 暴露头文件路径
 #    ★ MemManager/ 与 profiler/ 仍留在列表里是**有意的**：frame_buffer.h / MemMeta.h /
@@ -55,14 +76,25 @@ target_compile_features(common_api PUBLIC cxx_std_14)
 #    开启后 osd_renderer 的 set_truetype_font() 才可能成功。
 #    依赖走 cmake/FindFreeTypeOSD.cmake（只用 install/<平台>，与 FindRGA 同策略）：
 #    系统只有运行库、没有头文件，别让 CMake 自带的 FindFreetype 在这里瞎猜。
+#
+#    ★ 只挂在 osd_api 上（PRIVATE）：这样 libcommon_api.so **没有** libfreetype 的
+#      DT_NEEDED，evs_comm / evs_upgrade 启动时不再把它拉进来。
 if(BUILD_FREETYPE_OSD)
     find_package(FreeTypeOSD REQUIRED)
-    target_compile_definitions(common_api PRIVATE EVS_ENABLE_FREETYPE=1)
-    target_link_libraries(common_api PUBLIC FreeTypeOSD::FreeTypeOSD)
-    message(STATUS "preprocess OSD: FreeType enabled (${FREETYPE_OSD_INCLUDE_DIR})")
+    target_include_directories(osd_api PRIVATE ${FREETYPE_OSD_INCLUDE_DIR})
+    target_compile_definitions(osd_api PRIVATE EVS_ENABLE_FREETYPE=1)
+    target_link_libraries(osd_api PRIVATE FreeTypeOSD::FreeTypeOSD)
+    message(STATUS "preprocess OSD: FreeType enabled (${FREETYPE_OSD_INCLUDE_DIR}) —— osd_api PRIVATE 链接")
 else()
     message(STATUS "preprocess OSD: FreeType disabled (built-in bitmap font only)")
 endif()
+
+# 7b. osd_api 的头文件搜索路径与 common_api 一致（preprocess/ 里的头仍从原处 include）
+target_include_directories(osd_api PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/
+    ${CMAKE_CURRENT_SOURCE_DIR}/MemManager/
+    ${CMAKE_CURRENT_SOURCE_DIR}/preprocess/
+)
 
 # ============================================================================
 # 9. frame_pool_api —— 帧内存池（MemPool / MemManager / frame_mem）

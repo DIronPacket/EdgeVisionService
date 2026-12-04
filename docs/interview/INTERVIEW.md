@@ -14,7 +14,7 @@
 - [1. 项目速览（答任何问题前先在脑里过这张图）](#1-项目速览答任何问题前先在脑里过这张图)
 - [2. 高频问题（20 题 · 一定会被问）](#2-高频问题20-题--一定会被问)
 - [3. 核心问题（15 题 · 考的是"你真的想过为什么"）](#3-核心问题15-题--考的是你真的想过为什么)
-- [4. 深入问题（30 题 · 决定你是"用过"还是"做过"）](#4-深入问题30-题--决定你是用过还是做过)
+- [4. 深入问题（44 题 · 决定你是"用过"还是"做过"）](#4-深入问题44-题--决定你是用过还是做过)
 - [5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）](#5-这个项目到底碰没碰内核面试最容易被追问的一块)
   - [5.1 一句话结论](#51-一句话结论)
   - [5.2 直接碰内核：V4L2 的完整时序（能背下来就赢一半）](#52-直接碰内核v4l2-的完整时序能背下来就赢一半)
@@ -271,7 +271,7 @@ if (user_queue.size() <= 0) return nullptr;   // 被 _stopped 唤醒
 
 ---
 
-## 4. 深入问题（34 题 · 决定你是"用过"还是"做过"）
+## 4. 深入问题（44 题 · 决定你是"用过"还是"做过"）
 
 ### 4.1 为什么"下半屏绿"只在四路并发时出现？
 
@@ -1424,6 +1424,425 @@ top -H -p "$(pgrep -f evs_media)"                              # 每线程占用
 | 逐帧耗时 | `node_profiler.h:55-193` | TESTLOG §5.11 |
 | 未修的越界 | `rk_mpp_decoder.cpp:41-121` | 本文 §4.11 |
 | 内核中断 / 信号 / 上下文 | `v4l2_capture.cpp:176`、`crash_handler.cpp:310-326`、`udp_comm.cpp:201-227` | 本文 §5.8 + `docs/ops/COMMANDS.md` §11 |
+| 组合式晋升的校验顺序（先验收后动盘） | `slot_manager.cpp::PromoteComponentStaged` | BUG_CASES §2.31（B31）+ 本文 §4.37 |
+| 远程命令通道：`check` 卡 `CHECKING` → 后续命令 `E_BUSY` / 无终态事件 | `upgrade_service.cpp::HandleCommand` / `Busy` / `DoCheck` | BUG_CASES §2.32（B32）+ 本文 §4.38 |
+| 升级期 ELF/ABI 判定（`DT_NEEDED` / 导出符号 / 戳） | `elf_abi.cpp`、`abi_stamp.cpp`、`slot_manager.cpp::Check{Closure,AbiRequirements}` | DESIGN_UPGRADE §12.3 + `src/upgrade/README.md` §7 |
+| OTA 下载：`.part` 被污染 / 远端不支持 Range → 永久 `E_HASH`·`E_NET`；进度恒 0；父进程被停后孤儿 curl | `fetcher.cpp::RunCurl` / `FetchHttpOnce` / `MapCurlExit`、`upgrade_service.cpp::DoDownload` | BUG_CASES §2.33（B33）+ 本文 §4.40 |
+| 远程命令通道：`download` 动作**不发终态**（脚本等满超时 `rc=3`，设备日志却显示"完成"） | `upgrade_service.cpp::OnFrame` 的 `download` 分支（对照 `check` 分支） | BUG_CASES §2.34（B34）+ 本文 §4.41 |
+| 组件版本判重：`evt/done` 报 `from=0.9.0, to=0.9.0`，与设备真实版本不符（云端判断全错） | `upgrade_service.cpp::DoCheck` / `state_.from` ↔ `current_version_` | BUG_CASES §2.36（B36）+ 本文 §4.42 |
+| 只打包一个组件 → `.versions` 被截断、另两个组件的 `component_version` 静默消失（判重退化） | `Makefile::package` 写回、`build_packages.sh::component_version_of`、`tools/manifest.py` | BUG_CASES §2.37（B37）+ 本文 §4.43 |
+| 版本戳跟着**打包**走：同一份二进制重打包就换版本号，设备判重永不命中 | `Makefile`（`stamp` target / `.build_stamp`）、`manifest.cpp::CheckManifest`、`slot_manager.cpp::CurrentVersion` | BUG_CASES §2.38（B38）+ 本文 §4.44 |
+
 
 > 本文只做"怎么讲"。要**证据**去 `docs/history/TESTLOG.md`，要**原理长文**去 `docs/history/BUG_CASES.md`，要**命令**去 `docs/ops/COMMANDS.md`。
+
+### 4.35 A/B 升级"代码全对、单测全绿"，为什么在板上切了链接一点效果都没有？
+
+**现象**：`SlotManager` 有 `releases/` + `current`/`previous` + 原子换链 + 回滚状态机，T7 一百多项
+断言全绿；可板上跑一轮"升级"，版本号没变、进程还是旧的，而且 `evs_comm` 根本没被停过
+（升级后可能"半新半旧"）。没有任何报错。
+
+**根因原理（到函数级）**：`scripts/deploy/install.sh` 的 `ROOT` 是**仓库根**
+（`install.sh:28` `ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"`），`render_one()` 把 `@@EVS_ROOT@@`
+渲染成它；而 `scripts/deploy/evs-media.service:36` 写的是
+`ExecStart=@@EVS_ROOT@@/out/bin/evs_media` —— 渲染结果是**源码树里的构建产物**，
+进程启动路径**从不穿过 `current`**。`SlotManager::SwitchCurrent()`（`slot_manager.cpp:296`）
+换的是 `install_root/current` 这个符号链接，而符号链接本身不产生任何效果：
+效果来自"下一次 `execve` 解析的是链接"。所以链接换得很漂亮，没人读它。
+同一轮还牵出两个同源问题：① `install.sh:30` 的 `DATA_DIR=/var/lib/evs` 与
+`config/upgrade.json:9` 的 `data_root=/data/edgevision` 各写一份（现场 `/data` 都不存在）；
+② `upgrade_service.cpp:202` 只读 `services.media`，`DoApply()` 的 ACTIVATING 也只停起它 ——
+`evs_comm` 没有任何被停起的入口，于是"多服务升级"在配置里根本没被建模。
+
+**解决措施**：① `install.sh` 新增 `layout` 动作，把产物按**组件闭包**装成
+`<install-root>/releases/<ver>/{media,comm,upgrade}/{bin,lib}`，用 `mv -T` 原子落
+`current`/`previous`（出厂预置 `previous = current`，保证第一次升级就有回滚点）；
+② unit 新增 `@@EVS_APP@@`，`ExecStart`/`LD_LIBRARY_PATH` 改指
+`<install-root>/current/<组件>/{bin,lib}`，并把 `out/lib` 从搜索路径移除（否则残留旧构建会盖住
+release 里的库）；③ 数据根统一成 `/data/edgevision`；④ `services` 扩成 `units[]`（启动顺序，
+停服逆序）+ `allowed[]` 白名单，ACTIVATING = 「逆序停 → 切链 → 正序起」，停服失败**不切链**、
+切链失败把服务起回，另加 `systemctl restart --no-block` 重启自身。
+验收：T7 171 项 + T8 17 项 + `install --dry-run` 渲染出的绝对路径逐条核对（TESTLOG §5.51）。
+
+**面试怎么讲**：**"符号链接不是魔法。换链接只有在『下一次 `execve` 的路径穿过它』时才生效，
+所以『切换有效』是部署形态（`ExecStart` 指哪里）的契约，不是切换代码的功劳。"**
+再补两个可迁移的判据：① **一个事实只允许一个可写位置** —— 数据根写两份、服务清单写两份，
+单看每份都对，合起来必然出问题；② 原子性保证的是"指针换得干净"，**不保证"有人读指针"**，
+这一类 bug 的正确验证方式是打印"渲染后的绝对路径"（`--dry-run` + `systemd-analyze verify`），
+而不是读代码推断。原理长文见 `BUG_CASES.md` §2.29。
+
+### 4.36 两个不画图的进程为什么会加载字体库？共享 `.so` 的故障到底怎么传播？
+
+**现象**：`ldd out/bin/evs_comm` 与 `ldd out/bin/evs_upgrade` 里都有 `libfreetype.so.6`，
+而这两个进程一行 OSD 代码都没调用。
+
+**根因原理（到函数级）**：`src/common/CMakeLists.txt` 把
+`preprocess/{osd_renderer,freetype_glyph_source,…}.cpp` 与 `crash/crash_handler.cpp`、
+`configmgr/node_config_manager.cpp` 编在**同一个** `common_api` 里，并在
+`if(BUILD_FREETYPE_OSD)` 段 `target_link_libraries(common_api PUBLIC FreeTypeOSD::FreeTypeOSD)`。
+`DT_NEEDED` 是**链接期**事实：加载器在 `main()` 之前就把整条依赖链 `mmap` 进来并跑 `INIT_ARRAY`，
+**与"这条代码有没有被执行"无关**。所以"我不用 OSD"完全挡不住 freetype 被加载。
+再往上抽象一层：**共享 `.so` 不会在进程间"传染"内存错误**（各自私有地址空间、COW），
+真正的风险是**同源同时崩** —— 三个进程加载同一份有 bug 的代码，于是同一触发条件
+在三个进程里同时炸；而当前 `crash_handler` 只有 `backtrace_symbols_fd`、没有 `dladdr` 与
+`/proc/self/maps` 快照，连"崩在哪个 `.so`"都说不清，所以**止损只能靠库边界**。
+
+**解决措施**：把 6 个 preprocess 源文件拆成新库 `osd_api`（FreeType 改 `PRIVATE` 只给它），
+`common_api` 只剩 crash + configmgr，`pipeline_api` 显式 `PUBLIC osd_api`；T8 依赖守卫新增
+4 条断言（`libcommon_api.so` 不许有 freetype 的 `DT_NEEDED`；`libosd_api.so` 必须存在且与
+`BUILD_FREETYPE_OSD` 开关一致；`evs_media` 必须加载 `osd_api`；`evs_comm`/`evs_upgrade` 的 `ldd`
+里不许出现 `libfreetype|libosd_api`）。实测 freetype 计数 1/1 → **0/0**（TESTLOG §5.51 第 8/9 项）。
+
+**面试怎么讲**：**"依赖是链接期决定的，不是运行期决定的。`DT_NEEDED` 一旦写上，
+加载器在 `main()` 之前就跑完了；『这个库该不该进这个进程』只能在 CMake 的库边界上回答。"**
+止损话术：**"共享 `.so` 的危险不是 ABI 传染，而是同源同时崩 —— 把只有一条链路需要的依赖
+隔离成独立库，等于把爆炸半径从三个进程缩回一个进程；而且必须用 `readelf -d`/`ldd` 断言固化，
+否则下一个人加一行 `target_link_libraries` 就全回来了。"**（这是 B20 的第二次发生：
+第一次把 MPP 从 `common_api` 拆出去，没意识到同一反模式还在 preprocess 上。）原理长文见
+`BUG_CASES.md` §2.30。
+
+### 4.37 单组件升级失败后重试，为什么反而报「暂存目录不存在」？
+
+**现象**：M3 单组件升级，在一台「盘上还没有 previous release」的机器上跑：第一次失败码
+`E_APPLY`（"没有 previous，首装请用整包"）—— 完全正确。同一个包再走一遍，报的却是
+`暂存目录不存在: …/.staging/2.0.1`。运维会去查"包是不是没下全"，而真实原因（previous 缺组件）
+被这条假错误彻底盖住。
+
+**根因原理（到函数级）**：`src/upgrade/slot_manager.cpp::SlotManager::PromoteComponentStaged()`。
+原顺序是「校验 → `MakeDirs(releases/<ver>)` → `rename(.staging/<ver> → releases/<ver>/<c>)` →
+**才**判断 `prev_ok` 并检查 previous 里其余组件目录」。`rename(2)` 是**同文件系统内的原子搬移**，
+不是复制：成功后源路径就不存在了。于是第二步之后的任何失败都不可回退 —— `fail_compose` 里的
+`RemoveTree(releases/<ver>)` 只删得掉目标，暂存内容既没复制也没留副本。状态机再走一次 STAGING
+就找不到包。本质错误是**「验收前置条件」和「消耗前置条件」的顺序排反了**：校验必须在不可逆操作之前。
+（对比：原子写文件的 `.tmp → fsync → rename` 之所以安全，是因为那里丢弃的是**可重建**的临时副本；
+这里丢弃的是**唯一一份**下载产物。）
+
+**解决措施**：把所有前置条件（组件名 / 版本号 / 是否在 `components` 列表 / `.staging` 存在 /
+`prev_ok` / previous 里其余组件目录齐全）**全部前移到动盘之前**，通过后才 `MakeDirs` + `rename`；
+后半段的克隆循环只做"已知可达"的硬链接。副作用是错误码更准：缺 previous 组件 → `E_DEPS`
+（组合不出完整 release），首装用多组件包 → `E_APPLY`（用法错），两者都在动盘前报出。
+回归断言在 T7 第 13 段最后两项（多组件包被拒 + 单组件系统首装放行，**同一个暂存目录连续走两次**）。
+
+**面试怎么讲**：**"`rename` 是搬移不是复制，一旦成功源就没了 —— 凡是'消耗唯一副本'的操作，
+必须排在所有校验之后。'失败可以回滚'要拆开看：回滚得掉的是你复制出来的临时副本，
+回滚不掉的是你搬走的唯一那份。"** 可迁移判据：① 先验收、后动盘（副作用顺序 = 正确性的一部分）；
+② 这类 bug **只有跑第二遍才暴露**，所以测试要覆盖"同一个输入连续两次"，而不只是"失败一次"。
+原理长文见 `BUG_CASES.md` §2.31。
+
+### 4.38 远程下发 `check` 之后，为什么后续每条命令都被 `E_BUSY` 拒？
+
+**现象**：真 MQTT 命令打到 `evs/v1/upgrade/cmd/check`，升级进程日志一切正常（`IDLE → CHECKING`、
+验签通过、发现新版本、`命令 check 完成`）。但**紧接着**再发任何命令（第二条 `check`，或本该执行的
+`apply`）都被拒：`已有升级在进行（CHECKING）`，云端收到 `evt/failed {"code":"E_BUSY"}`。
+而且云端从头到尾**只收到 `progress(checking)`，没有终态事件**，平台侧永远显示"检查中"。
+重启进程也没用 —— `phase` 落盘了，读回来还是 `CHECKING`。
+
+**根因原理（到函数级）**：`src/main/upgrade/upgrade_service.cpp`
+① `Session::DoCheck()` 的成功分支只写 `state_.from / state_.to` 并落盘，
+**没有把 `state_.phase` 从 `kChecking` 收回去**；
+② `Session::Busy()` 把 `kChecking` 归入"有升级在跑"（与 `kDownloading/kStaging/…` 一组）；
+③ `Session::HandleCommand()` 的 `check` 分支成功后只 `Log(...)`，**不发 `evt/done`**。
+本质：`CHECKING` 这个**阶段名**描述"正在检查"，而命令 `check` 是**一次性、无副作用**的动作
+（不下载、不停服、不切链），做完就已经不在飞了；`apply` 内部的 `DoCheck` 才是"在飞的一环"
+（紧接着 `DOWNLOADING`）。同一段代码被两种语义复用，收尾责任却没人定义 → 常驻模式下状态卡死。
+
+**解决措施**：把收尾责任交给**调用方**（`HandleCommand`），不动 `DoCheck`/`DoApply` 语义：
+① `check` 成功后补发 `evt/done`（带 `from`/`to`）+ 审计 `check/found`；只在"发现新版本"分支发，
+因为"已是最新"分支在 `DoCheck` 内部已发过 `done(up_to_date)`，重复发会让云端收到两条终态；
+② `check` / `download` 结束后 `phase = kIdle` 并落盘。`apply` 内部也调这两个函数，但它紧接着
+`EnterPhase(kDownloading/kStaging…)` 覆盖，不受影响。
+回归：T7 247 项无变化；远程真命令复测 `E_BUSY` 计数 0、`check` 收到 `done {"to":"1.4.2"}`。
+
+**面试怎么讲**：**"`check` 是无副作用动作，做完就该回到 idle；但它把状态留在了 `checking`，
+而 busy 判定把 `checking` 当成'升级在跑'，于是云端第二步 `apply` 永远被 `E_BUSY` 拒 —— 根子是
+'阶段'和'在飞动作'被同一段代码复用，收尾责任没定义。改法只有两行：命令处理完收回 idle，
+并补发终态事件（云端只收 progress 判断不了结果）。"**
+再补两条可迁移判据：① 常驻服务里"一次性动作"和"多步事务"必须分别定义收尾；
+② 这类 bug **只有真发两条命令才撞得到** —— CLI 一条命令一个进程，247 项全绿也照不出来，
+"CLI 通过 ≠ 远程链路通"。原理长文见 `BUG_CASES.md` §2.32。
+
+### 4.39 一个"成功"返回的脚本，凭什么证明它真的干了活？
+
+**现象**：写了个 `examples/mqtt_upgrade.sh`（`--broker` 发 `cmd/apply`、订阅 `evt/#` 收事件）。
+端到端测 `apply` 时一切正常（阶段一路打到 `E_HEALTH` 回滚，`rc=2`）；可另外两条命令
+`--action check` / `--action rollback` **什么都没打印、`rc=0`** —— 看起来"成功"，实际设备一条
+命令都没收到。修好之后又出现第二种表现：设备明明回了
+`evt/failed {"code":"E_NET","message":"取清单失败: ...http://127.0.0.1:8099/1.0.0/full/manifest.json"}`
+，脚本却把它当**未知行原样打印**、然后一直等到 `--wait` 超时，`rc=3`（本该 `rc=2`）。
+
+**根因原理（两处，都在脚本自己身上）**：
+① **整段"发命令 / 等事件"被 `if` 吞掉**。插入代码时落点差一行，`--serve` 那个分支的收尾 `fi`
+被推到了第 3 段之后 → 脚本结构变成
+`if [ -n "$SERVE_DIR" ]; then …<第2段>… <第3段：订阅+发布+等终态> fi`。
+于是**不带** `--serve` 时条件为假，直接跳到文件末尾的 `fi` 就结束：不订阅、不发布、`trap` 只收空 pid
+→ 进程退出码 0。`apply` 那次"通过"纯粹是因为它带了 `--serve`，进了分支才执行到第 3 段 ——
+**用例覆盖把 bug 掩住了**（同一份脚本，两条路径走的是完全不同的代码）。
+定位方法：`bash -x` 看 xtrace，`trap cleanup EXIT` 之后直接 `cleanup`，第 3 段一行都没执行。
+② **事件叶片解析被 payload 内容打断**：`leaf="${line##*/}"` 取的是**最后一个 `/`** 之后。
+`mosquitto_sub -v` 的输出是 `<topic> <payload>`，而失败事件的 `message` 里恰好有
+`http://127.0.0.1:8099/1.0.0/full/manifest.json` → `leaf` 变成 `manifest.json（已尝试`，
+`case "$leaf" in progress|done|failed` 全部不匹配 → 走 `*)` 打印原文，`final` 永远不置位。
+**这是"控制流依赖数据内容"的典型坑**：解析 topic 时必须先按第一个空格切开，
+topic 段里才没有 payload 的 `/`。
+
+**解决措施**：
+① 结构上把三段改成严格平铺（`if --serve … fi` 之后才是订阅/发布/等待），并在修完后**逐条跑
+不带 `--serve` 的路径**（`check` / `rollback` / 无 broker / broker 在但设备不在），
+四条错误路径的退出码 `1/1/1/3` 与正常路径 `0/2/0` 全部对齐；
+② `topic="${line%% *}"; leaf="${topic##*/}"` —— 先切 topic 再取叶片；
+③ 顺带把"设备对 rollback 上报 `failed+rolled_back=true+code空`"识别为**回滚成功**（`rc=0`），
+否则用户主动回滚永远只能拿到 `2`。
+
+**面试怎么讲**：**"一个脚本 `rc=0` 不等于它做了事。我第一版把'发命令'那段写进了 `--serve`
+的 `if` 里，不带 `--serve` 时整段被跳过、进程干净退出 0；而我的冒烟用例恰好都带 `--serve`，
+所以全绿。是 `bash -x` 里 `trap` 之后直接 `cleanup` 才露馅。第二个坑更隐蔽：解析 MQTT 输出的
+topic 时我用了 `${line##*/}` 取最后一个斜杠之后，结果被失败消息里的 URL 打断，`case` 匹配不上，
+**失败事件被降级成一行普通日志、终态永远等不到**。这两条合起来是一句话：
+**解析是把外部数据映射成控制流，边界必须由格式定义（空格/topic），不能由数据内容定义。**"**
+再补两条可迁移判据：① "零输出 + 退出码 0" 是最危险的失败模式，脚本至少要有
+「我发了什么 topic、payload 长什么样」这类回显，否则空跑和成功无法区分；
+② 冒烟用例要按**分支**覆盖，不是按"最常见参数"覆盖 —— 同一脚本两条路径可能是两份不同代码。
+
+
+
+
+### 4.40 OTA 断点续传明明"续上了"，为什么重试一万次都是 `E_HASH`？
+
+**现象**（2026-12-04，沙箱 + 自建 Range 服务实测）：一次下载被中断（留下 40% 的 `.part`），
+期间远端把包换成了新版本。之后每次升级都是
+`包体校验失败（payload_sha256 不符：清单 7ea713f6…，实际 61e45f65…）` → `E_HASH`；
+重跑十次、重启进程、重新下发命令，结论**一模一样**，只能人工进板子 `rm` 掉 `.part`。
+而那一轮日志里 `percent` 是从 **39%** 开始涨的 —— 续传"看起来工作得很好"。
+
+同一批实测里还有三条同源表现：① 换成不支持 Range 的服务器（`python3 -m http.server`）+
+残留 `.part` → 永久 `E_NET` + 裸「curl 退出码 33」，重试 3 次全是它；
+② 限速下载中 `kill -9 evs_upgrade` → **curl 继续把 19 MB 下完**（孤儿），`.part` 还在长；
+③ `evt/progress` 的 `percent` 从头发到尾都是 0，云端只知道"在下载"。
+
+**根因原理**：**"续传"被当成了"续传内容"**。HTTP Range 的全部契约是
+「从第 N 字节开始给我剩下的」—— 它保证**偏移**，不保证**内容属于同一个版本**。
+所以 `curl -C -` 成立的前提是「`.part` 的 1..N + 远端的 N+1..end 拼起来 = 目标文件」，
+这**只在远端文件没变过时**成立。`fetcher.cpp::FetchHttpOnce` 判断"能不能续"只看
+`stat(part).st_size > 0`，而 `upgrade_service.cpp::DoDownload` 在校验失败后
+`return Fail(kHash, …)` —— **不删 `.part`**。两条合起来就是**自持的永久失败**：
+`.part` 让校验失败，校验失败保留 `.part`，下一轮继续拿它续。
+
+33 那条是同一原理的另一面：`.part` 在**不支持 Range 的服务器**上不是帮手而是障碍 ——
+只要文件在，curl 就带 `-C -`，服务器回 200 全量，curl 判"cannot resume"→ 33；
+`MapCurlExit` 把它归到 `default`（`kNet`）并重试，而**重试不改变"文件还在"这个前提**。
+
+后两条不是设计错误而是**黑盒 exec 的两个缺口**：`::RunCurl` 里
+`waitpid(pid,&st,0)` 阻塞到子进程退出（中间没有观测点，所以进度只能是 0），
+子进程也没有 `PR_SET_PDEATHSIG`（父进程一死就被 `init` 收养，继续下载）。
+
+**解决措施**（`fetcher.{h,cpp}` + `DoDownload`，零新增依赖、不进新库）：
+1. **把校验失败回灌到续传的入参上**：`DoDownload` 变成「下载 + 校验」最多两轮循环，
+   size / sha256 不符 → 删包 + 删 `.part` → 整包重下一次（**只允许一次**，不做无限重试，
+   否则流量计费被放大）；两轮都错才 `E_HASH`。
+2. **Range 不回退就自愈**：`FetchHttpOnce` 遇 curl **33** 且 `.part` 在 → 打印
+   「远端不支持断点续传（curl 33），丢弃 .part 从头下载」→ 删 `.part` → 递归一次全量下载
+   （`allow_range_restart=false` 防无限递归）；`MapCurlExit` 补 `case 33` 文案。
+3. **进度用磁盘事实**：新增 `ProgressFn(done_bytes)`，`RunCurl` 用 `waitpid(WNOHANG)` +
+   200 ms 轮询 `stat(.part).st_size` 回调，`DoDownload` 换算百分比（两级节流、上限 99，
+   100 留给校验通过之后）。**不解析 curl 的 `--progress-bar`**：那是终端控制序列，随版本漂；
+   盘上大小才是事实，也不破坏"`fork/exec` 不解析子进程输出"这条既有约束。
+4. **子进程跟着父进程死**：`fork` 后 `execvp` 前 `prctl(PR_SET_PDEATHSIG, SIGKILL)`；
+   `.part` 停在原地当续传点（半成品本来就是合法状态）。
+
+实测（TESTLOG §5.58）：file:// 回归 rc=0 且 `percent` 只有 `0/100`（本地拷贝不回调）；
+http 限速下 `percent` 0→5→…→99 每 200 ms 一条、0 只发一次；毒化 `.part` → 首条 `percent:39`
+（证明真在续传）→ 丢弃重下 → 第二轮通过；`kill -9` 后 curl 归零、`.part` 停在 851,968 B 不再增长；
+Range 不支持的场景从 **rc=2 永久失败变成 rc=0 自愈**；T7 **247 项全 PASS / 0 失败**。
+
+**面试怎么讲**：**"HTTP Range 续传只保证偏移、不保证内容 —— 它成立的前提是远端文件没变过。
+我们把'`.part` 存在'当成'可以续'，于是远端换包或残留旧包时，`-C -` 会拼出
+'前一半旧包 + 后一半新包'：长度可能恰好对，sha256 一定不对；而校验失败不删 `.part`，
+就变成自持的永久失败。修法不是多试几次，而是把校验失败回灌到续传的入参上 ——
+删掉 `.part` 整包重下一次，且只允许一次，避免把流量放大。
+同一条原理的另一面：服务器不支持 Range 时 `.part` 是障碍不是帮手，curl 报 33，
+而重试不改变'文件还在'这个前提，所以只能删文件重来或者永远失败。
+顺带补上黑盒 exec 的两个缺口：`PR_SET_PDEATHSIG` 让父死子死（不留孤儿下载），
+进度用 `stat(.part).st_size` 而不是解析 curl 的终端进度条 —— 磁盘上的大小才是事实。"**
+三条可迁移判据：① 任何"断点 / 缓存 / 增量"机制都必须回答"我续的那个东西还是同一个东西吗"；
+② 失败分类要落到**用户能改的那一维**（"退出码 33"没法行动，"远端不支持续传，已改全量下载"可以）；
+③ `fork/exec` 的子进程等于借出去的生命周期，父进程必须显式声明"我死了你怎么办"。
+
+### 4.41 远程下发了 `download`，设备日志说"完成"了，为什么云端还在等？
+
+**现象**（2026-12-04，板端真 MQTT 链路：broker + `evs_upgrade` 常驻 + `mqtt_upgrade.sh`）：
+
+`--action check` → `rc=0`，`✅ 有新版本可升：1.0.0`。
+紧接着 `--action download`：
+
+```text
+[ota] checking           0.9.0 → 1.0.0
+[ota] downloading        0.9.0 → 1.0.0  0%
+[ota] downloading        0.9.0 → 1.0.0  99%
+[ota] verifying          0.9.0 → 1.0.0
+          ← 停在这里，900 s 后 rc=3（超时）
+```
+
+设备侧日志**没有任何错误**，最后一行是 `[upgrade] 命令 download 完成`。
+对照同轮的 `check`，它有 `[upgrade] evt/done {…}`，`download` 没有。
+
+**根因原理**：**"动作完成"有两个观测面，代码只更新了本进程那个。**
+`Log("命令 X 完成")` 是**本进程视角**（journald，人看）；`PublishDone/PublishFailed` 才是
+**协议视角**（`evt/done|failed`，云端唯一的返回通道）。
+精确位置：`src/main/upgrade/upgrade_service.cpp::OnFrame` 的
+`else if (cmd.action == "download")` 分支 —— `DoDownload(cmd.url)` 之后直接落进
+`if (ok) Log("命令 %s 完成", …)`，**整条路径没有 `PublishDone`**；
+而同函数的 `check` 分支与 `DoApply` 成功路径都有。
+
+原理层面：请求-响应搬到消息总线上之后**没有返回值**了，`evt/done|failed` 就是那个 `return`。
+漏发不是"少一条通知"，而是**调用方永远挂起** —— 它既拿不到成功也拿不到失败，只能等超时。
+这比失败更糟：失败能重试/告警，挂起只能等。
+更本质的是**隐式契约**：`OnFrame` 没有任何一处强制"每条命令必须有且只有一条终态"，
+全靠每个 `else if` 自觉 —— 于是 B32 修 `check` 时，同款缺陷原封不动留在 `download` 上，
+**同一类 bug 换了条分支重演**。
+
+**解决措施**（`upgrade_service.cpp::OnFrame`，只动 download 分支）：
+在 `DoDownload` 成功返回后补 `PublishDone(false, up::NowMs() - action_start_ms_)` +
+`AppendAudit("download", "done")`。三条边界必须同时成立，缺一条引入新 bug：
+① **失败分支不能补** —— `DoCheck/DoDownload` 内部 `Fail()` 已发 `evt/failed`，再发就是两条终态；
+② **已是最新（`v.empty()`）不能补** —— `DoCheck` 内部已发 `done(up_to_date)`；
+③ **`apply` 不受影响** —— 它走 `DoApply()`，不经过这个分支。
+实测（TESTLOG §5.59）：修前 `download` 卡满 900 s `rc=3`；修后 `rc=0` 且打印
+`✅ 已下载并校验（to=1.0.0，未切换）`，同轮 `check`/`apply` 行为不变；
+`run_t7_upgrade.sh` 重跑仍 **247 PASS / 0 FAIL**（T7 只走 CLI，压根不覆盖 MQTT 通道，这也是它能漏网的原因）。
+
+**面试怎么讲**：**"消息总线上的请求-响应，返回值要自己造出来。"**
+RPC 里 `return` 是语言强制你写的；换成 MQTT 没人强制，于是每个命令分支都要自己记得发终态事件。
+我这次修的是 `download` 分支只打了本地日志、没发 `evt/done` —— 云端就只能死等 900 s。
+根因不是某个函数写错，而是**'完成'被理解成了本进程的日志，而不是协议里的终态**。
+修法是补齐 `PublishDone`，并且**只补在'成功且真的做了事'的分支上**：
+失败由 `Fail()` 发、'已是最新'由 `DoCheck` 发，多补一条就变成双终态。
+更彻底的解法是把契约下沉到分发处 —— '命令结束但没发过终态 → 自动补一条 failed'，
+让漏发从'静默挂起'变成'立刻报错'。
+可迁移判据：① 跨进程的请求-响应必须显式定义终态，新增分支时三问
+**谁发终态？失败时谁发？无需动作时谁发？**；② 日志里的"完成"不能替代协议里的"完成"
+（一个给人看、一个给机器看）；③ 靠自觉的契约迟早被下一个分支破坏，要靠框架强制。
+
+### 4.42 设备明明跑在新版本上，云端收到的 `evt/done` 却说它还在老版本 —— 为什么？
+
+**现象**：加了「每个进程一个版本号」的判重后，一次「组件 media 已是 1.00.00」的幂等收尾
+发出 `evt/done {"from":"0.9.0","to":"0.9.0","result":"up-to-date"}`，而 `readlink current`
+明明指向 `releases/1.00.00.20261204.201001`。同一轮的 `evt/progress` 更早露馅：
+`to` 是上一轮失败留下的 `1.00.00.20261204.194342`。
+
+**根因原理（到函数级）**：
+`upgrade_service.cpp::PublishDone()` 与 `PublishProgress()` 都直接读 `state_.from` / `state_.to`。
+而 `state_` 是**持久化状态**（`data/state/upgrade.json`），进程启动时被 `ReadState` 原样恢复，
+它表达的是「**上一次升级会话**的起点与目标」，不是「设备现在是什么版本」。真实版本来自
+`current` 符号链接，每轮由 `slots_.ReadCurrentVersion(&current_version_)` 重新读 ——
+两个来源、两套语义，代码里从未对齐。正常升级流每次都用 `state_.from = from_version_` /
+`state_.to = m.version` 把残值覆盖掉，所以问题只在「**上一轮非正常结束 + 本轮走判重收尾**」
+这条窄路上出现；而 `PublishDone(true)` 又把 `to` 特意取成 `state_.from`（"没变"的语义），
+于是 `from == to == 0.9.0` 错得**自洽**，看起来完全像一条正常的上报。
+
+**解决措施**：`Session::DoCheck()` 里，在 `EnterPhase(kChecking)` **之前**三行：
+`state_.from = current_version_`（有变化时）+ `state_.to.clear()`（清单还没解析，目标未知）。
+顺序不能反：`EnterPhase` 内部就会 `PublishProgress`，晚一步照样发一条假上报。
+实测改完 `evt/progress {from:201001,to:""}` → `evt/done {from:201001,to:201001}`，
+T7 264 项全 PASS。归档 BUG_CASES §2.36 / TESTLOG §5.60。
+
+**面试怎么讲**：一句话 ——「**上报字段必须来自本轮的真实观测，不能来自持久化残值**」。
+再展开两层：
+① 状态文件的定位是「崩溃后可恢复的**进度快照**」，不是「当前状态真源」；凡是上报/计费/对账
+用的字段，都必须每轮重新探测（这里是 `readlink current`），否则就是把上电前的记忆当现实。
+② 这类 bug 的可怕之处是**错得自洽**：`from == to` 在 "up-to-date" 语义下毫无违和感，
+单测和正常流程都测不出来（正常流程每次覆盖残值），只有拿设备现场状态对照才暴露。
+可迁移判据：**同一个概念只能有一个真源**；如果两个来源同时存在（持久化 vs 现读），
+就必须在入口处显式对齐，并思考「谁在什么时刻覆盖谁」—— 尤其别把对齐动作放在会触发上报的
+函数之后。
+
+
+### 4.43 「只改一个组件的版本号」，为什么另外两个组件的版本会凭空消失？
+
+**现象**：`make package ONLY=media COMP_VERSIONS="media=1.00.02"` 打包成功（rc=0、签名正常、
+包大小不变），但仓库根的 `.versions` **只剩 `media=1.00.02` 一行**，`comm` / `upgrade` 两行没了；
+下一次不传 `COMP_VERSIONS` 的打包里，这两个组件的 `component_version` 就缺失，
+设备侧判重静默失效 —— 从「18 ms up-to-date」退化成「每次都重下 8.4 MB」。
+
+**根因原理（到函数级位置）**：
+一个语义混淆，在两个层面各犯一次：**「这次没提到这个键」被当成了「这个键没有值」**。
+① `Makefile::package` 的写回是 `printf '%s\n' "$(COMP_VERSIONS)" | tr ',' '\n' > $(VERSIONS_FILE)`
+—— `>` 是**全量覆盖**，而 `COMP_VERSIONS` 的语义只是「要改哪些」（增量）。改一个=删两个。
+② `build_packages.sh::component_version_of()` 对命令行没提到的组件返回空串，下游
+`tools/manifest.py` 写的是 `cv = ENV.get("COMP_VER"); if cv:` —— **空就不写这个字段**。
+于是：缺省 → 缺失 → 字段消失 → 判重退化。三层各自都在自己的契约内正确，**没有任何一层报错**，
+这就是它比「打包失败」难查的地方：构建链路零告警，症状只出现在远端设备的行为（变慢，不是变错）。
+
+**解决措施**：
+① Makefile 写回改成 **awk 合并**：已存在的键就地改值、未提到的键原样保留、新键追加；
+临时文件 + `mv`，中途失败不留半截。
+② `build_packages.sh` 在命令行只给部分组件时，其余从 `.versions` **补齐**（命令行优先），
+并打一行 `组件版本：命令行未提到的按 .versions 补齐（comm=…,upgrade=…）` —— 让「补了什么」可见。
+③ 三处帮助文本都改成「只写要改的那一个；写回是合并」。实测：
+`make package ONLY=media COMP_VERSIONS="media=1.00.02"` → `.versions` 三行齐全、包内
+`component_version=1.00.02`、`requires` 两条 ABI 戳都在。归档 BUG_CASES §2.37 / TESTLOG §5.61。
+
+**面试怎么讲**：一句话 ——「**「没提到」和「没有值」是两个语义，中间少一个 merge 就把前者
+降级成了后者，而链路上每一层都认为自己没错**」。展开两层：
+① 写回配置文件时，输入是「增量」还是「全量」必须在代码里定死一种；`COMP_VERSIONS` 天生是增量，
+所以写回必须 merge（同理适用任何 `--set key=value` 型 CLI）。
+② 「空即跳过」的宽容只在**消费端**是对的（老包没有这个字段要兼容），在**生成端**是危险的 ——
+生成端应该「缺就报错」。判据：同一个宽容写法，放在读老数据的地方是兼容，放在写新数据的地方
+就是**静默降级**。
+
+
+### 4.44 一行代码都没改，重新打一次包版本号就变了；设备为什么还把它当成新包？
+
+**现象**：
+发布侧只是「重新打一次包」（改了个 config、或者手滑又跑了一次 `make package`），版本号就从
+`1.00.00.20261204.210618` 变成 `1.00.00.20261204.211530`。设备收到后老老实实下载 8.4 MB、
+解包、切 `current`、把三个进程全重启一遍 —— 跑起来的二进制**和上一版字节完全一致**。
+反过来更糟的一种：只重编了 `comm`，`media` 的二进制一个字节没变，整包版本照样变，
+设备侧也就照样"全量升一遍"。也就是说，「同版本就跳过」这条判重路径**永远命中不了**，
+判重等于不存在，每次重发都是白装。
+
+**根因原理（到函数级位置）**：
+1. 旧 `Makefile` 写的是 `BUILD_STAMP := $(shell date +%Y%m%d.%H%M%S)` —— 这个 `$(shell …)`
+   在 **make 解析 Makefile 时**求值，也就是**每次调用 make（打包时）都拿当前时刻**。
+   所以它记录的从来不是"这批二进制什么时候编出来"，而是"这次打包动作发生在几点"。
+2. 设备侧那条短路在 `src/upgrade/manifest.cpp::CheckManifest` 的最前面：
+   `if (!force && !SemverNewer(manifest.version, current)) return E_UP_TO_DATE`；
+   `current` 由 `slot_manager.cpp` 从 `releases/<ver>` 目录名（即 `current` 软链）读。
+3. 于是链条闭合：**目录名 = 打包时刻拼出来的版本** → 同一批产物每次打包生成一个新目录名 →
+   `SemverNewer` 恒为真 → 短路分支永不进入 → 必然重下、必经切链。
+4. 本质是**语义错位**：版本号本该是「这批二进制的身份」（内容/编译的派生量），
+   却被实现成「这次打包动作的身份」（时间的派生量）。凡是「每次执行都会变」的量
+   （`date` / 随机数 / PID / 自增计数器），只要它不由内容变化驱动，就不可能当内容指纹用。
+
+**解决措施**：
+1. `Makefile` 把戳从「打包时算」改成「**编译时持久化 + 按产物 mtime 判新旧**」：
+   新增 `stamp` target，拿 `out/bin/evs_*` 与 `out/lib/lib*.so` 去和 `.build_stamp` 比
+   （`find … -newer`）—— 只有产物比戳新、或戳不存在，才写入新戳；否则打印
+   「产物未变，构建戳保持」直接返回。
+2. `build` / `media` / `comm` / `upgrade` / `proc` 每个编译入口**编译完都调 `stamp`**
+   —— 单进程构建（`make media`）不调的话，「只编 media + 打包」会得到「二进制变了、
+   版本没变」的包，设备反而误判成同一个包（比原来更难查）。
+3. `package` 改成 `package: build`（增量），并在戳为空时直接报错：保证「打进包的二进制」
+   和「戳」是同一批产物；顺带打印戳的来源文件，提示「same stamp ⇒ same version」。
+4. 一个必须记住的实现细节：`BUILD_STAMP ?= $(shell cat $(STAMP_FILE))` 要**递归展开**。
+   写成 `:=` 会在 Makefile 解析时（编译之前）就把旧戳读进变量，结果是"这轮改完代码打包，
+   版本号还是上一次的"——看起来像没生效，其实是求值时机错了。
+5. 纯配置变更确实需要新版本时，给个显式出口：`make package VERSION=1.00.01`
+   （抬语义版本），而不是靠时钟。组件级变更仍走 `.versions` / `component_version`（§4.43）。
+6. 验证方式就是幂等性本身（TESTLOG §5.62）：`rm -f .build_stamp && make` → 得到新戳；
+   紧接着再 `make` → 「产物未变，构建戳保持」；`make package ONLY=media` 连打两次（间隔 3 s）
+   → **两次都是 `1.00.00.20261204.210618`**，`dist/<ver>/` 被原地覆盖；
+   `touch media_service.cpp && make` → 戳变 `…210908`，重打才换版本。
+
+**面试怎么讲**：
+一句话 —— 「**版本号必须是产物的身份，不能是动作的身份；由时钟驱动的量，不可能识别内容。**」
+展开三点：
+① 判重/缓存/增量更新这类机制，全部依赖「同一个输入 → 同一个标识」，所以标识必须由
+   内容或编译事件派生，而不能由「我第几次做这件事」派生。这就是内容寻址（`sha256`）比
+   时间戳更可靠的原因；用时间戳是可以的，但**必须由内容变化来触发刷新**。
+② 排查这类 bug 的抓手是**幂等性测试**：同一份输入跑两遍，输出应当一致。我们在本机连打两次包
+   比对版本号，一次就暴露了 —— 而所有单元测试都是绿的，因为每一层都在自己的契约内正确。
+③ 知道局限才能讲得可信：mtime 不是内容哈希（`make` 判定无需重编时就不刷新，这正是要的语义；
+   但 `touch` 一个文件也会让戳变）；更强的是对产物做内容哈希当版本后缀，代价是每次都要扫全量
+   产物、且失去人可读的时间序。当前选择 mtime 是**成本/收益**权衡，若要跨机复现（同源码不同机器
+   出同版本号），就得换成内容哈希。
 

@@ -19,8 +19,15 @@ scripts/deploy/
 
 ## 1. 装 / 看 / 卸
 
+> **★ 2026-12-04 起是两步**：`layout`（组件闭包 + `current`/`previous` 指针）→ `install`（unit）。
+> unit 的 `ExecStart` 指 `<install-root>/current/<组件>/bin/…`，**没有 layout 就没有可执行路径**。
+
 ```bash
-# 装（需要 root）：渲染 → 拷 6 个 unit → daemon-reload → enable evs.target → 立刻启动
+# ① 布局（不需要 root 也能先看计划）
+scripts/deploy/install.sh layout --dry-run
+sudo scripts/deploy/install.sh layout                  # 默认 /opt/edgevision，版本取 git tag / 0.1.0
+
+# ② 装（需要 root）：渲染 → 拷 6 个 unit → daemon-reload → enable evs.target → 立刻启动
 sudo scripts/deploy/install.sh install
 
 # 只渲染 + systemd-analyze verify，不碰系统（不需要 root）
@@ -38,7 +45,6 @@ sudo scripts/deploy/install.sh uninstall
 `--platform rk3588`。
 
 ## 2. install.sh 到底改了什么
-
 | 动作 | 说明 |
 | --- | --- |
 | 渲染 `@@EVS_ROOT@@` / `@@EVS_DATA@@` / `@@EVS_USER@@` / `@@EVS_PLATFORM@@` | 单元里不写死路径；`LD_LIBRARY_PATH` 直接落成绝对路径（systemd 的 `Environment=` 不做 shell 展开，写 `$VAR` 会静默失效） |
@@ -46,6 +52,30 @@ sudo scripts/deploy/install.sh uninstall
 | `systemd-analyze verify` | `--dry-run` 与 `install` 都会跑；`SYSTEMD_UNIT_PATH=<渲染目录>:` 让 `Wants=/After=` 能解析到同目录 unit |
 | 冲突检测 | `evs-edgevision.service`（历史单进程壳）enabled 时告警 —— 两个都起会抢 RTSP 8550 |
 | 启动方式 | 不用 `systemctl restart evs.target`，而是逐个 `restart` 三个 service：target 的 restart 语义会连坐，逐个更可控 |
+
+## 2.5 `layout` 与组件闭包（2026-12-04）
+
+`layout` 负责把 `out/` 的产物变成"可被 `current` 指针寻址"的发布目录：
+
+```
+<install-root>/releases/<ver>/media/{bin/evs_media, lib/*.so, version.json}
+<install-root>/releases/<ver>/comm/{..., lib/{libcomm_api.so, libcommon_api.so}}
+<install-root>/releases/<ver>/upgrade/{..., lib/{libupgrade_api.so, ...}}
+<install-root>/current   → releases/<ver>     # 升级只原子换这一个链接
+<install-root>/previous  → releases/<ver>     # 出厂预置 = current（第一次升级的回滚点）
+```
+
+两条设计取舍：
+
+1. **闭包只算自研 `.so`**（`lib_closure()` = `readelf -d` 递归，命中 `out/lib` 才算）。
+   第三方库（mbedtls / mosquitto / mpp / rga / mk_api / freetype / crypto）属于**平台基线**，
+   留在 `install/<平台>/lib`，升级不替换它们 —— 否则每个组件的包体都会翻倍。
+   实测闭包：media 8 个 / comm 2 个 / upgrade 3 个，总计 **59 MB**。
+2. **`out/lib` 不进 `LD_LIBRARY_PATH`**：unit 只写 `current/<组件>/lib:install/<平台>/lib`。
+   仓库里的残留旧构建绝不能有机会盖住 release 里的库（否则"升级成功但跑的是旧 `.so`"）。
+
+换指针用 `make_link()`（`ln -sfn` 到临时名 + `mv -T`）；**不要**直接 `ln -sfn` 覆盖目标 ——
+那种写法内部是 `unlink` + `create`，中间那一瞬进程找不到库/二进制。
 
 ## 3. 单元里每一行为什么这么写
 
@@ -101,7 +131,7 @@ unit 放 `scripts/deploy/` 而不是仓库根，是为了让「启动（`run/`�
 | --- | --- |
 | 6 个 unit + `install.sh` | ✅ 已写；`--dry-run` 本机实测 **6/6 渲染**、`systemd-analyze verify` 0 条项目相关告警（TESTLOG §5.26 三进程版 / §5.33 broker 版） |
 | 实装到本机 | ❌ **未执行**（需 sudo 改 `/etc/systemd/system`，属运维动作） |
-| `OnFailure=evs-rollback.service` | ⏸ 在 `evs-media.service` 里**注释**：骨架期 `--rollback` 必以 `E_NOTIMPL` 失败，P4 打开 |
+| `OnFailure=evs-rollback.service` | ⏸ 在 `evs-media.service` 里**注释**：`--rollback` 本身已真实现（T7 覆盖切链回退），但「媒体反复起不来 → 自动回滚」的联调留到 P4 打开 |
 | `ExecStartPost=… --on-media-started` | ⏸ 未接线（`evs_upgrade` 子命令已存在），与 `boot_count` 一起做 |
 | broker（mosquitto）常驻 | ✅ `evs-broker.service`（`Wants=` 已进 `evs.target`；`Before=` 三个业务 unit；配置 `config/mosquitto.conf`；首期匿名 + `0.0.0.0`，上线前换 `password_file`/`acl_file`/TLS） |
 | 上行 bridge（设备 broker → 平台 EMQX） | ⏸ `config/mosquitto.conf` 里只有注释模板，无平台地址/证书 |

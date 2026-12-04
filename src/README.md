@@ -9,21 +9,21 @@
 | --- | --- | --- | --- |
 | `out/bin/evs_media` | 可执行 | `src/main/media/{main_media.cpp,media_service.cpp}` | **媒体进程（进程 1）**：装崩溃 handler → 读配置 → `MemInit` → `build_all` → 信号 → `start_all` → 有序停止 → `FreeMem`。编排真源是 `media_service.cpp` |
 | `out/bin/evs_comm` | 可执行 | `src/main/comm/main_comm.cpp` | **通信进程（进程 2）**：读 `config/comm.json` → `CommManager` 建通道（UDP/MQTT）→ 统一收包/状态回调打印 → 信号 → `StopAll`+`Clear`。只链 `common_api`+`comm_api` |
-| `out/bin/evs_upgrade` | 可执行 | `src/main/upgrade/{main_upgrade.cpp,upgrade_service.cpp}` | **升级进程（进程 3，2026-11-15 骨架）**：`--check/--apply/--rollback/--on-media-started/--verify=/--status`（不带 = 常驻订阅 `upgrade/cmd/#`）；状态机真源 `upgrade_service.cpp`。解包 / `systemctl` / 帧率仍是桩（`E_NOTIMPL`）。只链 `common_api`+`comm_api`+`upgrade_api` |
+| `out/bin/evs_upgrade` | 可执行 | `src/main/upgrade/{main_upgrade.cpp,upgrade_service.cpp}` | **升级进程（进程 3）**：`--check/--apply/--rollback/--on-media-started/--verify=/--status/--gen-abi-stamp/--component-version=`（不带 = 常驻订阅 `upgrade/cmd/#`）；状态机真源 `upgrade_service.cpp`。解包 / 逐文件校验 / `systemctl` 停起 / ffprobe 帧率均已落地（2026-12-04，源码内已无 `E_NOTIMPL` 桩）。只链 `common_api`+`comm_api`+`upgrade_api` |
 | `out/bin/EdgeVisionService` | 可执行 | `src/main/main.cpp` | **历史兼容壳**：与 `evs_media` 调同一个 `evs::media::Run()`，只差崩溃报告里的程序名（`make run` 仍可用） |
 | `out/lib/libcommon_api.so` | SHARED | `src/common/{crash,configmgr,preprocess}/**` | 配置模型/管理器 + 预处理(OSD) + 崩溃采集 —— **与硬件无关，不带 MPP**（帧内存池已拆到 `frame_pool_api`，见下） |
 | `out/lib/libframe_pool_api.so` | SHARED | `src/common/MemManager/**` + `src/common/frame_mem.cpp` | **帧内存池**：`MemPool` / `MemManager` / `FrameMem*`（rk3588 上 = MPP DRM 缓冲）。**唯一带 MPP 的公共库**；`pipeline_api` / `evs_media` / `decoder` 才链它，`evs_comm` / `evs_upgrade` 不链（边界由 `run_t8_deps.sh` 守卫） |
 | `out/lib/libpipeline_api.so` | SHARED | `src/pipeline/**` | 流水线节点 + 节点工厂 + 装配器 |
 | `out/lib/libcomm_api.so` | SHARED | `src/comm/**` | 通信层：`CommBase` 抽象基类 + `UdpComm`/`MqttComm` 两种后端 + 全局单例 `CommManager`（依赖 `install/<平台>/lib/libmosquitto.so`） |
-| `out/lib/libupgrade_api.so` | SHARED | `src/upgrade/**` | 升级对象库：`upgrade_types`（状态码）+ `manifest`（清单/semver/兼容性）+ `verifier`（SHA-256 + Ed25519）+ `fetcher`（file/http 取数）+ `slot_manager`（releases/current/previous 原子切换）+ `health_check`（RTSP 探活）。依赖 `OpenSSL::Crypto`（**必须取 `install/<平台>` 的 3.5.4**） |
-| `out/bin/test_upgrade` | 可执行 | `scripts/tests/t7_upgrade.cpp` | T7 升级库验收（146 项断言；含真 Ed25519 验签，密钥由 `run_t7_upgrade.sh` 现生成） |
+| `out/lib/libupgrade_api.so` | SHARED | `src/upgrade/**` | 升级对象库：`upgrade_types`（状态码）+ `manifest`（清单/semver/兼容性/组件版本判重）+ `verifier`（SHA-256 + Ed25519）+ `fetcher`（file/http 取数，`.part` 续传自愈）+ `slot_manager`（解包 / 逐文件 sha256+mode / releases·current·previous 原子切换 / 清理）+ `proc_util`（不经 shell 的子进程 + 超时杀进程组）+ `service_control`（systemctl 白名单 + 逆序停正序起 + 失败反补）+ `elf_abi`（自解析 ELF64 `DT_NEEDED`/导出符号）+ `abi_stamp`（ABI 戳，存 `<组件>/abi.json`）+ `health_check`（RTSP/TCP 探活 + ffprobe 帧率）。依赖 `OpenSSL::Crypto`（**必须取 `install/<平台>` 的 3.5.4**） |
+| `out/bin/test_upgrade` | 可执行 | `scripts/tests/t7_upgrade.cpp` | T7 升级库验收（**264** 项断言；含真 Ed25519 验签、真 ELF/ABI 戳、组件版本判重与「版本号不进 ABI 戳」，密钥由 `run_t7_upgrade.sh` 现生成） |
 | `out/bin/test_comm` | 可执行 | `scripts/tests/t6_comm.cpp` | T6 通信层验收（43 项断言；MQTT 无 broker 时 SKIP）。**`evs_media` 已用上 `comm_api`**（2026-12-03 起订阅 `evs/v1/media/cmd/#`、回执发 `/media/rpy`，见 `src/main/media/media_command_bridge.{h,cpp}`）；上报 `report/*` 尚未接 |
 | `capture` / `decoder` / `encoder` / `rtsp` | 子库（由 `platform_api` 以 `INTERFACE` 聚合） | `src/platform/{capture,decoder,encoder,rtsp}` | 采集 / 解码 / 编码 / 推流的具体后端实现 |
 | `src/main/test/*.cpp` | **当前不参与构建** | `main_node.cpp` / `main_testpool.cpp` / `main_encode.cpp` / `main_pushStream.cpp` | 历史验证程序（`build/bin` 里的 `testnode`/`testpool`/… 是 2026-11 的旧产物）。`src/main/CMakeLists.txt` 末尾 `# add_subdirectory(test)` 处于注释状态 |
 
 **编哪个进程由 `EVS_PROCESS` 决定（2026-11-14 起，2026-11-15 增 `upgrade`）**：不指定 = `all`（`evs_media` + `evs_comm` + `evs_upgrade` + 兼容壳）；`-DEVS_PROCESS=media|comm|upgrade`（可逗号组合）只编子集；`make media` / `make comm` / `make upgrade` 只编单个 target；`make proc PROC=comm` 改默认集并写进 `out/CMakeCache.txt`。未选中的 target 仍存在（`EXCLUDE_FROM_ALL`），随时可单独构建。
 
-> 2026-11-14 起 `src/main/` 里是四个 target：`media/main_media.cpp` → **`evs_media`**（媒体进程；编排真源是 `media/media_service.cpp`）、`comm/main_comm.cpp` → **`evs_comm`**（通信进程）、`upgrade/main_upgrade.cpp` → **`evs_upgrade`**（升级进程，2026-11-15 骨架；状态机在 `upgrade/upgrade_service.cpp`）、`main.cpp` → **`EdgeVisionService`**（历史兼容壳，调同一个 `evs::media::Run()`）。默认都编；`EVS_PROCESS` 可只选其一（见上一段）。
+> 2026-11-14 起 `src/main/` 里是四个 target：`media/main_media.cpp` → **`evs_media`**（媒体进程；编排真源是 `media/media_service.cpp`）、`comm/main_comm.cpp` → **`evs_comm`**（通信进程）、`upgrade/main_upgrade.cpp` → **`evs_upgrade`**（升级进程；状态机在 `upgrade/upgrade_service.cpp`）、`main.cpp` → **`EdgeVisionService`**（历史兼容壳，调同一个 `evs::media::Run()`）。默认都编；`EVS_PROCESS` 可只选其一（见上一段）。
 
 ## 2. 目录树与职责
 
@@ -62,7 +62,7 @@ src/
 │   ├── comm/               → evs_comm（进程 2）
 │   │   ├── main_comm.cpp           读 config/comm.json → CommManager 建通道 → 收包/状态打印 → 信号 → StopAll+Clear
 │   │   └── CMakeLists.txt          只链 common_api + comm_api（不碰 pipeline/platform）
-│   ├── upgrade/            → evs_upgrade（进程 3，2026-11-15 骨架）
+│   ├── upgrade/            → evs_upgrade（进程 3）
 │   │   ├── main_upgrade.cpp        入口：argv（--check/--apply/--rollback/--on-media-started/--verify=/--status）+ 崩溃 handler
 │   │   ├── upgrade_service.{h,cpp} 状态机真源（CHECKING→…→COMMITTED / ROLLING_BACK）；收包只入队，主线程执行
 │   │   └── CMakeLists.txt          链 common_api + comm_api + upgrade_api，-rdynamic

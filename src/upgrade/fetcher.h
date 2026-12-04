@@ -1,12 +1,25 @@
 #ifndef EVS_UPGRADE_FETCHER_H
 #define EVS_UPGRADE_FETCHER_H
 
+#include <functional>
 #include <string>
 
 #include "upgrade_types.h"
 
 namespace evs {
 namespace upgrade {
+
+// 下载进度回调：参数是**当前已落盘的绝对字节数**（含续传前 `.part` 里已有的部分）。
+//
+// 为什么是"字节数"而不是"百分比"：Fetcher 只负责搬运（见下方"不校验任何内容"），
+// 总量在清单里（manifest.size_bytes），只有调用方知道；把它塞进 Fetcher 等于让
+// 搬运层依赖清单语义。
+//
+// 为什么靠轮询 `stat(.part)` 而不是解析 curl 输出：`--progress-bar` 是终端控制序列
+// （\r 刷新 + 终端宽自适应），不同 curl 版本格式还会变；而**文件大小本身就是事实** ——
+// curl 每写一块盘上就大一块，读它不依赖任何版本行为，也不破坏"fork/exec 不解析输出"
+// 这条既有约束（§5.6 方案 A）。
+typedef std::function<void(long long done_bytes)> ProgressFn;
 
 // 取清单/取包的配置（对应 config/upgrade.json 的 source 段，§10.2）
 struct FetchConfig {
@@ -44,14 +57,20 @@ class Fetcher {
                      std::string *err) const;
 
   // 取到文件（包体，几十 MB）。成功时 dst 已就位；失败时 dst 不存在，可能残留 .part。
+  //
+  // progress 非空时，http(s) 这一路每 ~200ms 汇报一次已落盘字节数（见 ProgressFn 注释）；
+  // 本地 file:// 拷贝不回调 —— 它是内存里的 64KB 循环，报进度没有意义，且会让
+  // 「同一份代码两种时序」变得难以推理。
   bool FetchToFile(const std::string &name, const std::string &dst,
-                   ErrorCode *code, std::string *err) const;
+                   ErrorCode *code, std::string *err,
+                   const ProgressFn &progress = ProgressFn()) const;
 
  private:
   bool FetchLocationToString(const std::string &location, std::string *out,
                              ErrorCode *code, std::string *err) const;
   bool FetchLocationToFile(const std::string &location, const std::string &dst,
-                           ErrorCode *code, std::string *err) const;
+                           ErrorCode *code, std::string *err,
+                           const ProgressFn &progress = ProgressFn()) const;
 
   FetchConfig cfg_;
 };

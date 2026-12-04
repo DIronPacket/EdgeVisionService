@@ -18,11 +18,11 @@ Documentation=file://@@EVS_ROOT@@/docs/design/DESIGN_UPGRADE.md
 [Service]
 Type=oneshot
 User=@@EVS_USER@@
-WorkingDirectory=@@EVS_ROOT@@/out
+WorkingDirectory=@@EVS_APP@@
 Environment=EVS_CRASH_DIR=@@EVS_DATA@@/crash
-Environment=LD_LIBRARY_PATH=@@EVS_ROOT@@/out/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
+Environment=LD_LIBRARY_PATH=@@EVS_APP@@/current/upgrade/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
 LimitCORE=infinity
-ExecStart=@@EVS_ROOT@@/out/bin/evs_upgrade @@EVS_ROOT@@/config/upgrade.json --rollback --reason=start-limit
+ExecStart=@@EVS_APP@@/current/upgrade/bin/evs_upgrade @@EVS_ROOT@@/config/upgrade.json --rollback --reason=start-limit
 # 回滚必须尽量成功，但也不能无限重试（否则失败会静默堆积）
 TimeoutStartSec=180
 StandardOutput=journal

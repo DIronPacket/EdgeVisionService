@@ -101,6 +101,8 @@
 | 2026-12-02 | **文档全量对齐 S6（根目录 + 索引 + 计数）**：根 `README.md`（新增「叠加（OSD）」行、自检补 T9、索引补 `module_osd/`、`config/` 行补 `osd.json`/`upgrade.json`/`mosquitto.conf`、末尾基线改 2026-12-02）、`AGENTS.md` / `.clinerules/00-handoff.md`（S0–S5 → **S0–S6**、191 → **256**、T8 12 条 → **13 条**）、`docs/README.md` + `docs/design/DESIGN_OSD.md` + `docs/design/README.md`（S0–S6）、`docs/ARCHITECTURE.md`（目录树补 `module_osd/`、T8 12→13 条）、`docs/STATUS.md`（新增叠加节点行、T1–T9 共 **722** 项、T3 104→116、T8 12→13）、`docs/ops/COMMANDS.md`（T3 期望 116、补 T9、八套）、`docs/interview/INTERVIEW.md` / `README.md`（深入 22 → **28** 题、基线改 `14c00ab` + OSD 工作树）、`scripts/tests/README.md`（T3 105→116、T9 172→256 + M 段覆盖）、`src/README.md`（节点列表六个） | 复跑取证：`run_t9_osd.sh` → `T9 OSD: ALL PASS`，`[PASS]` 行 **256 / FAIL 0**；`run_t3_node_json.sh` → `passes=116 fails=0 skips=0`；`run_t8_deps.sh` → `PASS=13 FAIL=0 SKIP=0` + `T8 DEPS: ALL PASS`。残留扫描：`grep -rn 'S0–S5\|453\|七套\|passes=104\|12 条 readelf'`（排除 `3rdparty/` 与 TESTLOG 历史小节）**0 命中** | ✅ 通过（纯文档，无 C++ / CMake / 配置改动，未重新编译） |
 | 2026-12-03 | **指令协议（按组件分文件）**：新增 `src/comm/protocol/{cmd_protocol.{h,cpp},media_protocol.{h,cpp},comm_protocol.h,upgrade_protocol.h,README.md}`（comm / upgrade 为空骨架） | 按本轮约定**未接总线、未进 CMake**；仓库外验收程序 `/tmp/t_cmd_protocol.cpp`：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd …` → **BUILD_RC=0**（0 warning）；`/tmp/t_cmd` → **RESULT: PASS (fail=0)**：8 条正向（五条命令 + 预留，逐条打印 `selector` 与 patch 形状）、10 条负向（`v=2` / 跨段 `target` / 未知助记符 / `0x0400` / `size=5000` / 类型不符 / `osd.enable` 带 selector / `osd.element.color` 缺 selector / `query` 带值 / `0x0100`）+ 回执编码 + `Encode→Decode` 往返（见 5.42） | ✅ 通过（协议层自洽；patch 形状已按 `osd_params.cpp:975`（顶层 `enable`）与 `:1052`（`elements[].select` + 字段合并）核对，**未真跑 OSD 节点**） |
 | 2026-12-03 | **文档止损 + 义务分级**（用户选 4+1+2）：新建 `docs/history/WORKLOG.md`（收编 `.clinerules` / `AGENTS.md` 里全部「工作树追加 / 已入库追加」段落，9 条 + 1 补记，**逐字未删**）；两份入口文件改为「指针 + 跳读表 + 硬约束 12 条 + 收尾」；`docs/HANDOFF.md` 新增 **§2.10 文档义务分级（L-A / L-B / L-C）** + §2.9 自检项 + R5 表登记 `WORKLOG.md` + R6 第 2 条改为按级回写；`docs/README.md` 索引表 / 目录树 / 维护规则同步 | 体量：`AGENTS.md` 36 行 20,604 B → **35 行 2,415 B**（-88%）、`.clinerules/00-handoff.md` 88 行 25,371 B → **63 行 5,764 B**（-77%）、`WORKLOG.md` 新建 61 行 19,564 B（两份合计 45,975 B → 27,743 B，-40%，且由"两份近似拷贝"变为"一份真源 + 两份入口"）；协议层复验：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd2 /tmp/t_cmd_protocol.cpp src/comm/protocol/{cmd_protocol,media_protocol}.cpp` → **BUILD_RC=0**（0 warning）、`/tmp/t_cmd2` → **RESULT: PASS (fail=0)** / `RUN_RC=0`（8 正向 + 10 负向 + 回执 + `Encode→Decode` 往返，与 §5.42 记录一致） | ✅ 通过（纯文档，未改 C++ / CMake / config，未重新编译工程；本轮自身按 §2.10 判 = **L-A**，仅该级要求的一行） |
+| 2026-12-04 | **文档全量对齐「构建戳跟编译走」（根目录 + 索引 + 计数）**：根 `README.md`（进程形态「骨架」→ 已落地、升级行补 264 项 + 每进程版本号 + `.build_stamp`、主要缺口去掉「解包/systemctl 未实现」、`make package` 用法与版本语义、自检 264/17、索引 722 → **831**、末尾基线 2026-12-04）、`src/README.md`（`evs_upgrade` 桩 → 已落地、`libupgrade_api` 补 6 个模块、T7 247 → **264**）、`docs/STATUS.md`（814 → **831**、T7 247 → **264**、§1 升级行补「版本与判重」段）、`docs/ops/COMMANDS.md`（新增 **§1.2 打包发版**+目录项）、`src/upgrade/toolkit/README.md`（`<ver>` 来源 + 原地覆盖）、`scripts/README.md` / `scripts/tests/README.md`（T7 264、rollback 已真实现）、`scripts/deploy/README.md`（`OnFailure` 现状措辞）、`docs/README.md`（两篇设计去掉「骨架/桩」）、`docs/design/README.md` + `docs/design/ROADMAP.md` + `docs/design/DESIGN_UPGRADE.md` + `docs/design/DESIGN_PROCESS_SPLIT.md`（状态行/现状列去「骨架·仍是桩」、T7 247 → **264**）、`src/upgrade/README.md`（§7.11 补 B38 引用）、`docs/HANDOFF.md` §0（工作树 干净 → **54 项未提交**）、**新增** `BUG_CASES` §2.38（B38）+ §1 索引行 + `INTERVIEW` §4.44 + 速查表 3 行 | 残留扫描：`grep -rn '\b146\b\|\b247\b\|\b814\b\|\b722\b' --include='*.md' .`（排除 `3rdparty/` 与 TESTLOG/BUG_CASES 历史记录）→ 仅剩历史记录本身的原始口径，当前口径全部 264 / 831；`grep -rn 'E_NOTIMPL' --include='*.cpp' --include='*.h' src/upgrade src/main/upgrade` → 只剩 `upgrade_types.h/.cpp` 的枚举定义与字符串表（无桩调用），据此把「解包/systemctl 仍是桩」全部改写；`git diff --check` → 0 空白错误 | ✅ 通过（纯文档，未改 C++ / CMake / config / Makefile，未重新编译；本轮按 §2.10 判 = **L-A**） |
+
 
 
 
@@ -2012,13 +2014,13 @@ OpenAPI 的 `requestBody`/`responses.$ref`、gRPC 的 `rpc` 都在**通道侧**�
 
 **⚠ 本轮踩到的真坑（⑧）**：把 `events` 键加回 json 后，生成器**既不报错也不生成** ——
 它只认 `MESSAGE_TABLES` 白名单里的表，白名单外的表被**静默忽略**，文件看着还有这张表、实际没接线。
-这是\"两套写法并存\"最危险的一种（连报错都没有）。已补两条生成期检查：
+这是"两套写法并存"最危险的一种（连报错都没有）。已补两条生成期检查：
 顶层残留 `events` / `event_segment` / `event_enum` / `event_array` → 报错并给出新键名；
-顶层出现\"像消息表\"的键（非空数组、成员是带 `id` 的对象）却没登记进 `MESSAGE_TABLES` → 报错。
+顶层出现"像消息表"的键（非空数组、成员是带 `id` 的对象）却没登记进 `MESSAGE_TABLES` → 报错。
 
 **改动清单**：`media.json`（删 `evt` 方向与 `events[]`、`reports[]` 收 6 条、`event_*`→`report_*`、
 `notes` 重写为「为什么把 evt 并进 report」）；`protocol_spec.h`（`EventSpec`→`ReportSpec` 等 6 个符号）；
-`protocol_spec.cpp`（4 个函数实现 + 报错文言改\"上报\"）；`gen_protocol.py`（`DIRECTIONS`/`MESSAGE_TABLES`/
+`protocol_spec.cpp`（4 个函数实现 + 报错文言改"上报"）；`gen_protocol.py`（`DIRECTIONS`/`MESSAGE_TABLES`/
 `DIRECTION_NOTES` 各减一项、`validate_events`→`validate_reports`、`gen_header`/`gen_source`/`gen_markdown`
 三处模板、**新增两条旧键残留检查**）；`cmd_protocol.h`（`TopicDir` 删 `kEvt` 并重排、注释）；
 `cmd_protocol.cpp`（`ToString` 删分支、`ParseTopic` 删 `evt` 分支、两处报错文案）；
@@ -2138,6 +2140,468 @@ OpenAPI 的 `requestBody`/`responses.$ref`、gRPC 的 `rpc` 都在**通道侧**�
 短路在 `:273`），不是成员函数 —— 早期文档写成 `CommandBridge::send_result()` 的说法已在本轮修正。
 
 
+
+
+
+### 5.51 L2 · 升级运行时 M0–M2（组件闭包布局 + 解包/校验/晋升/清理 + 多服务事务 + FreeType 剥离）（2026-12-04）
+
+**代码基线**：`rk3588` 工作树（未入库；起点 = 校准点 `7ec5320`）。
+
+**范围**：`scripts/deploy/install.sh`（新增 `layout` 动作 + `@@EVS_APP@@`）、
+三个业务 unit + `evs-rollback.service` 的 `ExecStart`/`LD_LIBRARY_PATH`、
+`src/upgrade/{proc_util,service_control,slot_manager,health_check}`、
+`src/main/upgrade/upgrade_service.cpp`、`config/upgrade.json` 的 `services` 段、
+`src/common/CMakeLists.txt`（拆 `osd_api`）、`src/pipeline/CMakeLists.txt`、
+`scripts/tests/{t7_upgrade.cpp,run_t7_upgrade.sh,run_t8_deps.sh}`。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 全量构建 | `cmake --build out -j8` | **RC=0**，无 error / 无 warning；新增 `out/lib/libosd_api.so` |
+| 2 | T7 单元+CLI | `./scripts/tests/run_t7_upgrade.sh` | **171 项 [PASS]，0 FAIL**（`rc=0`） |
+| 3 | T8 依赖守卫 | `./scripts/tests/run_t8_deps.sh` | **17 项 PASS / 0 FAIL / 0 SKIP**（新增 13b/14/15/16） |
+| 4 | T9 OSD | `./scripts/tests/run_t9_osd.sh` | **ALL PASS**（`test_osd` 重链到 `osd_api` 后无回归） |
+| 5 | 闭包布局 | `scripts/deploy/install.sh layout --install-root /tmp/evs_layout --version 1.0.0` | media 26M（8 .so）/ comm 12M（2）/ upgrade 21M（3）= **59M**；`current`、`previous` 均 → `releases/1.0.0` |
+| 6 | 闭包自洽 | `LD_LIBRARY_PATH=<闭包>/lib:install/rk3588/lib ldd …/bin/evs_{media,comm,upgrade}` | 三者 **均无 `not found`**；`…/evs_upgrade --help` 正常打印用法 |
+| 7 | 渲染 + verify | `scripts/deploy/install.sh install --dry-run --install-root /tmp/evs_layout --data-dir /tmp/evs_data` | 6 个 unit 渲染成功；`ExecStart=/tmp/evs_layout/current/{media,comm,upgrade}/bin/evs_*`；`systemd-analyze verify` 无 `[verify]` 错误行（仅 1 行与本项目无关噪音） |
+| 8 | FreeType 剥离 | `readelf -d out/lib/libcommon_api.so \| grep NEEDED` | 只剩 `libstdc++ / libgcc_s / libc / ld-linux`（**无 libfreetype**）；`libosd_api.so` 有 `libfreetype.so.6` |
+| 9 | 进程级 | `ldd out/bin/evs_comm \| grep -c freetype` / 同 upgrade | **0 / 0**（拆分前为 1 / 1） |
+| 10 | 停起顺序与反补 | T7 的 7c（**假 systemctl 脚本**记录 argv，不碰真实 unit） | 停服逆序（comm→media）、起服正序（media→comm）、`StopAll` 中途失败自动起回已停的、`StartAll` 中途失败自动停回 |
+| 11 | 解包/校验 | T7 的 7b（真打两层 `tar.gz`：外层 manifest + 内层 `payload.tar.gz`） | 两跳解包成功且内层包被删；版本号非三段 / 包缺失 → `E_APPLY`；sha 不符 → `E_HASH`；清单外文件 → `E_SCHEMA`；`mode 0755` 被纠正 |
+| 12 | 清理 | T7 的 7b（`1.4.1/1.4.2/1.4.3` + `keep_versions=2`） | 最老版本被删，`current`/`previous` 保留 |
+| 13 | dry-run 诚实性 | `run_t7_upgrade.sh` 的 CLI 段 | `--apply --dry-run` **exit=0** 且输出 `[dry-run] 计划` + `均未执行`（旧断言"必须停在解包桩 E_NOTIMPL"已随实现补齐而改写） |
+| 14 | 收尾 | `pgrep -f 'out/bin/evs_'` | 空（本轮**未启动**任何业务进程，`/tmp/evs_layout`、`/tmp/evs_data` 为临时目录） |
+
+**未验证（明确不做声称）**：
+- 真实 `/opt/edgevision` 安装（`sudo` 需密码，`/opt` 属 root）：只用 `--install-root /tmp/...` 验证布局与渲染。
+- 真机整包升级的 ACTIVATING 全流程（需要停真实 `evs_media`/`evs_comm`，会打断用户正在跑的进程；
+  停起逻辑用假 `systemctl` 覆盖，顺序与反补已断言）。
+- `ffprobe` 帧率判据（本机无 ffprobe 在 PATH，且没有可拉的 RTSP 源；`CheckFps` 的失败路径已断言，
+  成功路径待板端接真实流验证）。
+- 单组件升级（M3）与 `abi_stamp` 门禁：本轮**尚未实现**，由 §5.52 补齐。
+
+---
+
+### 5.52 L2 · 升级运行时 M3：单组件升级（硬链接组合 release）+ `abi_stamp` ABI 门禁 + `E_DEPS` 闭包检查（2026-12-04）
+
+**代码基线**：`rk3588` 工作树（未入库；起点 = 校准点 `43383a2`）。
+
+**范围**：新增 `src/upgrade/{elf_abi,abi_stamp}.{h,cpp}`；`slot_manager` 新增
+`PromoteComponentStaged` / `CheckClosure` / `CheckAbiRequirements` / `CheckOwnAbiStamp` / `HardLinkTree`；
+`manifest` 新增 `kind` / `component` / `proto_ver` / `abi_stamp` / `requires[]`；
+`upgrade_service.cpp` 新增 `--gen-abi-stamp=<dir>` 一次性动作与 activing 前的两道门禁；
+`config/upgrade.json` 新增 `components` / `own_lib_prefixes` / `platform_lib_dirs` / `abi.require_stamp`；
+`scripts/deploy/install.sh` 的 `layout` 现在给每个组件写 `abi.json`；
+`scripts/tests/t7_upgrade.cpp` 新增第 10–13 段。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 构建 | `cmake --build out --target test_upgrade evs_upgrade -j8` | **RC=0**，无 error / 无 warning |
+| 2 | T7 单元+CLI | `./scripts/tests/run_t7_upgrade.sh` | **247 项 [PASS]，0 FAIL**（`rc=0`；M0–M2 为 171 项，+76 = 第 10–13 段） |
+| 3 | T8 依赖守卫 | `./scripts/tests/run_t8_deps.sh` | **17 项 PASS / 0 FAIL / 0 SKIP**（新增库不改变既有边界） |
+| 4 | T9 OSD | `./scripts/tests/run_t9_osd.sh` | **ALL PASS**（零回归） |
+| 5 | ELF 只读解析 | T7 第 10 段（真 `out/lib/libdecoder.so`） | `DT_NEEDED` 同时读到自研库 `libframe_pool_api.so` 与系统库；导出 **293** 个符号，两次读取完全一致（顺序稳定 → 戳可复现）；文本冒充 `.so` → `false` + 说明（不静默返回空依赖） |
+| 6 | ABI 戳 | T7 第 11 段 | 同内容两次同戳；`proto_ver` 变 → 戳变；改一个公开头字段（符号不变）→ **戳仍变**（只比符号会漏的那类破坏）；假 `.so` 计入 `non_elf=1` 且戳变；`abi.json` 往返一致，缺 `stamp` / 语法错 / 组件名为空 → 拒 |
+| 7 | 组合式 release | T7 第 12 段（`1.0.0` → 只有 comm 的 `1.0.1` 组件包） | 组件名不在 `components` 列表 → `E_SCHEMA`；晋升后 `comm` 来自包、`media` 从 `1.0.0` **硬链接**（`stat` 同 `st_ino`/`st_dev`，`lstat` 是普通文件不是符号链接）；**删掉 `1.0.0` 后 `1.0.1` 里的 `media` 内容仍完整可读**（符号链接实现会悬空）；`version.json` 记到每组件来源（`package` / `hardlink`） |
+| 8 | `E_DEPS` 闭包 | T7 第 13 段（media 提供 `libframe_pool_api.so`，comm 的 `libdecoder.so` 依赖它） | 完整 → 通过；删掉提供方 → `E_DEPS` 且 `err` 指名缺的库；库放进 `platform_lib_dirs` → 通过（第三方/基线库不由组件闭包提供）；release 不存在 → 明确报错（不是"闭包完整"）；两个非 ELF 脚本被跳过（不算检查失败） |
+| 9 | `E_ABI` 门禁 | T7 第 13 段 | `requires` 戳与设备一致 → 通过；戳不符 → `E_ABI`；缺 `abi.json` + `require_stamp=false` → 放行（没法比就明说）；+`require_stamp=true` → `E_ABI`；包内组件戳与清单声明不一致 → `E_ABI`；整包（无 `component`）→ 自身戳检查直接跳过；**没有 previous 时多组件包被拒（`E_APPLY`，提示"首装必须整包"），单组件系统首装放行** |
+| 10 | 发布侧生成 `abi.json` | `./out/bin/evs_upgrade --gen-abi-stamp=/tmp/m3_gen --component=comm --proto-ver=2 --headers=src/comm/protocol` | `rc=0`；`stamp=1b9211…b605`；同参数再跑 → **同戳**；`--proto-ver=3` → `2220fe…d6b2`（变）；目录不存在 → **`rc=2`** + `写 abi.json 失败: … No such file or directory`（不假成功） |
+| 11 | 布局落 `abi.json` | `scripts/deploy/install.sh layout --install-root /tmp/evs_layout --version 9.9.9` | 三个组件各出 `abi.json`（media `77e91a…` / comm `4d8cd7…` / upgrade `cea732…`，`libs` = 8/2/3、`non_elf=0`）；dry-run 也会打印"将写 `abi.json`（ABI 戳：<headers> <proto_ver>）"；总计 **61 MB**（M0–M2 记录为 59 MB，差异来自本轮重编） |
+| 12 | 收尾 | `pgrep -f 'out/bin/evs_'` | 空（本轮**未启动**任何业务进程；`/tmp/evs_layout`、`/tmp/m3_gen` 为临时目录） |
+
+**本轮修掉的一个真问题**（详见 BUG_CASES §2.31）：`PromoteComponentStaged` 先 `rename` 掉
+`.staging/<ver>`（同名消耗），**之后**才校验 previous 里其余组件是否齐全 —— 失败回退时暂存内容
+已经找不回来，现场表现是"同一个包重试一次反而报暂存目录不存在"。已把全部前置条件前移到动盘之前，
+T7 第 13 段第 9 项（单组件系统首装放行）就是这个 bug 的回归断言。
+
+**未验证（明确不做声称）**：
+- 板端真机单组件升级全流程（要停真实 `evs_media`/`evs_comm` 并换真实 release 目录，会打断用户进程；
+  逻辑用临时目录 + 假 `systemctl` 覆盖）。
+- `require_stamp=true` 在**存量布局**（还没有 `abi.json` 的出厂版本）上的迁移：需要重新 `layout` 一次，
+  线上设备何时打开开关是发布策略问题，未实测。
+- 跨机戳一致性（发布机 x86 算戳、板端 aarch64 验戳）：本机只有 aarch64，两个平台都没同时跑过。
+
+### 5.53 L2 · 升级运行时：远程 MQTT 命令通道实测 + 修 B32（`check` 后卡在 `CHECKING` / 云端收不到终态）（2026-12-04）
+
+**代码基线**：`rk3588` 工作树（未入库；承接 5.52 的 M3）。
+
+**起因**：要回答"从远程通信怎么升级"，于是用**真命令**跑了一遍命令通道（不是 CLI），
+撞出 B32：`check` 之后设备永久 `CHECKING`，后续命令（含 `apply`）全被 `E_BUSY` 拒，
+且云端只收到 `progress(checking)`、没有终态事件。
+
+**改动**：`src/main/upgrade/upgrade_service.cpp::Session::HandleCommand()`
+① `check` 成功后补发 `evt/done`（只在"发现新版本"分支，避免与 `DoCheck` 内部的 up-to-date `done` 重复）
++ 审计 `check/found`；② `check` / `download` 结束后把 `phase` 收回 `kIdle` 并落盘。
+`DoCheck` / `DoApply` 语义未改。
+
+**复现 / 验证脚本**（临时目录，不入库）：`/tmp/demo_remote_full.sh`
+—— `/tmp/m3_remote_demo2` 自建 `install_root`（`current`/`previous` → `1.0.0`）、
+自签 Ed25519 清单、真打一个 `evs-app-1.4.2-rk3588.tar.gz`、
+`install/rk3588/sbin/mosquitto -p 1885` 起独立 broker、`services.systemctl_bin=/bin/true`
+（不碰真实 systemd 单元）、`health.rtsp_url=rtsp://127.0.0.1:1/ch0`（故意让健康检查失败）。
+
+| # | 项 | 命令 / 方式 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 构建 | `cmake --build out --target evs_upgrade test_upgrade -j8` | **RC=0**，**0 warning / 0 error** |
+| 2 | T7 回归 | `./scripts/tests/run_t7_upgrade.sh` | **247 项 [PASS]，0 FAIL**（`rc=0`，与 5.52 持平，无回归） |
+| 3 | 远程 `check` | `mosquitto_pub -t evs/v1/upgrade/cmd/check -m '{"action":"check"}'` | 进程侧：`阶段 IDLE → CHECKING` → `清单验签通过` → `发现新版本 1.4.2`；云端 `evt/#` 收到 `progress(checking)` **+ `done {"to":"1.4.2"}`**（修复前只有 progress） |
+| 4 | 连发第二条 `check` | 同上，隔 2 s | **被接受**（修复前：`已有升级在进行（CHECKING），拒绝 check` + `evt/failed {"code":"E_BUSY"}`）；本次 `E_BUSY` 计数 = **0** |
+| 5 | 远程 `apply` 全链 | `mosquitto_pub -t evs/v1/upgrade/cmd/apply -m '{"action":"apply"}'` | `CHECKING → DOWNLOADING → VERIFYING → STAGING → ACTIVATING → HEALTH_CHECKING`；`包体校验通过（192 字节, sha256=51133348…）`；`暂存区已晋升到 …/releases/1.4.2`；`门禁通过：ABI 戳一致、依赖闭包完整`；`已停服务: 2 个（逆序）`；`current → 1.4.2（previous 保留 1.0.0）` |
+| 6 | 健康检查失败 → 自动回滚 | 同上（`rtsp://127.0.0.1:1` 故意不可达） | `健康检查: TCP 127.0.0.1:1 不可达` → `HEALTH_CHECKING → ROLLING_BACK` → `回滚完成：current → 1.0.0（原因 unhealthy）`；云端收到 `evt/failed {"code":"E_HEALTH","rolled_back":true}`；现场 `current → releases/1.0.0`、`previous → releases/1.0.0`，`releases/` 留 `1.0.0` + `1.4.2` |
+| 7 | 主题兜底路由 | `-t evs/v1/upgrade/cmd/check -m '{}'`（payload 无 `action`） | 按主题最后一段路由成 `check`（DESIGN §9.1 的主题语义可用） |
+| 8 | 非法命令 | `-t evs/v1/upgrade/cmd/reboot -m '{}'` | `丢弃未知命令 'reboot'（topic=evs/v1/upgrade/cmd/reboot）`，不进队列、不影响状态机 |
+| 9 | 收尾 | `kill` + `pgrep` | `evs_upgrade: none` / `broker: none` / 子进程 `none`；临时目录 `/tmp/m3_remote_demo*` 未入库 |
+
+**未验证（明确不做声称）**：
+- 真实 systemd 单元 + 真实 `evs_media`/`evs_comm` 的停起（本轮用 `/bin/true` 替身，避免打断用户进程）；
+- 健康检查**成功**并走到 `COMMITTED` 的远程全链（要有真 RTSP 流且 ≥`min_fps`；本轮只验证到
+  "不健康 → 自动回滚"这条分支，COMMITTED 分支由 T7 覆盖）；
+- 公网/跨机 broker（本轮 broker 与客户端都在本机回环）。
+
+### 5.54 L2 · 升级包样例 + 一键演练脚本（`src/upgrade/examples/`：造包 / 沙箱全量 / 沙箱单进程 / MQTT 远程）（2026-12-04）
+
+**代码基线**：`rk3588` 工作树（未入库；承接 5.52 / 5.53）。**目标**：让"造包 → 升级"
+这件事换台机器也能复现，而不是靠临时脚本口述。
+
+**新增**：`src/upgrade/examples/{build_packages.sh,run_upgrade.sh,README.md,.gitignore}` +
+`examples/tools/{manifest.py,requires.py,render_config.py}` +
+`examples/payloads/README.md`（生成物全部 `git` 忽略）。
+
+| # | 项目 | 命令 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 造包 | `examples/build_packages.sh --version 1.0.0` | rc=0；`full` 22 文件 / 19,841,326 B，`media` 11 / 8,793,880，`comm` 5 / 3,603,748，`upgrade` 6 / 7,446,327；四份包各自 `manifest.json` + `manifest.sig`，签名用公钥自检全过；`abi_stamp`/`requires` 从 `layout` 生成的 `abi.json` 取 |
+| 2 | 清单结构 | `head/tail payloads/dist/1.0.0/*/manifest.json` | `schema=1`、`target{hw,abi,min_from=0.0.0}`、`files[]` 逐文件 `sha256`+`mode`（`0755`/`0644`）、`payload_sha256`/`size_bytes` 指 tar.gz；`comm` 包 `kind=component`、`component=comm`、`abi_stamp=4d8cd78c…`、`requires=[media,upgrade]` 两条真实戳 |
+| 3 | 沙箱初始化 + status | `examples/run_upgrade.sh status` | rc=0；自动 `install.sh layout --version 0.9.0` 铺基线，`current/previous → 0.9.0`；渲染配置后 `base_url=file://…/dist/1.0.0/full/`、`systemctl=/bin/true`、`protocol=none` |
+| 4 | 全量升级（沙箱） | `examples/run_upgrade.sh full` | rc=0；`IDLE→CHECKING→DOWNLOADING→VERIFYING→STAGING→ACTIVATING→HEALTH_CHECKING→ROLLING_BACK`；`包体校验通过（19841326 字节）`、`门禁通过：ABI 戳一致、依赖闭包完整`、`current → 1.0.0（previous 保留 0.9.0）`、`回滚完成：current → 0.9.0` |
+| 5 | 单进程升级（沙箱） | `rm -rf payloads/sandbox && examples/run_upgrade.sh single comm` | rc=0；`形态=component 组件=comm proto_ver=0 requires=2`、`ABI 预检通过：2 条依赖与 current(0.9.0) 一致`、`组件 'comm' 已晋升到 releases/1.0.0（其余组件从 0.9.0 硬链接组合）`、`requires 2 条已比对`、切链后健康失败 → 自动回滚 |
+| 6 | `check` / `rollback` | `run_upgrade.sh check` / `run_upgrade.sh rollback` | `check` rc=0（`发现新版本 1.0.0：0.9.0 → 1.0.0，22 个文件`）；`rollback` rc=0（`回滚完成：current → 0.9.0（原因 examples）`） |
+| 7 | MQTT 远程（脚本模式） | broker `install/rk3588/sbin/mosquitto -c /tmp/ex_mq.conf`（127.0.0.1:18830）+ 沙箱 daemon（`base_url=http://127.0.0.1:8099/1.0.0/full/`）→ `run_upgrade.sh full --mode mqtt --mqtt 127.0.0.1:18830 --serve-port 8099` | 收到全阶段 `evt/progress` + 终态 `evt/failed {"code":"E_HEALTH","rolled_back":true}`；脚本正确判定失败（rc=2）并打印设备事件；`http` 发布端 `curl` 自检 200 |
+| 8 | 收尾 | `pgrep -af 'evs_upgrade …/sandbox' / 'mosquitto -c /tmp/ex_mq.conf' / 'http.server 8099'` | 三者均 `no … left`（脚本 `trap` + 测试脚本显式 kill 生效） |
+
+**顺手修的工具坑（非产品代码）**：板端 `mosquitto_pub/sub` 在 `install/<平台>/bin`，`libmosquitto.so.1`
+在 `../lib` 且不在系统 ld 缓存 → 脚本自动补 `LD_LIBRARY_PATH`，否则报
+`libmosquitto.so.1: cannot open shared object file`（本轮实测）。
+
+**未验证（明确不做声称）**：
+- 沙箱走到 `COMMITTED`（需要真 RTSP 流 + `ffprobe` 抓到 ≥`min_fps`；本轮只到"不健康 → 自动回滚"，
+  `COMMITTED` 分支仍由 T7 覆盖）；
+- 真实 systemd 停起 + 真实 `evs_media`/`evs_comm`（沙箱用 `/bin/true` 替身）；
+- 跨机（发布机 ↔ 板端）与跨架构升级；`--mode real` 未在真机执行。
+
+### 5.55 L2 · examples 两个脚本「缺产物自动补编」（补 5.54 的第一屏环境门槛）（2026-12-04）
+
+**触发**：用户实跑 `run_upgrade.sh full` → `[run][FAIL] 缺 …/out/bin/evs_upgrade`。
+根因不是脚本写错，而是 `out/` 在 `.gitignore` 里（构建产物），新克隆/新机器上必然为空；
+`build_packages.sh` 同理（`install.sh layout` 从 `out/bin` 拷二进制 + 算库闭包）。
+**示例脚本把成本丢给使用者**，这一层要自己接。
+
+**改动**：两个脚本各加一个前置函数 + `--no-build` 开关：
+
+| 脚本 | 缺什么 | 自动执行 | 日志 |
+| --- | --- | --- | --- |
+| `run_upgrade.sh`（`ensure_upgrade_bin`） | `out/bin/evs_upgrade` | `make -C <root> upgrade` | `examples/payloads/build.log` |
+| `build_packages.sh`（`ensure_bins`） | `out/bin/evs_{media,comm,upgrade}` | `make -C <root> media comm upgrade` | 同上 |
+
+两处都**只编 CMake target、不改 `EVS_PROCESS`**（不用 `make proc`，否则会把用户
+`make proc PROC=media` 的选择改回 `all`，属于"顺手改了别人的设置"）。
+
+| # | 用例 | 命令 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 语法 | `bash -n run_upgrade.sh build_packages.sh` | OK |
+| 2 | 缺 `evs_upgrade` → 自动编 | `mv out/bin/evs_upgrade /tmp/evs_upgrade.bak` → `run_upgrade.sh status` | `status_rc=0`；`[run][WARN] 缺 …/evs_upgrade（out/ 是构建目录，不入库）→ 现在编一次` → `构建完成` → 正常打出沙箱 `current=0.9.0` |
+| 3 | 缺 media/comm → 自动编 + 造包 | `mv out/bin/evs_{media,comm} /tmp/` → `build_packages.sh --version 1.0.0 --skip-layout` | `pkg_rc=0`，耗时 **10.5 s**；`缺编译产物： evs_media evs_comm` → `自动构建` → `构建完成` → 四份包 `19,841,326 / 8,793,880 / 3,603,748 / 7,446,327` B，与 5.54 完全一致 |
+| 4 | 重编是否改变产物 | `sha256sum /tmp/*.bak out/bin/evs_*` | `evs_media aabb7b45…`、`evs_comm 2966ecce…`、`evs_upgrade 1e17205f…` **新旧逐字节一致**（构建确定性没问题，不是"编出个不一样的来凑数"） |
+| 5 | `--no-build` 分支 | 藏 `evs_upgrade` → `run_upgrade.sh status --no-build` | `rc=1`；`[run][FAIL] 缺 …/out/bin/evs_upgrade（out/ 不入库，新机器要先编一次：make -C … upgrade）`，不碰构建 |
+| 6 | `--no-build` 正常路径不误报 | 产物齐全时 `build_packages.sh --no-build --skip-layout` | rc=0，无 `缺编译产物` 告警（只在真缺时才拦） |
+| 7 | 收尾 | 删 `/tmp/*.bak*`、`pgrep -af 'evs_upgrade|mosquitto|http.server'` | 无残留；重编后 `evs_upgrade` sha256 仍为 `1e17205f…`（与原产物一致） |
+
+**未验证**：全新 `out/` 空目录下的**首次全量构建**耗时未测（本轮都是增量，`out/` 已有 `.o`）。
+
+---
+
+### 5.56 L2 · 推翻 5.55 的默认：examples 脚本「默认不编、`--build` 才编」（2026-12-04）
+
+**推翻 5.55 的默认行为**（5.55 的用例 2/3 = 缺产物自动编，现在是缺产物只报错）。
+
+**为什么翻**：自动编看着贴心，实际有三个副作用 ——
+① 用户敲 `run_upgrade.sh status`（只看状态）也会触发一次构建，命令语义被偷偷放大；
+② `--mode mqtt` 根本用不到本机二进制（命令发给设备、由设备 `evs_upgrade` 执行），却仍被拦；
+③ "脚本悄悄花 10 s 编东西"和"脚本只做它名字说的事"之间，后者才是可预测的。
+
+**改动**：`NO_BUILD` 默认 `1`；`--no-build`（默认，显式表达）/ `--build`（显式补编）。
+
+| 脚本 | 缺产物时的默认行为 | `--build` 时 |
+| --- | --- | --- |
+| `run_upgrade.sh`（`ensure_upgrade_bin`） | `die` + 打印 `make -C <root> upgrade` | `make` → 日志 `payloads/build.log` |
+| `build_packages.sh`（`ensure_bins`） | `die` + 打印 `make -C <root> media comm upgrade` | 同上 |
+
+- 调用点改成 `[ "$MODE" = "mqtt" ] || ensure_upgrade_bin`：**`--mode mqtt` 不再查本机二进制**。
+- 仍然只编 CMake target，不动 `EVS_PROCESS`。
+
+| # | 用例 | 命令 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 语法 | `bash -n run_upgrade.sh build_packages.sh` | OK |
+| 2 | 缺 `evs_upgrade` → 默认报错 | 藏 `out/bin/evs_upgrade` → `run_upgrade.sh status` | `rc=1`，打印 `缺 …/out/bin/evs_upgrade —— 先编一次：make -C <root> upgrade（增量约 10 s，首次几分钟）；不想手动编就加 --build`，不碰构建 |
+| 3 | 同上 + `--build` | `run_upgrade.sh status --build` | `[run] 构建完成` → 沙箱 `current → 0.9.0`，`rc=0`，编出的 `evs_upgrade` 4,086,000 B |
+| 4 | 缺 media/comm → 默认报错 | 藏 `out/bin/evs_{media,comm}` → `build_packages.sh --version 1.0.0 --skip-layout` | `rc=2`（`build_packages.sh` 的 `die` 约定是 2，`run_upgrade.sh` 是 1），打印 `缺编译产物：evs_media, evs_comm —— … 先编一次：make -C <root> media comm upgrade；不想手动编就加 --build` |
+| 5 | 同上 + `--build` | 加 `--build` | `rc=0`，耗时 **10.529 s**（`[pkg] 构建完成`）→ 四份包 `19,841,326 / 8,793,880 / 3,603,748 / 7,446,327` B，与 5.54 逐字节同体积 |
+| 6 | `--mode mqtt` 不要求本机二进制 | 藏 `out/bin/evs_upgrade` → `run_upgrade.sh check --mode mqtt --mqtt 127.0.0.1:1` | 无"缺 evs_upgrade"，直接进 `发布 evs/v1/upgrade/cmd/check → 127.0.0.1:1`，`Error: Connection refused` → `[run][FAIL] 发布命令失败`，`rc=1`（说明 `[ "$MODE" = "mqtt" ] || ensure_upgrade_bin` 生效） |
+| 7 | 回归：门禁改动不伤主路径 | 产物齐全 → `run_upgrade.sh full` | `rc=0`，阶段 `CHECKING → DOWNLOADING → VERIFYING → STAGING → ACTIVATING → HEALTH_CHECKING → ROLLING_BACK`，`current → 0.9.0`，与 5.54 行为一致 |
+
+---
+
+### 5.57 L2 · 新增 `examples/mqtt_upgrade.sh`：一个只当 MQTT 客户端的远程升级脚本（2026-12-04）
+
+**需求**：用户要的是"一个脚本，直接当 MQTT 客户端用，给设备发升级数据"——不造包、不沙箱、
+不要求本机有 `evs_upgrade`。`run_upgrade.sh --mode mqtt` 虽然能做，但它把造包/沙箱/真机
+三种模式塞在一个入口里，前置和语义都太重。
+
+**形态**：`mqtt_upgrade.sh --broker HOST:PORT [--action …] [--url …] [--serve DIR] [--wait N]`
+
+- 连 broker → 先 `mosquitto_sub -t evs/v1/upgrade/evt/#` → 再 `mosquitto_pub -t evs/v1/upgrade/cmd/<action>`
+  `{"action","url","reason","force"}` → 逐行打 `phase`/`progress`/`done`/`failed` → 收终态退出。
+- 退出码：`0` done（含 up-to-date / 主动 rollback 成功）、`2` failed、`3` 超时、`1` 用法/环境错。
+- `--serve DIR` 顺手 `python3 -m http.server` 把包目录发出去（可选），否则用设备 `source.base_url`。
+- 自带 `LD_LIBRARY_PATH=$ROOT/install/<平台>/lib`（板端 `mosquitto_*` 不在 ld 缓存里，见 5.54）。
+
+**实测（broker=18830 + 沙箱 daemon + `--serve payloads/dist`）**：
+
+| # | 用例 | 命令 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 语法 / 帮助 | `bash -n` / `--help` | OK |
+| 2 | check | `--action check --serve …` | `[ota] checking 0.9.0` → `✅ 有新版本可升：1.0.0`，`rc=0` |
+| 3 | apply | `--action apply --serve …` | `checking → downloading 0% → verifying → staging 100% → activating → health_checking → rolling_back` → `❌ 失败 code=E_HEALTH rolled_back=true`，`rc=2`（沙箱无真流，按预期拦截） |
+| 4 | rollback | `--action rollback --reason cli-test` | `[ota] ↩ 已回滚 —— 已回滚到 0.9.0（原因：cli-test）`，`rc=0` |
+| 5 | 缺 `--broker` | 无参 | 打 usage，`rc=1` |
+| 6 | 非法 action | `--action oops` | `[ota][FAIL] --action 只支持 check / download / apply / rollback`，`rc=1` |
+| 7 | broker 不可达 | `--broker 127.0.0.1:1` | `[ota][FAIL] 订阅失败：连不上 …`，`rc=1` |
+| 8 | broker 在、设备不在 | 起 broker 不建设备，`--wait 4` | `[ota][WARN] 超时 4s 没等到 evt/done · evt/failed`，`rc=3` |
+| 9 | 收尾 | `pgrep -af 'evs_upgrade|mosquitto|http.server'` | 无残留（trap 收 sub + http） |
+
+**过程中修的两个问题（都是"脚本自己错、却表现为成功"）**：
+
+1. **整段"发命令/等事件"被 `if` 吞掉 → 静默 `rc=0`**：`insert` 落点差一行，serve 分支的收尾 `fi`
+   跑到了第 3 段之后，于是不带 `--serve` 时 `if [ -n "$SERVE_DIR" ]` 为假 → 直接跳到文件末尾 `fi`
+   → 脚本什么都不发、`rc=0`。`check`/`rollback` 两次"成功"其实是空跑。
+   定位靠 `bash -x`（xtrace 里 `trap` 之后直接 `cleanup`，第 3 段一行没执行）。
+2. **事件叶片解析被 payload 里的 URL 打断**：`leaf="${line##*/}"` 取的是**最后一个 `/`** 之后，
+   而 `"message":"…http://127.0.0.1:8099/1.0.0/full/manifest.json（已尝试 3 次）"` 里也有 `/`
+   → `leaf` 变成 `manifest.json（已尝试`，`case` 全不匹配 → 事件被当原文打印、终态识别不到
+   → 本该 `rc=2` 的失败被拖到超时 `rc=3`。改成 `topic="${line%% *}"; leaf="${topic##*/}"`。
+
+
+
+### 5.58 L2 · 下载层四处硬化：真实进度 / 不留孤儿 curl / `.part` 毒化与 Range 不支持自愈（2026-12-04）
+
+**起因**：用户问「fork/exec curl 这套下载设计靠谱吗」，逐条核下来发现传输层机制齐（`.part`+`rename` 原子、
+`-C -` 续传、size+sha256 独立校验、curl 退出码分类），但有**三处短板**，且都不是"再加一层防护"能解决的：
+
+| # | 现象 | 根因（原理） |
+| --- | --- | --- |
+| 1 | `evt/progress` 的 `percent` **永远是 0**（云端只能看到"下载中"，看不到进展；4G 下一次 19 MB 要几分钟） | `curl -sS` 把输出全关了，而父进程 `waitpid(pid, &st, 0)` **阻塞到子进程退出** —— 中间没有任何观测点。进度信息其实一直存在（`.part` 在长个儿），只是没人读 |
+| 2 | `systemctl stop evs-upgrade`（或 OOM/`kill`）后 **curl 变孤儿继续把 19 MB 下完**，还攥着 `.part` | `fork` 出来的子进程只在父进程 `waitpid` 时被回收；父进程死了它被 `init` 收养，**没有任何机制通知它"爹没了"** |
+| 3 | `.part` 被污染（上次下到一半远端换了包 / 别的版本残留）后**永久失败**：每次都是 `E_HASH`，重试多少次都一样 | `curl -C -` 是**按字节偏移**续传：只看"本地多长"，不看"本地是什么"。拼出来的是"前一半旧包 + 后一半新包"，长度可能恰好对、sha256 一定不对。而代码校验失败后**不删 `.part`** → 下一次仍然接着这个毒文件写 |
+| 3b | 远端不支持 Range（老 nginx/精简 httpd/`python -m http.server`）时，只要盘上有 `.part` 就**永久失败**：`E_NET` + `curl 退出码 33` | curl 33 = "server doesn't seem to support byte ranges. Cannot resume."；同理代码不删 `.part`，每条命令、每次重启都带着 `-C -` 再撞一次 |
+
+**改法（全部在 `src/upgrade/` + 状态机，零新增依赖、不碰第三方库）**：
+
+1. `fetcher.h` 新增 `typedef std::function<void(long long done_bytes)> ProgressFn`；`FetchToFile` /
+   `FetchLocationToFile` 加**默认空**的 progress 参数（老调用点一字不改）。
+2. `fetcher.cpp::RunCurl` 加 `watch_path` + `progress`：两者都给时 `waitpid(WNOHANG)` + `nanosleep(200ms)`
+   轮询 `stat(.part).st_size` 回调；退出成功后再补报一次最终大小（19 MB 本地下载几十毫秒，200 ms 采样抓不到中间态）。
+   **不解析 curl 的 `--progress-bar`**：那是终端控制序列（`\r` 刷新 + 终端宽自适应），格式随版本漂；盘上大小才是事实。
+3. `RunCurl` 子进程 `fork` 后、`execvp` 前 `prctl(PR_SET_PDEATHSIG, SIGKILL)` —— 父进程死，内核直接收尸。
+4. `upgrade_service.cpp::DoDownload` 传 `on_progress` lambda：`percent = done*100/size_bytes`，
+   **两级节流**（Fetcher 200 ms 采样 + 这里只在百分比真变时发）、**上限卡 99**（100 留给校验通过之后），
+   重下时 `last_percent` 归 0（0 由 `EnterPhase(kDownloading, 0)` 发）。
+5. 同处把"下载 + 校验"包进**最多两轮**的循环：size 不符 / sha256 不符 → `drop_poisoned_part()`
+   （删包 + 删 `.part`，**只允许一次**）→ 回到 `DOWNLOADING` 整包重下 → 仍失败才 `E_HASH`。
+6. `fetcher.cpp::FetchHttpOnce` 增 `allow_range_restart`：curl **33** 且 `.part` 在 → 打印
+   「远端不支持断点续传（curl 33），丢弃 .part 从头下载」→ 删 `.part` → 递归一次（`false` 防无限递归）。
+   `MapCurlExit` 补 `case 33` 文案（只在"删了还 33"时出现）。
+
+**验收（本机 aarch64 板端，沙箱 `src/upgrade/examples/payloads/sandbox`，`services.systemctl_bin=/bin/true`）**：
+
+| # | 场景 | 命令 / 做法 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 构建 | `make upgrade` | rc=0，`[100%] Built target evs_upgrade`，**0 warning** |
+| 2 | file:// 回归（进度不该有） | `run_upgrade.sh full` | rc=0，阶段 `CHECKING→DOWNLOADING→VERIFYING→STAGING→ACTIVATING→HEALTH_CHECKING→ROLLING_BACK`；`percent` 序列只有 `0 100`（本地拷贝不回调，符合设计） |
+| 3 | http + Range + 限速（256 KB/50 ms） | 自建 `/tmp/range_srv.py`（**`python -m http.server` 不支持 Range**）+ 改 `source.base_url` → `evs_upgrade --apply` | rc=0；`percent` 序列 `0 5 10 15 21 26 31 35 40 46 51 56 62 67 72 77 83 88 93 99 100` —— **每 200 ms 一条、单调递增、0 只发一次**；`99` 后进 `VERIFYING`，`STAGING` 时才 100 |
+| 4 | `.part` 毒化自愈 | 预置 `head -c 40% /dev/zero > …tar.gz.part` 再 `--apply` | 首条进度 `percent:39`（证明 `-C -` 真的在续传）→ `包体校验失败（payload_sha256 不符：… 实际 61e45f…）→ 丢弃 …part 后整包重下一次` → `阶段 VERIFYING → DOWNLOADING` → 第二轮 0→99 → `包体校验通过`，rc=0 |
+| 5 | 孤儿 curl | 限速 64 KB/400 ms，`--apply` 跑 5 s 后 `kill -9` 主进程 | `kill` 前 `pgrep -af 'curl.*18083'` = 1 条、`.part` 851,968 B；`kill` 后 3 s / 5 s 两次查：**curl 0 条**、`.part` **仍是 851,968 B 不再增长**（断点保住，下次 `-C -` 能续）；`pgrep evs_upgrade` / `range_srv` 均无残留 |
+| 6 | Range 不支持自愈 | `head -c 4096 /dev/zero > .part` + `python3 -m http.server`（**无 Range**）再 `--apply` | 改前（同一场景先跑过一次）：`取数失败，第 2/3 次重试（curl 退出码 33）` → `失败于 DOWNLOADING：E_NET`，**rc=2 永久失败**；改后：`远端不支持断点续传（curl 33），丢弃 .part 从头下载` → 下载 → `包体校验通过` → 走完链路，**rc=0** |
+| 7 | 单测全量回归 | `bash scripts/tests/run_t7_upgrade.sh` | **247 项全 PASS / 失败 0**、`==== T7：全部 PASS ====`（fetcher 签名变更对既有 `TestFetcher` 零影响 —— 默认参数） |
+
+> **计数口径**：`bash scripts/tests/run_t7_upgrade.sh | grep -c '\[PASS\]'` = **247**（另有 2 条 `==== … ====` 结论行不带 `[PASS]` 前缀；若直接 `grep -c PASS` 会得到 249，本文早期草稿里的 249 就是这条误算，已统一改为 247 项）。
+
+**边界 / 未做**：① 进度**只覆盖 http(s)**，file:// 是内存 64 KB 循环拷贝，不回调（注释已写明"不要让同一份代码两种时序"）；
+② 只报"已落盘字节数"，没有速率 / 剩余时间估算；③ **没有中途取消**接口（`-m timeout_sec` 是唯一的中断手段，且只能靠外部 `kill`）；
+④ 证书策略不变（系统 CA、**无 pinning / mTLS**，见 DESIGN_UPGRADE §5.6 方案 B）；⑤ Range 不支持时会多花**一次全量流量**（换的是"能自愈"）；
+⑥ 两轮自愈的上界是一次全量重下，若远端持续被换包仍会 `E_HASH` 退出（不做无限重试，避免给流量计费挖坑）。
+
+### 5.59 L2 · MQTT 远程链路端到端实测：修 `download` 动作「只打日志、不发终态」（2026-12-04）
+
+**起因**：用户要的是「远程机跑脚本 → 板子上的 broker + `evs_upgrade` → 检查 / 校验 / 升级 / 实时进度 / 成功反馈」。
+以前的验证全走 CLI（`--apply`），这次按**真实 MQTT 通道**端到端跑一遍，立刻暴露出一个只在
+MQTT 上才出现的缺陷：`download` 动作设备侧打「命令 download 完成」，云端却永远收不到终态。
+
+**环境**：板端 aarch64（`uname -m` = `aarch64`，可直跑 `install/rk3588/sbin/mosquitto`）。
+
+| 角色 | 起法 |
+| --- | --- |
+| 板子 broker | `LD_LIBRARY_PATH=install/rk3588/lib install/rk3588/sbin/mosquitto -c config/mosquitto.conf` → `LISTEN 0.0.0.0:1883`（必须带 `-c`，mosquitto 2.x 否则只听回环） |
+| 板子 `evs_upgrade` | `out/bin/evs_upgrade /tmp/evs_mq/upgrade.json`（不带动作 = 常驻，订阅 `evs/v1/upgrade/cmd/#`） |
+| 远程机脚本 | `src/upgrade/examples/mqtt_upgrade.sh --broker 127.0.0.1:1883 --action <check\|download\|apply> --serve src/upgrade/examples/payloads/dist --serve-host 127.0.0.1 --serve-port 8080` |
+
+设备侧配置在沙箱配置上改 4 处：`comm.protocol` `none → mqtt`；`source.base_url`
+`file://… → http://127.0.0.1:8080/1.0.0/full/`（**`--serve` 的 python3 http.server 不支持 Range**，
+恰好压在 §5.58 修的自愈路径上）；`install_root` / `data_root` → `/tmp/evs_mq/{root,data}`
+（基线 0.9.0 从沙箱 root 复制，`services.systemctl_bin=/bin/true`）。
+
+**结果（修前 vs 修后）**：
+
+| # | 动作 | 修前 | 修后 |
+| --- | --- | --- | --- |
+| 1 | `--action check` | `rc=0`、`[ota] checking 0.9.0` → `✅ 有新版本可升：1.0.0`（本来就是好的） | 同左，无变化 |
+| 2 | `--action download` | `checking → downloading 0% → 99% → verifying` 后**卡死**，等满 900 s → **`rc=3` 超时**；设备日志却有「命令 download 完成」 | **`rc=0`**、`✅ 已下载并校验（to=1.0.0，未切换）` |
+| 3 | `--action apply` | 未跑到 | `checking → downloading 0% → 99% → verifying → staging 100% → activating → health_checking → rolling_back`；`❌ 失败 code=E_HEALTH rolled_back=true`、`rc=2`（沙箱没有真视频流，**按设计拦截并自动回滚**，不是缺陷） |
+| 4 | 收尾 | — | `pgrep` 无 `mosquitto` / `evs_upgrade` / `http.server` 残留 |
+
+**修法**：`upgrade_service.cpp::OnFrame` 的 `download` 分支，`DoDownload(cmd.url)` 成功后补
+`PublishDone(false, up::NowMs() - action_start_ms_)` + `AppendAudit("download","done")`。
+三条边界（失败由 `Fail()` 发 / 已是最新由 `DoCheck` 发 / `apply` 不走这里）见 `BUG_CASES.md` §2.34。
+
+**构建 / 回归**：`make upgrade` → rc=0，`[100%] Built target evs_upgrade`，0 warning；
+`bash scripts/tests/run_t7_upgrade.sh` → **247 PASS / 0 FAIL**、`==== T7：全部 PASS ====`
+（口径同 §5.58：`grep -c '\[PASS\]'`）。
+
+**测试盲区（记录，本轮未补）**：`run_t7_upgrade.sh` **全程只走 CLI 动作**，对 MQTT 命令通道零覆盖
+（脚本里 `mqtt` 仅命中配置模板的 topic 字面量）。B32（`check` 无终态）、B33（进度恒 0）、
+B34（`download` 无终态）三个缺陷全都在 T7 全绿的条件下存在 → 这类问题只能靠人工
+`mqtt_upgrade.sh` 复现。后续若要补自动化，需要一个起 broker + 常驻进程 + 三个动作断言终态的独立脚本。
+
+
+
+
+
+### 5.60 L2 · 每个进程一个版本号：组件版本 + 设备侧判重（2026-12-04）
+
+**为什么做**：整包版本带构建戳（`1.00.00.20261204.201616`），天生「总是比设备上那个大」，
+所以**判不出「media 根本没改」**。只改一个组件的包每次重发，设备都要白下一次 8.4 MB、
+白停一次服务、白切一次链。组件版本（`media=1.00.00`，**不带戳**）才回答得了「这个进程装过没有」。
+
+**落地（四处载体）**
+
+| 载体 | 内容 |
+| --- | --- |
+| `.versions`（新文件，入库） | 一组件一行 `media=1.00.00`，人工维护；`make package COMP_VERSIONS="…"` 可覆盖并写回 |
+| `<comp>/abi.json` | 新增 `version` 字段，**不进 stamp 哈希**（改版本号 ≠ 改契约，否则 ABI 门禁会误报） |
+| `<comp>/version.json` | `version` 改成**组件自己的**版本，新增 `release` = 它所属的整包版本 |
+| 组件 `manifest.json` | 新增 `component_version`（3~5 段纯数字，非法即 `E_SCHEMA`）；`full` 包带 `components{}` |
+
+**设备侧判定**（`manifest.cpp::CheckManifest`）：单组件包先比**组件版本**，位置**在整包
+`cmp` 之前**（单组件包的整包版本永远更大，放后面就永远轮不到它）：
+`==` → `E_DOWNGRADE` +「组件版本未变」→ 上层幂等收尾（`done / up-to-date`），**不下载不切链**；
+`<` → 拒绝组件降级。设备侧读不到组件版本（2026-12-04 之前的老包）→ **跳过判重**，退化成
+只看整包版本。`slot_manager.cpp::ReadComponentVersion` **刻意不回退读 `version.json`**：
+那里存的是整包版本（带戳），拿来比会把正常升级误判成「组件降级」而拒装。
+
+**验证（全部真实执行，非推断）**
+
+| 步骤 | 结果 |
+| --- | --- |
+| `make upgrade` | rc=0 |
+| `bash scripts/tests/run_t7_upgrade.sh` | **264 PASS / 0 FAIL**（§5.59 记 247 → 现 264；本轮新增 9 条 = 8 条组件版本判定 + 1 条「版本号不进 ABI 戳」，其余差额属 §5.59 之后同批未单独记录的补充断言） |
+| `make package ONLY=media`（组件版本 1.00.00） | rc=0；清单 `component_version=1.00.00`；三个组件 `abi.json.version` 都是 1.00.00；`version.json` 带 `release` |
+| `run_upgrade.sh single media`（设备 201001 / 包 201616：**整包版本更大、组件版本相同**） | **判重命中**：`设备已装组件 media = 1.00.00` → `组件 media 已是 1.00.00（整包 201616），按重复下发处理` → `evt/done result=up-to-date`、`duration_ms=18`、`phase=idle`、rc=0。**没下载**（18 ms 拉不动 8.4 MB）、没切链 |
+| `make package ONLY=media COMP_VERSIONS="media=1.00.01,…"` → `single media` | **不判重**（`设备已装 media = 1.00.00 / 清单声明 1.00.01`）→ `发现新版本` → 下载 8 793 573 字节 → 切链 → `E_HEALTH` 自动回滚回 201001，rc=0 |
+| `run_upgrade.sh status` | 新行 `component_versions: media=1.00.00 comm=1.00.00 upgrade=1.00.01（release …）`；老包（0.9.0）显示 `unknown`（不是报错） |
+| `bash -n` × 3 脚本 / `py_compile manifest.py` | 全 OK |
+
+**顺带修掉的上报瑕疵**（BUG_CASES §2.36 / INTERVIEW §4.42）：判重收尾时 `evt/done` 曾报
+`from=0.9.0, to=0.9.0`，而设备实际在 201001 —— `state_.from/to` 是**从磁盘恢复的上一轮遗留值**。
+改成进 `CHECKING` 前校正成真实 `current`、并清空 `to`（解析清单前未知）：现在
+`evt/progress {from:201001, to:""}` → `evt/done {from:201001, to:201001}`。
+
+**口径**：`grep -c '\[PASS\]'` = 264、`grep -c '\[FAIL\]'` = 0（日志 `/tmp/t7b.log`）；
+判重与真升级日志 `/tmp/s3.log`、`/tmp/s4.log`。
+
+### 5.61 L2 · 单组件打包：`.versions` 写回必须合并、`--component-versions` 必须补齐（2026-12-04）
+
+**为什么记**：§5.60 的组件版本功能有两个「静默失效」缺口，都只在**只打包一个组件**这条最常用的
+路径上出现，包体上看不出来、T7 也测不到（T7 直接调 C++，不走 `make` / 打包脚本）。
+
+| 缺口 | 复现（改前） | 现象 |
+| --- | --- | --- |
+| Makefile 写回 `.versions` 用 `>` | `make package ONLY=media COMP_VERSIONS="media=1.00.02"` | `.versions` 被**整份覆盖成只剩 `media=1.00.02`**，`comm` / `upgrade` 两行消失；下一次不传 `COMP_VERSIONS` 的打包 → 另两个组件的 `component_version` 静默缺失 → 设备侧判重失效（退化成每次重下） |
+| `build_packages.sh --component-versions` 把「未提到」当「没版本」 | `--only media --component-versions media=1.00.02` | `component_version_of comm/upgrade` 返回空 → `manifest.py` 跳过写字段 → 同一个失效；`full` 包的 `components{}` 也只写一项 |
+
+**修法**
+
+| 位置 | 改动 |
+| --- | --- |
+| `Makefile::package` | 写回改为 **awk 合并**：已在文件里的键就地改值、未提到的键原样保留、新键追加到末尾（临时文件 + `mv`，不留半截文件） |
+| `build_packages.sh` | `--component-versions` 只给部分组件时，其余**按 `.versions` 补齐**（命令行优先），并打一行 `组件版本：命令行未提到的按 .versions 补齐（…）` |
+| `Makefile` 注释 / `make help` / `build_packages.sh --help` | 都改成「只写要改的那一个；写回是合并」 |
+
+**验证（真实执行）**
+
+| 步骤 | 结果 |
+| --- | --- |
+| `bash -n src/upgrade/toolkit/build_packages.sh` | OK |
+| `cp .versions /tmp/versions.bak` 后 `make package ONLY=media COMP_VERSIONS="media=1.00.02"` | rc=0；日志 `组件版本 = media=1.00.02,comm=1.00.00,upgrade=1.00.01（来源 --component-versions）` ← **补齐生效** |
+| 同上之后的 `.versions` | `media=1.00.02` / `comm=1.00.00` / `upgrade=1.00.01` —— **三行齐全**，两行保留 ← **合并生效**（改前会只剩一行） |
+| 包内 `manifest.json` | `kind=component`、`component=media`、**`component_version=1.00.02`**、`abi_stamp=77e91a1b…`、`requires=[{comm,4d8cd78c…},{upgrade,f81f7c93…}]` |
+| 包内 `version.json` | `{"component":"media","version":"1.00.02","release":"1.00.00.20261204.205018","git_commit":"7ec5320","installed_at":"…"}` |
+| `make package ONLY=media`（不传 `COMP_VERSIONS`） | `组件版本 = media=1.00.00,comm=1.00.00,upgrade=1.00.01（来自 .versions）`，rc=0 |
+| 复原 `.versions` | 已 `cp /tmp/versions.bak .versions` → 回到 `media=1.00.00`（测试值未污染工作树） |
+| `git diff --check` | OK |
+
+**口径**：日志 `/tmp/pkg_merge.log`（合并+补齐的那次打包）、`/tmp/fix2.log`（`.versions` 前后对照）、
+`/tmp/fix3.log`（包内 manifest / version.json）。**T7 未覆盖此路径**（它不跑 Makefile / 打包脚本），
+所以这一节的证据是打包产物 + 文件内容对照，不是单测计数。
+
+---
+
+### 5.62 L2 · 构建戳改由**编译**生成：同一份二进制反复打包，版本号必须不变（2026-12-04）
+
+**为什么改**：`BUILD_STAMP` 原先在 `make package` 那一刻 `date` 现算。于是同一份二进制（一个字节都没重编）
+每打包一次就换一个版本号 —— 「稳定版本反复打包」（重跑演练、换 base_url、补发签名）会造出 N 个
+`1.00.00.<不同戳>`，设备侧判重全部失效，每次都当新版本重装 8.4 MB。用户诉求：**戳跟着编译走**。
+
+**改动**
+
+| 位置 | 改动 |
+| --- | --- |
+| `Makefile` | 新增 `STAMP_FILE ?= .build_stamp`；`BUILD_STAMP ?= $(shell cat $(STAMP_FILE))`（**递归展开**，recipe 执行时才读，拿到的是本轮 build 之后的戳；用 `:=` 会读到上一轮的旧值） |
+| `Makefile::stamp`（新 target） | 取 `out/bin/evs_*` + `out/lib/lib*.so` 中 mtime 最新者：**比戳新或戳不存在 → 写当前时间**；否则保持原值并打印「产物未变，构建戳保持」 |
+| `build` / `media` / `comm` / `upgrade` / `proc` | 编译完各自调一次 `stamp`（单进程编译也必须刷，否则「只编 media + 打包」会出现二进制变了但版本号没变 → 设备误判重） |
+| `package` | 改成 `package: build`（增量编译）；recipe 开头戳为空直接报错（正常路径由 `stamp` 补齐） |
+| `make info` / `make help` | 各加 `BUILD_STAMP` 一行 + 语义说明 |
+| `.gitignore` | 加 `/.build_stamp`（本机状态，跨机器复制反而错配） |
+
+**验证（真实执行，日志在 `/tmp`）**
+
+| 场景 | 命令 | 结果 |
+| --- | --- | --- |
+| 无戳 → 首编刷新 | `rm -f .build_stamp && make` | `stamp: 构建戳已刷新 → 20261204.210618（依据 out/bin/evs_upgrade）` |
+| 空跑 make 不刷新 | 紧接着再 `make` | `stamp: 产物未变，构建戳保持 20261204.210618` |
+| **同一二进制打两次包** | `make package ONLY=media` ×2（隔 3 s） | **两次都是 `1.00.00.20261204.210618`**，`dist/` 只多出一个同名目录（第二次原地覆盖） |
+| 真编译 → 戳变 | `touch src/main/media/media_service.cpp && make` | 重编 `evs_media` → `stamp: 构建戳已刷新 → 20261204.210908（依据 out/bin/evs_media）` |
+| 再打包 → 用新戳 | `make package ONLY=media` | `1.00.00.20261204.210908` |
+| `make info` / `make help` | — | `BUILD_STAMP = 20261204.210908（来自 .build_stamp：编译时生成，纯打包不刷新）`；help 里三条说明正确渲染 |
+| `git diff --check` / `.build_stamp` 是否入库 | — | OK / 未出现在 `git status`（已忽略） |
+
+**语义与边界（记清楚，避免以后把它改回去）**
+
+- 戳 = 「这一批二进制」的身份 → 编译变则变，纯打包不变。
+- 想让「只改配置 / 只重发」也出新版本：显式升语义版本 `make package VERSION=1.00.01`（不靠戳）。
+- `make package` 现在会先跑一次增量编译（无改动约 2–4 s）：这是保证「包里的二进制 = 戳对应的二进制」的唯一办法。
+- `--skip-layout` 复用旧 stage 时，`version.json` 里的 `release` 仍来自 `--version`（即当前戳），不会串版本。
+
+**副作用检查**：`run_t7_upgrade.sh` / `run_upgrade.sh` 都不引用 `BUILD_STAMP` 或写死 `dist/` 目录名（grep 为空），
+T7 不受影响（本轮未重跑，因为改的是 Makefile 薄包装，不涉及 C++/脚本逻辑）。
+
+---
 
 
 

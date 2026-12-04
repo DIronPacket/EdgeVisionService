@@ -1,0 +1,17 @@
+# 生成的产物（不进仓库）
+#
+# payloads/dist/    ← 升级包本体（含二进制，几十 MB）
+# payloads/stage/   ← build_packages.sh 铺的临时 install_root
+# payloads/sandbox/ ← run_upgrade.sh 的隔离演练目录（install_root + data_root + 日志）
+# payloads/keys/    ← 演示密钥（私钥绝不入库）
+payloads/dist/
+payloads/stage/
+payloads/sandbox/
+payloads/keys/
+# 两个脚本加 --build 时的构建日志（只在显式补编时生成）
+payloads/build.log
+
+# 万一有人手工解包在目录里
+*.tar.gz
+*.tar.xz
+*.sig

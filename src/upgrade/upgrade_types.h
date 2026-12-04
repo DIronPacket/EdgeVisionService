@@ -47,6 +47,12 @@ enum class ErrorCode {
   kRecovery,    // E_RECOVERY
   kConfig,      // E_CONFIG
   kNotImpl,     // E_NOTIMPL（骨架期临时码，P2 删除）
+  // 2026-12-04（M3）追加：依赖闭包不完整 —— 新 release 里某个自研库的 DT_NEEDED
+  // 在「新闭包 ∪ 平台基线库」里找不到。与 kAbi 的区别：
+  //   kAbi  = 组件间**接口契约**对不上（abi_stamp 不等），文件其实都在；
+  //   kDeps = **文件就不在**（打包漏了库 / 组件闭包算漏了 / 平台库目录配错）。
+  // 分开报的原因：前者要重新出包，后者先修部署配置就能好，处置路径完全不同。
+  kDeps,        // E_DEPS
 };
 
 const char *ToString(Phase phase);        // "CHECKING"（日志用，大写）

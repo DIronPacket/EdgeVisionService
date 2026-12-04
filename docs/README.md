@@ -41,8 +41,8 @@ docs/
 │   ├── README.md
 │   ├── ROADMAP.md         ← 功能路线图（H.264 / RGA / OSD / 录像 / 交叉编译 / OTA）
 │   ├── DESIGN_MULTI_PIPELINE.md  ← 多链路配置 + 进程级资源上提（T5/T6/T7 已按此落地）
-│   ├── DESIGN_PROCESS_SPLIT.md   ← 单进程 → 媒体/通信/升级 三进程（媒体/通信已落地，升级骨架已落地）
-│   ├── DESIGN_UPGRADE.md         ← 应用级升级 evs_upgrade（A/B + 签名清单 + 自动回滚；骨架已落地，解包/systemctl 仍是桩）
+│   ├── DESIGN_PROCESS_SPLIT.md   ← 单进程 → 媒体/通信/升级 三进程（三个进程均已落地）
+│   ├── DESIGN_UPGRADE.md         ← 应用级升级 evs_upgrade（A/B + 签名清单 + 自动回滚 + 单组件升级；解包/逐文件校验/systemctl 停起/帧率已落地，见 src/upgrade/README.md §6）
 │   ├── DESIGN_OSD.md             ← 声明式叠加节点 module_osd（五类元素 + RGA 探针结论；S0–S6 全部落地并 enable，配置外置到 config/osd.json，PiP 走 RGA 两段式，S6 参数对象热更 + 关机回写）
 │   └── DESIGN_IPC.md             ← 三进程通信：控制面 MQTT / 高频 UDP 或 shm 环 / 大块 fd 传递（设计稿，未落代码）
 │

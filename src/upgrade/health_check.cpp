@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include <fcntl.h>
 #include <netdb.h>
@@ -13,9 +14,31 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <json.hpp>
+
+#include "proc_util.h"  // RunProcess（ffprobe 子进程）
+
 namespace evs {
 namespace upgrade {
 namespace {
+
+// 子进程输出压成一行短文本：它会进升级上报的 message 字段，
+// 原样整块塞进去会把 MQTT 报文撑大、也没人读。
+std::string TrimForReport(const std::string &s, size_t max_len = 200) {
+  std::string t;
+  t.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    t += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+  }
+  size_t b = 0;
+  while (b < t.size() && t[b] == ' ') ++b;
+  size_t e = t.size();
+  while (e > b && t[e - 1] == ' ') --e;
+  t = t.substr(b, e - b);
+  if (t.size() > max_len) t = t.substr(0, max_len) + "…";
+  return t;
+}
 
 bool StartsWithNoCase(const std::string &s, const char *prefix) {
   const size_t n = std::strlen(prefix);
@@ -133,14 +156,102 @@ HealthResult HealthChecker::CheckPort(int timeout_sec) const {
   return r;
 }
 
+// 判据 2/3：首帧 + 帧率（§7.1）。
+//
+// 做法：拉 <probe_timeout_sec> 秒的 RTSP，用 ffprobe 数实际解出的视频帧数，
+// fps = 帧数 / 秒数。三条判据里这是最"重"的一条，但它才是唯一能发现
+// 「进程活着、端口开着、但解码/送流全废」的手段 —— 端口探活做不到这件事。
+//
+// 为什么用 -count_frames 而不是读流里的 avg_frame_rate：后者是 SDP 里的**声明值**，
+// 编码器挂死时它照样报 25，属于"报喜不报忧"的指标。
 HealthResult HealthChecker::CheckFps() const {
   HealthResult r;
-  r.detail =
-      "首帧/帧率探测尚未实现（骨架）：P3 用 ffprobe 子进程按 health.min_fps=" +
-      std::to_string(cfg_.min_fps) + " 判定，probe_timeout_sec=" +
-      std::to_string(cfg_.probe_timeout_sec) +
-      "；板端 ffprobe 在 3rdparty/rk3588/ffmpeg/bin/ 下（不在 PATH），"
-      "health.ffprobe_path 必须写绝对路径";
+  std::string host;
+  int port = 0;
+  std::string path;
+  if (!ParseRtspUrl(cfg_.rtsp_url, &host, &port, &path)) {
+    r.detail = "health.rtsp_url 非法（需要 rtsp://host[:port]/path）: '" +
+               cfg_.rtsp_url + "'";
+    return r;
+  }
+
+  std::string ffprobe = cfg_.ffprobe_path;
+  if (ffprobe.empty()) ffprobe = FindInPath("ffprobe");
+  if (ffprobe.empty()) {
+    r.detail =
+        "找不到 ffprobe：health.ffprobe_path 必须写绝对路径"
+        "（板端 ffprobe 在 3rdparty/<平台>/ffmpeg/bin/ 下，不在 PATH 里）";
+    return r;
+  }
+  if (!IsExecutable(ffprobe)) {
+    r.detail = "ffprobe 不可执行: " + ffprobe;
+    return r;
+  }
+
+  const int secs = cfg_.probe_timeout_sec > 0 ? cfg_.probe_timeout_sec : 10;
+  std::vector<std::string> argv;
+  argv.push_back(ffprobe);
+  argv.push_back("-v");
+  argv.push_back("error");
+  // 强制 TCP：UDP 在丢包链路上会"看起来能连上但一帧都收全"
+  argv.push_back("-rtsp_transport");
+  argv.push_back("tcp");
+  argv.push_back("-select_streams");
+  argv.push_back("v:0");
+  argv.push_back("-count_frames");
+  argv.push_back("-show_entries");
+  argv.push_back("stream=nb_read_frames");
+  argv.push_back("-of");
+  argv.push_back("json");
+  argv.push_back("-read_intervals");
+  argv.push_back("%+" + std::to_string(secs));
+  argv.push_back(cfg_.rtsp_url);
+
+  const ProcResult p = RunProcess(argv, (secs + 5) * 1000);
+
+  long long frames = -1;
+  if (!p.out.empty()) {
+    try {
+      const nlohmann::json j = nlohmann::json::parse(p.out);
+      if (j.contains("streams") && j["streams"].is_array() &&
+          !j["streams"].empty()) {
+        const nlohmann::json &s = j["streams"][0];
+        if (s.contains("nb_read_frames")) {
+          if (s["nb_read_frames"].is_string()) {
+            frames = std::atoll(s["nb_read_frames"].get<std::string>().c_str());
+          } else if (s["nb_read_frames"].is_number_integer()) {
+            frames = s["nb_read_frames"].get<long long>();
+          }
+        }
+      }
+    } catch (const std::exception &) {
+      frames = -1;  // 落到下面的文本兜底
+    }
+  }
+
+  if (frames < 0) {
+    // ffprobe 版本不同时 json 字段可能缺失；退化为在原始输出里找 nb_read_frames=
+    const size_t pos = p.out.find("nb_read_frames=");
+    if (pos != std::string::npos) {
+      frames = std::atoll(p.out.c_str() + pos + std::strlen("nb_read_frames="));
+    }
+  }
+
+  if (frames < 0) {
+    r.detail = "ffprobe 没能给出 nb_read_frames（exit=" +
+               std::to_string(p.exit_code) +
+               (p.timed_out ? "，超时被终止" : "") + "）: " + TrimForReport(p.out);
+    return r;
+  }
+
+  const double fps = static_cast<double>(frames) / static_cast<double>(secs);
+  r.fps = static_cast<int>(fps + 0.5);
+  r.ok = (r.fps >= cfg_.min_fps);
+  r.detail = std::string(r.ok ? "帧率达标" : "帧率不足") + "：" +
+             std::to_string(frames) + " 帧 / " + std::to_string(secs) +
+             " 秒 = " + std::to_string(r.fps) + " fps（下限 " +
+             std::to_string(cfg_.min_fps) + "）";
+  if (!p.out.empty() && !r.ok) r.detail += "；stderr: " + TrimForReport(p.out);
   return r;
 }
 

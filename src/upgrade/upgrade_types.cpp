@@ -35,7 +35,7 @@ const char *const kErrorCodeNames[] = {
     "E_NET",       "E_HTTP",   "E_HASH",     "E_SIG",      "E_SCHEMA",
     "E_HW",        "E_ABI",    "E_DOWNGRADE", "E_MIN_FROM", "E_SPACE",
     "E_APPLY",     "E_HEALTH", "E_ROLLBACK", "E_BUSY",     "E_RECOVERY",
-    "E_CONFIG",    "E_NOTIMPL",
+    "E_CONFIG",    "E_NOTIMPL", "E_DEPS",
 };
 
 const size_t kPhaseNameCount = sizeof(kPhaseNames) / sizeof(kPhaseNames[0]);

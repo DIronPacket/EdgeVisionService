@@ -3,9 +3,9 @@
 > **状态：部分落地（2026-11-14）**。
 > 1. **共享通信库已落地**：`src/comm/` → `libcomm_api.so`（`CommBase` 抽象基类 + `UdpComm`/`MqttComm` + 全局单例 `CommManager`）。位置与本文原计划的 `src/common/comm/` 不同，接口以代码为准（[../../src/comm/README.md](../../src/comm/README.md)）。
 > 2. **媒体 / 通信两个进程入口已拆**：`src/main/media/` → `evs_media`、`src/main/comm/` → `evs_comm`。**不按本文 §2 放在 `src/media/`、`src/comm/`**：`src/comm` 已被通信库占用，且约定进程代码集中在 `src/main/`。两者可分别编译（`-DEVS_PROCESS=media|comm|media,comm`、`make media` / `make comm`，不指定 = 都编）。
-> 3. **升级进程骨架已落地（2026-11-15）**：`src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`（`-DEVS_PROCESS=upgrade`、`make upgrade` / `make run-upgrade`）；清单/验签/取数/槽位/状态机已实现，解包、`systemctl`、ffprobe 帧率仍是桩（独立设计见 [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md)，验收见 [TESTLOG §5.25](../history/TESTLOG.md)）。
+> 3. **升级进程已落地（2026-11-15 骨架 → 2026-12-04 运行时 M0–M3）**：`src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`（`-DEVS_PROCESS=upgrade`、`make upgrade` / `make run-upgrade`）；清单/验签/取数/槽位/状态机已实现，**解包/逐文件校验/晋升/清理/多服务停起/ffprobe 帧率/单组件升级（`abi_stamp` 门禁 + `E_DEPS` 闭包）也已补齐**，源码内无 `E_NOTIMPL` 桩（独立设计见 [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md)，验收见 [TESTLOG §5.25](../history/TESTLOG.md) / §5.52 / §5.60）。
 > 4. **仍未做**：`evs_comm` 拉起并守护 broker、消息编解码 / 命令路由 / 心跳超时判定、媒体进程真正收发 `media/report/*` 与 `media/cmd`、跨进程联调。
-> 最后更新：2026-11-15；适用分支：`rk3588`；代码校准点：`422b2c4`（+ 工作树：通信层 + 进程拆分 + 升级骨架）。
+> 最后更新：2026-12-04；适用分支：`rk3588`；代码校准点：`422b2c4`（+ 工作树：通信层 + 进程拆分 + 升级运行时 M0–M3）。
 > 相关文档：[ARCHITECTURE.md](../ARCHITECTURE.md)（当前单进程架构）· [ROADMAP.md](ROADMAP.md)（功能路线与 OTA）· [STATUS.md](../STATUS.md)（完成度与问题）· [TESTLOG.md](../history/TESTLOG.md)（验证记录）· [HANDOFF.md](../HANDOFF.md)（接手规范）
 
 ## 1. 背景与目标
@@ -154,7 +154,7 @@ target_link_libraries(media_domain INTERFACE pipeline_api platform_api)
 | --- | --- | --- | --- | --- | --- |
 | 媒体处理 | `src/media/` → **`src/main/media/`** | `evs_media`（+ 兼容壳 `EdgeVisionService`） | `config/node.json` | common + comm + pipeline + platform | 采集/编码/推流；收 `media/cmd`（**2026-12-03 已接**：`media_command_bridge` → `OsdNode::hot_*` → 回执 `/rpy`，`seq=0` 不回执）；发 `media/report/*`（**仍未接**） |
 | 通信服务 | `src/comm/` → **`src/main/comm/`**（`src/comm/` 是库 `comm_api`） | `evs_comm` | `config/comm.json` | common + comm | 命令路由、状态汇聚、心跳超时判定；broker 拉起/守护**尚未实现** |
-| 升级服务 | `src/upgrade/`（库）→ **`src/upgrade/` + `src/main/upgrade/`（骨架已落地 2026-11-15）** | `evs_upgrade` | `config/upgrade.json` | common + comm + upgrade | 收 `upgrade/cmd/*`、上报 `upgrade/evt/*`、版本/包校验与切换（解包/切换/健康检查仍是桩） |
+| 升级服务 | `src/upgrade/`（库）→ **`src/upgrade/` + `src/main/upgrade/`（骨架 2026-11-15 → 运行时 M0–M3 2026-12-04）** | `evs_upgrade` | `config/upgrade.json` | common + comm + upgrade | 收 `upgrade/cmd/*`、上报 `upgrade/evt/*`、版本/包校验与切换（解包/逐文件校验/原子晋升/多服务停起/健康检查/单组件升级**均已实现**） |
 
 ### 4.1 关于 broker 位置（重要事实）
 

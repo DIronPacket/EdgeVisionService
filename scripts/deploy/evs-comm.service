@@ -25,11 +25,12 @@ StartLimitBurst=10
 [Service]
 Type=simple
 User=@@EVS_USER@@
-WorkingDirectory=@@EVS_ROOT@@/out
+WorkingDirectory=@@EVS_APP@@
 Environment=EVS_CRASH_DIR=@@EVS_DATA@@/crash
-Environment=LD_LIBRARY_PATH=@@EVS_ROOT@@/out/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
+# 组件闭包：comm 只带自己的 .so（comm_api + common_api），升级换 current/comm 即生效
+Environment=LD_LIBRARY_PATH=@@EVS_APP@@/current/comm/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
 LimitCORE=infinity
-ExecStart=@@EVS_ROOT@@/out/bin/evs_comm @@EVS_ROOT@@/config/comm.json
+ExecStart=@@EVS_APP@@/current/comm/bin/evs_comm @@EVS_ROOT@@/config/comm.json
 KillSignal=SIGTERM
 TimeoutStopSec=10
 # 通信进程挂了就重连是本职：一直拉起（配合 StartLimit 防止死循环打爆日志）

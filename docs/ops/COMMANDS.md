@@ -11,6 +11,7 @@
 
 - [0. 三条通用套路（先读这段，后面的命令都靠它读结果）](#0-三条通用套路先读这段后面的命令都靠它读结果)
 - [1. 构建](#1-构建)
+- [1.2 打包发版（版本号 = 语义版本 + 编译戳）](#12-打包发版版本号--语义版本--编译戳)
 - [2. 运行程序与优雅退出](#2-运行程序与优雅退出)
 - [3. 看内存（进程级 / 堆级 / 泄漏）](#3-看内存进程级--堆级--泄漏)
 - [4. 临时探针：写文件、编译、运行（不污染仓库）](#4-临时探针写文件编译运行不污染仓库)
@@ -22,6 +23,7 @@
 - [10. 一屏自检（复制粘贴）](#10-一屏自检复制粘贴)
 - [11. 崩溃现场：报告 / core / 符号化](#11-崩溃现场报告--core--符号化)
 - [12. 部署 / 开机自启（systemd）](#12-部署--开机自启systemd)
+- [12.6 远程下发升级命令（MQTT）](#126-远程下发升级命令mqtt-命令通道)
 - [13. 终端：单终端纪律 + 关掉多余的集成终端](#13-终端单终端纪律--关掉多余的集成终端)
 
 ## 0. 三条通用套路（先读这段，后面的命令都靠它读结果）
@@ -146,6 +148,36 @@ error: use of deleted function 'FrameBuffer::FrameBuffer(const FrameBuffer&)'
 src/common/frame_buffer.h:27:3: note: declared here
 error: use of deleted function 'FrameBuffer& FrameBuffer::operator=(const FrameBuffer&)'
 ```
+
+---
+
+### 1.2 打包发版（版本号 = 语义版本 + **编译戳**）
+
+```bash
+make info                                # 先看：当前 EVS_PROCESS / 语义版本 / 构建戳
+rm -f .build_stamp && make               # 强制刷新构建戳（下次打包换新版本号）
+make package ONLY=media                  # 只打 media 组件包（内部先做增量构建，再打包）
+make package VERSION=1.00.01             # 只改配置也要「新版本」时用：手工抬语义版本
+make package ONLY=comm COMP_VERSIONS="comm=1.00.02"   # 改单个组件的版本号（合并写回 .versions）
+cat .build_stamp .versions               # 戳（YYYYMMDD.HHMMSS）/ 组件版本（每行一个）
+```
+
+**版本号怎么来的**：`<语义版本>` + `.` + `<构建戳>`，如 `1.00.00.20261204.210618`。
+语义版本在 `.version`（人工），构建戳在 `.build_stamp`（**机器、编译时生成**）。
+
+**构建戳的刷新规则（2026-12-04 起）**：`make` 的 `stamp` target 比较 `out/bin/evs_*` 与 `out/lib/lib*.so`
+的 mtime 与 `.build_stamp` —— **只有产物比戳新（或戳文件不存在）才刷新**。
+所以：
+
+- 真重编过 → 戳变 → 版本号变（设备侧认得出是新包）；
+- 一行代码没改、只是重新打包 → **戳不变 → 版本号不变** → 设备侧 `cmp==0` 判重命中，不重复下载/切链。
+
+**为什么必须这样**：戳如果按「打包时刻」生成，那么同一份二进制每次打包都得到一个新版本号，
+设备侧的「同版本就跳过」永远不可能命中 —— 重发一次包就白装一遍（每次 8.4 MB + 切链 + 重启三进程）。
+见 `src/upgrade/README.md` §7.11、BUG_CASES §2.36、INTERVIEW §4.44。
+
+**注意**：`make package` 现在 **先做一次增量构建**（`package: build`，无改动约 2–4 s），
+目的就是保证「打进去的二进制」与「戳」是同一批产物；戳为空时直接报错，不会产出无法判重的包。
 
 ---
 
@@ -596,8 +628,8 @@ bash scripts/tests/run_t5_builder.sh     | tail -3   # 拓扑/装配校验，期
 bash scripts/tests/run_t3_node_json.sh   | tail -3   # config/node.json 结构，期望 passes=116 fails=0 skips=0
 bash scripts/tests/run_t2_node_config.sh | tail -3   # v1 解析 / v0 适配，期望 ALL PASS (fails=0)
 bash scripts/tests/run_t6_comm.sh        | tail -3   # 通信层：CommManager / UDP 回环 / MQTT 回环，期望「全部通过（fail=0）」
-bash scripts/tests/run_t7_upgrade.sh     | tail -3   # 升级库 146 单元 + 13 CLI，期望 ALL PASS
-bash scripts/tests/run_t8_deps.sh        | tail -3   # 依赖守卫（库边界）：期望 PASS=13 FAIL=0、末行 T8 DEPS: ALL PASS
+bash scripts/tests/run_t7_upgrade.sh     | tail -3   # 升级库 + CLI 共 264 项，期望 ALL PASS
+bash scripts/tests/run_t8_deps.sh        | tail -3   # 依赖守卫（库边界）：期望 PASS=17 FAIL=0、末行 T8 DEPS: ALL PASS
 bash scripts/tests/run_t9_osd.sh         | tail -3   # 叠加节点 OSD：期望 256 项 PASS / 0 FAIL、末行 T9 OSD: ALL PASS
 bash scripts/tests/run_t1_zlm_rtsp_key.sh | tail -3  # ZLM RTSP key 校验（涉及外部服务，按需跑）
 ```
@@ -896,8 +928,21 @@ out/archive/core.EdgeVisionService.75879.1794659287.sig3.std::this_thread::sleep
 
 ### 12.1 安装（全栈：broker + 三进程，一条命令，需要 root）
 
+> **★ 两步走（2026-12-04 起）**：unit 的 `ExecStart` 指向
+> `<install-root>/current/<组件>/bin/…`，所以**先 `layout` 再 `install`**。
+> 只跑 `install` 会得到"能装但不能启动"的单元（上一节 `[deploy][WARN]` 会提示
+> `current` 不存在）。`layout` 还会把 `previous` 预置成与 `current` 相同 ——
+> 这是**第一次升级的回滚点**。
+
 ```bash
-# 在仓库根执行。install.sh 负责：渲染 @@占位符@@ → 拷 6 个 unit → daemon-reload → enable → 启动（broker 最先）
+# ① 组件闭包布局（把 out/ 产物装成 releases/<ver>/{media,comm,upgrade}/{bin,lib}
+#    + current/previous 指针）。不需要 root 也能先看计划：
+scripts/deploy/install.sh layout --dry-run
+sudo scripts/deploy/install.sh layout                       # 默认 /opt/edgevision
+sudo scripts/deploy/install.sh layout --version 1.4.2       # 指定版本（默认取最近 git tag，退化为 0.1.0）
+sudo scripts/deploy/install.sh layout --install-root /tmp/evs_layout   # 装到别处（不需要 root）
+
+# ② 渲染 @@占位符@@ → 拷 6 个 unit → daemon-reload → enable → 启动（broker 最先）
 sudo scripts/deploy/install.sh install
 
 # 不碰系统、只看渲染结果与 unit 语法（不需要 root，适合 CI / 改完 unit 先自检）
@@ -909,9 +954,34 @@ sudo scripts/deploy/install.sh install --only broker,media,comm
 # 只 enable 不启动（等维护窗口再起）
 sudo scripts/deploy/install.sh install --no-start
 
-# 换部署根 / 运行用户 / 数据目录
-sudo scripts/deploy/install.sh install --root /opt/evs --user evs --data-dir /data/evs
+# 换源码根 / 闭包根 / 运行用户 / 数据目录
+sudo scripts/deploy/install.sh install --root /opt/evs --install-root /opt/edgevision --user evs --data-dir /data/edgevision
 ```
+
+### 12.1.1 发布侧给组件算 ABI 戳（M3）
+
+`layout` 会自动对每个组件调一次，结果是 `<release>/<组件>/abi.json`（单组件升级时设备侧
+`E_ABI` 门禁比的就是它）。手工核对 / 只换一个组件时要单独跑：
+
+```bash
+# 算出戳并写 <组件目录>/abi.json；stdout 最后一行是戳（可直接塞进清单的 abi_stamp）
+out/bin/evs_upgrade --gen-abi-stamp=/opt/edgevision/releases/1.4.2/comm \
+    --component=comm --proto-ver=0 --headers=src/comm/protocol
+
+# 看结果（非 ELF 文件会被计入 non_elf，>0 表示戳不可信）
+cat /opt/edgevision/releases/1.4.2/comm/abi.json
+
+# 同一份内容再算一次必须同戳（跨机复现的前提）
+out/bin/evs_upgrade --gen-abi-stamp=/opt/edgevision/releases/1.4.2/comm \
+    --component=comm --proto-ver=0 --headers=src/comm/protocol | tail -1
+
+# 失败路径：目录不存在 → rc=2，不会假成功
+out/bin/evs_upgrade --gen-abi-stamp=/tmp/nope --component=comm; echo "rc=$?"
+```
+
+> `--gen-abi-stamp` 是**唯一不读配置文件**的动作（发布机 / CI 也能跑）。
+> 公开头目录故意由 `install.sh::component_abi_inputs()` 显式列出，**不要**图省事扫整个 `src/`
+> —— 一次无关注释改动就会改掉戳，设备侧于是把一次正常升级判成 `E_ABI`。
 
 装完是 **6 个单元**（`evs.target` 是聚合入口，开机只 enable 它）：
 
@@ -1014,6 +1084,74 @@ sudo cp scripts/deploy/evs-edgevision.service /etc/systemd/system/   # 老的单
 | `~/.bashrc` / `profile` | 只对登录 shell 生效，无人登录就不启动 |
 
 临时手工调试用 `make run-media` / `make run-comm` / `make run-upgrade`（§2.2），要三进程服务化就按 §12.1。
+
+### 12.6 远程下发升级命令（MQTT 命令通道）
+
+`evs_upgrade` 常驻时**自己**建一条 MQTT 通道订阅 `evs/v1/upgrade/cmd/#`（不依赖 `evs_comm` 存活，
+见 `DESIGN_UPGRADE.md` §9.4），所以"远程升级" = 往 broker 发一条 JSON 命令，**不用登板子敲 CLI**。
+
+**前提（缺一条就失败，括号里是报出来的码）**：
+
+| 前提 | 怎么查 |
+| --- | --- |
+| 已经 `layout` + `install`（`current`/`previous` 存在） | `readlink /opt/edgevision/current`（不存在 → `E_APPLY`） |
+| broker 在听、外部主机连得上 | `ss -lntp \| grep ':1883 '` 必须是 `0.0.0.0:1883`（见 `config/mosquitto.conf`） |
+| `source.base_url` 下有 `manifest.json` / `manifest.sig` / `evs-app-<ver>-<hw>.tar.gz` | `curl -I <base_url>/manifest.json`（不通 → `E_NET` / `E_HTTP`） |
+| 公钥已就位且与发布私钥配对 | `config/upgrade.json` 的 `verify.public_key`（不配 → `E_SIG`） |
+| 清单 `target.hw`/`abi` 与本机一致 | `config/upgrade.json` 的 `target`（不符 → `E_HW` / `E_ABI`） |
+
+**发布侧三步**（签名口径照抄 `DESIGN_UPGRADE.md` §5.4，`-rawin` 直接签 `manifest.json` 原始字节，
+**不要**自己再套一层 `sha256`，否则设备侧必然 `E_SIG`）：
+
+```bash
+cd /path/to/publish/rk3588                       # = config 里的 source.base_url
+tar czf evs-app-1.4.2-rk3588.tar.gz -C <payload根> .   # 包体（bin/lib 或 <组件>/{bin,lib}）
+SHA=$(sha256sum evs-app-1.4.2-rk3588.tar.gz | cut -d' ' -f1)
+SIZE=$(stat -c %s evs-app-1.4.2-rk3588.tar.gz)   # ★ size_bytes/payload_sha256 算的是**这个下载到的文件**
+# 写 manifest.json（schema/version/git_commit/built_at/target{}/payload_sha256/size_bytes/files[]）
+openssl pkeyutl -sign -inkey ota_ed25519.pem -rawin -in manifest.json -out manifest.sig
+```
+
+**设备侧：订阅事件 + 发命令**（板上执行；远端主机把 `-h 127.0.0.1` 换成板子 IP 即可）：
+
+```bash
+# ① 盯事件（progress/done/failed 三条子主题，DESIGN §9.1）
+./install/rk3588/bin/mosquitto_sub -h 127.0.0.1 -p 1883 -v -t 'evs/v1/upgrade/evt/#'
+
+# ② 查新（只读：拉清单 + 验签 + 比版本/硬件/ABI，不下载不切链）；
+#    结果看 evt/done：{"result":"done","from":"1.4.1","to":"1.4.2"}；已是最新则是 {"result":"up-to-date"}
+./install/rk3588/bin/mosquitto_pub -h 127.0.0.1 -p 1883 -q 1 \
+    -t 'evs/v1/upgrade/cmd/check' -m '{"v":1,"src":"cloud","action":"check"}'
+
+# ③ 预取（只下载不切换，适合维护窗口前先占好带宽）
+./install/rk3588/bin/mosquitto_pub -h 127.0.0.1 -p 1883 -q 1 \
+    -t 'evs/v1/upgrade/cmd/download' -m '{"v":1,"src":"cloud","action":"download"}'
+
+# ④ 一条龙：下载 → 验签/验哈希 → 解包 → 晋升 → 停服 → 切链 → 起服 → 健康检查 → (不健康则回滚)
+./install/rk3588/bin/mosquitto_pub -h 127.0.0.1 -p 1883 -q 1 \
+    -t 'evs/v1/upgrade/cmd/apply' -m '{"v":1,"src":"cloud","action":"apply"}'
+
+# ⑤ 回滚（人工）
+./install/rk3588/bin/mosquitto_pub -h 127.0.0.1 -p 1883 -q 1 \
+    -t 'evs/v1/upgrade/cmd/rollback' -m '{"v":1,"src":"cloud","action":"rollback","reason":"manual"}'
+
+# ⑥ 看不到事件时的兜底：直接问进程状态（含 phase/from/to/code/上次结果）
+./out/bin/evs_upgrade config/upgrade.json --status
+```
+
+几条**实测**语义（2026-12-04，MQTT 真命令）：
+
+- payload 里带 `"action"` 优先；不带就按**主题最后一段**路由（`…/cmd/apply` → `apply`），
+  所以 `-m '{}'` 也能用。未知 action（如 `reboot`）被丢弃并记日志，不进队列。
+- 同一时刻只允许一个动作在跑：`check`/`download` 结束后会自动回到 `IDLE`
+  （**B32 修的**），所以「① check ② apply」连发是安全的；真撞上并发会收到
+  `evt/failed {"code":"E_BUSY"}`，需要强制时在 payload 里加 `"force":true`。
+- 云端**必须**以 `evt/done` / `evt/failed` 判定结果，`progress` 只表示阶段推进
+  （`downloading` 的 `percent` 现在是**真实百分比**：http(s) 源 `0…99` 单调递增、约每 200 ms 一条，
+  `100` 只在校验通过后才出现；`file://` 源仍是 `0/100` 两档。见 `src/upgrade/README.md` §7.9）。
+- 命令是 QoS1、幂等：重复下发同版本会走「已是最新」幂等分支（回 `done`，不重复切换）。
+- 健康检查失败会自动回滚并上报 `{"code":"E_HEALTH","rolled_back":true}`
+  （判据 = 进程/端口 + RTSP 首帧帧率，`health.rtsp_url` 必须指到本机可拉的流）。
 
 ---
 

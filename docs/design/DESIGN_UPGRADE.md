@@ -1,7 +1,7 @@
 # 应用级升级设计（`evs_upgrade`：A/B 目录 + 签名清单 + 自动回滚）
 
-> **状态：骨架已落地（2026-11-15）** —— `src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`，编译/运行/验收见 [TESTLOG §5.25](../history/TESTLOG.md)。检查（取清单/验签/兼容性）、下载、校验、槽位原子切换、状态持久化、事件上报已实现；**解包 / `systemctl` / ffprobe 帧率 / 旧版本清理仍是桩**（一律 `E_NOTIMPL`，不假装成功）。
-> 最后更新：2026-11-15；适用分支：`rk3588`；代码校准点：`422b2c4`（ZLM 日志级别默认 error）。
+> **状态：运行时 M0–M3 已落地（2026-11-15 骨架 → 2026-12-04 补齐 M1–M3，工作树未入库）** —— `src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`，编译/运行/验收见 [TESTLOG §5.25](../history/TESTLOG.md) / §5.52 / §5.60–§5.62。检查（取清单/验签/兼容性）、下载（真实进度 + 两种自愈）、校验、槽位原子切换、状态持久化、事件上报已实现；**解包 / 逐文件校验 / 晋升 / 旧版本清理 / 多服务停起 / ffprobe 帧率 / 单组件升级也已落地**（源码内已无 `E_NOTIMPL` 桩调用）。**仍缺**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装。
+> 最后更新：2026-12-04；适用分支：`rk3588`；代码校准点：`422b2c4`（+ 工作树：升级运行时 M0–M3）。
 > 相关文档：[ROADMAP.md](ROADMAP.md) §7.6（OTA 概览）· [DESIGN_PROCESS_SPLIT.md](DESIGN_PROCESS_SPLIT.md) §4/§5.1/§7 第 4 步（三进程拆分）· [HANDOFF.md](../HANDOFF.md) §2（红线）· [ARCHITECTURE.md](../ARCHITECTURE.md) · [TESTLOG.md](../history/TESTLOG.md)
 
 ## 1. 目标与非目标
@@ -553,7 +553,16 @@ QoS：cmd 用 **QoS 1**（至少一次，命令幂等）；evt 用 **QoS 1**（�
 | `health.min_fps` | int | 15 | 低于即判不健康 |
 | `health.stable_sec` | int | 60 | 连续健康多久才 COMMIT |
 | `rollback.boot_count_max` | int | 3 | 启动失败阈值（与 §7.2 一致） |
-| `services.media` | string | `evs-media.service` | 被升级的 unit 名（停止/启动/查询都用它） |
+| `services.media` | string | `evs-media.service` | 被升级的 unit 名（停止/启动/查询都用它；**M2 起改用 `services.units[]`**，此项只作单服务老配置的回落） |
+| `services.units[]` | array | `[]` | **启动顺序**（停服 = 逆序）；空则退化成 `services.media` 单服务（M2） |
+| `services.allowed[]` | array | `[]` | `systemctl` 白名单（第二道）；空则退化成 `units` 自身。**缺了它等于给了一个任意 unit 控制器**（M2） |
+| `services.systemctl_bin` / `tar_bin` | string | `systemctl` / `tar` | 走 `PATH` 或绝对路径（systemd 单元的 `PATH` 与交互 shell 不同）（M2） |
+| `services.stop_timeout_sec` / `start_timeout_sec` | int | 20 / 30 | 单服务超时（外圈 `+5 s` 余量给 systemd 自己先放弃）（M2） |
+| `services.restart_self` | bool | `true` | 整包 COMMIT 后是否重启自己（`--no-block`）（M2） |
+| `components[]` | array | `["media","comm","upgrade"]` | **release 里的组件全集**（M3）：组合式晋升按它逐个补齐，必须与 `install.sh layout` 拼出的目录一致；空 = 不允许组合式晋升 |
+| `own_lib_prefixes[]` | array | 内置默认表 | **哪些 `DT_NEEDED` 算自研库**（M3）：`E_DEPS` 只判这些，系统库由 rootfs 负责 |
+| `platform_lib_dirs[]` | array | `[]` | 平台基线库目录（M3，第三方 `.so` 如 `install/<hw>/lib`）；空 = 第三方库也必须进 release 内 `lib/` |
+| `abi.require_stamp` | bool | `false` | 缺 `abi.json` 是否算失败（M3）：产线建议 `true`，**存量布局还没有 `abi.json`，打开即被拒** → 先重新 `layout` |
 | `target.hw` | string | `rk3588` | **本机期望值**：清单 `target.hw` 与它不等即 `E_HW`（防止下发别的板型包） |
 | `target.abi` | string | `glibc-2.35` | 本机期望 ABI；**配空字符串 = 不校验**（只在开发机调试时这么用） |
 | `source.curl_bin` | string | `curl` | 方案 A 用的可执行名/绝对路径（精简镜像里可能不在 `PATH`） |
@@ -691,6 +700,91 @@ LimitCORE=infinity
 
 依赖关系：`P0 → P1 → P2 → P3 → P4 → P5` 严格串行（每阶段都依赖前一阶段的产物）。若人力 >1，可把 P1 的单测与 P2 的 fetcher 并行。
 
+### 12.1 P0–P5 与实际里程碑 M0–M3 的对应
+
+实际按「一次能验收的能力」切成 M0–M3（表里 P0–P5 是原始人日估算，两者不是一一对应）：
+
+| 里程碑 | 覆盖 | 落地状态 |
+| --- | --- | --- |
+| M0/M1 | 部署形态（组件闭包布局 + `current`/`previous` 指针）→ 让「切链接」真的生效 | ✅ 2026-12-04 |
+| M2 | 解包 / 逐文件校验 / 晋升 / 清理 / 多服务停起事务 / ffprobe 帧率 | ✅ 2026-12-04 |
+| M3 | 单组件升级（硬链接组合 release）+ `abi_stamp` ABI 门禁 + `E_DEPS` 闭包检查 | ✅ 2026-12-04 |
+
+### 12.2 M0–M2（过程细节的唯一真源）
+
+见 `docs/history/WORKLOG.md` 2026-12-04「M0–M2」条 + TESTLOG §5.51；本节不重复。
+
+### 12.3 M3：单组件升级 + 两道门禁（2026-12-04 已落地）
+
+**要解决的问题**：整包升级要一次换三个组件（连 8 MB 的 media 一起下发、一起停起）。现场真想做的
+是「只换 comm」。但单组件升级把 ABI 兼容问题暴露出来：新 comm 起得来，老 media 第一次调用新符号才
+`-ENOSYS`，或两边协议号对不上 —— 表现成「**升级成功但不出图**」，事后极难定位（升级流程自己报 done）。
+
+**① 组合式 release（不复制、不复制符号链接，用硬链接）**
+
+```
+releases/1.0.1/comm/   ← .staging/1.0.1 整目录 rename（本组件来自包）
+releases/1.0.1/media/  ← releases/1.0.0/media 递归硬链接（未变组件）
+releases/1.0.1/upgrade/← 同上
+releases/1.0.1/version.json  ← 每组件来源：package / hardlink / absent
+```
+
+- 为什么硬链接而不是复制：同 inode 省掉整个未变组件的空间，且**删掉旧版本不会让新版本悬空**；
+- 为什么不是符号链接：`releases/1.0.1/media → ../1.0.0/media` 在 `PruneOldReleases` 删掉 1.0.0 后就断了，
+  而回滚/清理正是升级流程自己会做的事；
+- 代价：**release 目录必须视为只读**（改文件内容会同时改掉另一个版本）→ 这一层只允许 rename/link/unlink。
+  同一约束也适用于 `abi.json`：它跟着组件目录被硬链接，不需要额外版本映射表。
+- 首装（无 previous）只允许单组件系统；多组件时一律拒（`E_APPLY`），否则组出来的 release 缺组件。
+
+**② 两道门禁**（都在**切链之前**判，判失败 = 现网继续跑旧版）
+
+| 门禁 | 判据 | 失败码 |
+| --- | --- | --- |
+| `CheckClosure` | release 内每个 `bin`/`lib` 的 `DT_NEEDED`，凡命中 `own_lib_prefixes`（自研库）的，必须能在 **本 release 任一 `<comp>/lib/`** 或 `platform_lib_dirs`（平台基线库）里找到 | `E_DEPS` |
+| `CheckAbiRequirements` | 清单 `requires[]` 每条 `abi_stamp` 必须等于 release 内该组件 `abi.json` 的 `stamp`；`abi.require_stamp=true` 时缺 `abi.json` 也算失败 | `E_ABI` |
+| `CheckOwnAbiStamp` | 清单 `abi_stamp`（本包所属组件）必须等于装好后的 `abi.json`；`kind=full` 跳过 | `E_ABI` |
+
+- **系统库不进判据**：`libc`/`libstdc++`/`librockchip_mpp`… 是 rootfs / 平台基线负责，缺了进程根本起不来，
+  把它算成“闭包不完整”只会制造误报。
+- **为什么不用 `dlopen` 验证闭包**：`dlopen` 会真把库映射进升级进程、跑静态构造器、与已加载同名库抢符号 ——
+  验证手段本身污染了正在跑升级的进程。
+- **为什么自己解析 ELF 而不调 `readelf`/`nm`**：板端不一定装 binutils；`nm -D` 的**输出格式**随版本漂移，
+  而它是哈希输入（格式一变，同一个二进制算出两个戳 → “ABI 没变却被判不兼容”，比不检查更难查）。
+
+**③ ABI 戳 `abi_stamp`**
+
+```
+stamp = sha256(component | proto_ver | libs | non_elf | exports_sha256 | headers_sha256)
+exports_sha256 = sha256(按名排序去重后的 .dynsym GLOBAL/WEAK 符号，逐行)
+headers_sha256 = sha256(公开头目录递归 *.h/*.hpp，按相对路径排序后的内容)；无头 = 空输入哈希
+```
+
+- 为什么把**公开头**也算进来：只比导出符号会漏掉「结构体加字段 / 枚举重排但符号名没变」这类 ABI 破坏。
+- `non_elf > 0` 表示有文件解析失败（脚本冒充 `.so`）→ 戳不可信，发布侧应视为错误而不是忽略。
+- 存放位置固定 `<组件目录>/abi.json`；生成方式 `evs_upgrade --gen-abi-stamp=<组件目录>`（`install.sh layout`
+  自动调），设备侧只读不算。
+- `abi.json` 里还带一个 `version`（**组件自己的**版本号，2026-12-04），但它**不参与**上面那个
+  `sha256(...)`：版本号答的是「这批代码**叫什么**」，戳答的是「这批代码**导出了什么**」。
+  算进哈希会出现「只改了版本号，ABI 门禁突然说 media 不匹配」的荒谬故障（`abi_stamp.h` 的注释）。
+
+**④ 配置与清单**
+
+- `config/upgrade.json`：`components[]`（release 里的组件全集，必须与 `install.sh layout` 拼出的目录一致）、
+  `own_lib_prefixes[]`（哪些 `DT_NEEDED` 算自研库）、`platform_lib_dirs[]`、`abi.require_stamp`。
+- 清单（§5）：`kind`（`full`/`component`，缺省 `full`）、`component`、`component_version`、`proto_ver`、
+  `abi_stamp`、`requires[]{component, abi_stamp}`。老清单不带这些字段 → 行为与 M2 完全一致。
+  ★ `component_version` 是**每个进程自己的版本号**（3~5 段纯数字，**不带构建戳**），设备侧
+  `CheckManifest` 在整包 `cmp` **之前**用它判重：同版本 → 幂等收尾（不下载、不切链）。
+  缺失 → 跳过判重（老包兼容）。整包版本带构建戳：同一份二进制重复打包戳不变（整包能判重），
+  但只要重编过一次戳就变 —— 而「只重编 comm」时 media 一个字节没动，整包戳照样变，
+  所以**判断「这个组件改了没」只能靠 `component_version`**（§7.10 / §7.11 / TESTLOG §5.60 / §5.62 / BUG_CASES §2.36）。
+
+**⑤ 验收**：TESTLOG §5.52（T7 第 10–13 段 76 项；硬链接同 inode + 删旧版本仍可读；`E_DEPS` 指名缺库；
+`require_stamp` 两种取值；`--gen-abi-stamp` 确定性与失败码）。
+
+**⑥ 未做**：跨机戳一致性（x86 发布机算戳 / aarch64 板端验戳）未实测；`require_stamp=true` 在存量布局上的
+迁移策略未定；掉电轮转恢复未做。
+
 ## 13. 测试计划
 
 ### 13.1 用例矩阵
@@ -810,7 +904,7 @@ LimitCORE=infinity
 | 2026-11-15 | **骨架落地** | 新增 `src/upgrade/`（6 组源文件 → `libupgrade_api.so`）+ `src/main/upgrade/`（`evs_upgrade`）+ `config/upgrade.json` + `scripts/tests/{t7_upgrade.cpp,run_t7_upgrade.sh}`；`EVS_PROCESS` 支持 `upgrade`；**签名口径改为 `pkeyutl -rawin`（不预哈希）**并写进 §5.4；§10.2 补 `target.*` / `source.curl_bin` / `comm.protocol`；§11 改为「已落地」；验收 146 单元 + 13 CLI 全 PASS（TESTLOG §5.25） |
 | 2026-11-15 | **§11.4 systemd 落地（5 个 unit）** | `scripts/deploy/` 新增 `evs.target`（聚合）+ `evs-media` / `evs-comm` / `evs-upgrade` / `evs-rollback`.service + `install.sh`（渲染 `@@…@@`、`install`/`status`/`uninstall`、`--dry-run`、`systemd-analyze verify`）；`StartLimit*` 移入 `[Unit]`；`ProtectSystem=full` 首期；`OnFailure` 注释待 P4。§11.4 末尾追加「已落地差异」7 条；实测 `--dry-run` 5/5 渲染 + verify 0 告警、**未实装**（TESTLOG §5.26） |
 
-> 骨架已落地（2026-11-15），剩余工作见 §12 的 P2–P5：解包/逐文件校验、`systemctl` 停起、ffprobe 帧率、旧版本清理、掉电轮转恢复、systemd unit 与 `OnFailure` 联调。
+> 运行时 M0–M3 已落地（2026-11-15 骨架 → 2026-12-04 补齐）：§12 的 P2–P5（解包/逐文件校验、`systemctl` 停起、ffprobe 帧率、旧版本清理、systemd unit）均已完成；**仍剩**掉电轮转恢复、`require_stamp` 在存量布局上的迁移、跨机 ABI 戳一致性（`OnFailure` 按设计保持注释，原因见 `scripts/deploy/README.md`）。
 
 [返回设计索引](README.md) · [返回 ROADMAP](ROADMAP.md) · [返回文档总索引](../README.md) · [接手规范](../HANDOFF.md)
 

@@ -3,6 +3,7 @@
   "_comment_target": "target.hw / target.abi 是「本机期望值」，用来拒掉别的板型或换过 rootfs 的包（§5.5）。abi 留空 = 不校验。",
   "_comment_health": "ffprobe_path 留空 = 走 PATH 查找；板端 ffprobe 在 3rdparty/rk3588/ffmpeg/bin/ 下（不在 PATH），部署时请给绝对路径。",
   "_comment_comm": "protocol=mqtt 才建通道；none = 只打印不联网（离线调试 / 冒烟）。evt 三个子主题各一条发布通道，见 §9.1。",
+  "_comment_services": "units = **启动顺序**（第一项先起）；停服按它的逆序做（comm 先于 media），任一失败自动反补。allowed 是 systemctl 白名单，空则退化为 units 自身。restart_self=true 时整包升级 COMMIT 后用 systemctl restart --no-block 重启自己（换掉的二进制下次启动生效）。",
 
   "install_root": "/opt/edgevision",
   "data_root": "/data/edgevision",
@@ -14,7 +15,7 @@
 
   "source": {
     "type": "http",
-    "base_url": "https://ota.example.com/rk3588/",
+    "base_url": "http://192.168.1.5:8090/1.0.0/full/",
     "manifest_name": "manifest.json",
     "signature_name": "manifest.sig",
     "timeout_sec": 30,
@@ -23,7 +24,7 @@
   },
 
   "verify": {
-    "public_key": "/etc/evs/ota_ed25519.pub",
+    "public_key": "/mnt/nvme/workspace/EdgeVisionService/src/upgrade/toolkit/payloads/keys/ota_ed25519.pub",
     "allow_downgrade": false
   },
 
@@ -45,7 +46,25 @@
   },
 
   "services": {
-    "media": "evs-media.service"
+    "media": "evs-media.service",
+    "units": ["evs-media.service", "evs-comm.service"],
+    "allowed": ["evs-media.service", "evs-comm.service"],
+    "systemctl_bin": "systemctl",
+    "tar_bin": "tar",
+    "stop_timeout_sec": 8,
+    "start_timeout_sec": 8,
+    "restart_self": true,
+
+    "_comment_m3": "M3（单组件升级，DESIGN_UPGRADE §12.3）：components = release 里的组件全集，组合式 release 按它逐个补齐（必须与 install.sh layout 拼出的目录一致）。own_lib_prefixes = 哪些 DT_NEEDED 算自研库（E_DEPS 只判这些；系统库由 rootfs 保证）。platform_lib_dirs = 平台基线库目录（第三方 .so 仍来自这里，不进组件闭包）。abi.require_stamp=true 时缺 abi.json 即拒（产线建议打开，存量布局先别开）。",
+    "components": ["media", "comm", "upgrade"],
+    "own_lib_prefixes": [
+      "libcapture", "libcomm_api", "libcommon_api", "libdecoder", "libencoder",
+      "libframe_pool_api", "libosd_api", "libpipeline_api", "librtsp", "libupgrade_api"
+    ],
+    "platform_lib_dirs": ["/opt/edgevision/lib"],
+    "abi": {
+      "require_stamp": false
+    }
   },
 
   "comm": {

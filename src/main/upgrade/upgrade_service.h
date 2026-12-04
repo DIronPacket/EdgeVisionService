@@ -19,6 +19,7 @@ enum class CliAction {
   kOnMediaStarted,   // evs-media 的 ExecStartPost：boot_count += 1（§7.2）
   kVerifyLocal,      // 只验本地清单签名（发布机自检，不联网）
   kStatus,           // 打印槽位 + 状态文件 + 免费空间
+  kGenAbiStamp,      // 给一个组件目录算 ABI 戳并写 abi.json（发布侧 / layout 用，§12.3）
 };
 
 struct Options {
@@ -29,6 +30,12 @@ struct Options {
   std::string reason;            // 回滚原因，原样带进上报（start-limit / manual / ...）
   bool dry_run = false;          // 只打印计划，不落盘、不下载、不切链
   bool help = false;             // -h/--help：打印 Usage 后退出 0
+  // ---- kGenAbiStamp（--gen-abi-stamp=<组件目录>）----
+  std::string gen_dir;           // 组件目录（含 bin/ lib/）
+  std::string headers_dir;       // 公开头目录（可空 = 不参与）
+  int proto_ver = 0;             // --proto-ver=N
+  std::string component;         // 默认取目录名；--component= 可覆盖
+  std::string component_version; // --component-version=X.Y.Z（写进 abi.json 的 version）
 };
 
 // 解析 argv。失败返回 false 并写 err（main 负责打印 Usage）。

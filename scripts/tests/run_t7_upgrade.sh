@@ -10,10 +10,12 @@
 #       会真实生成 Ed25519 密钥对并签名一份清单，因此验签是"真验"。
 #
 # 覆盖：
-#   1. test_upgrade 的 9 组单元断言（状态码/清单/兼容性/哈希/验签/槽位/取数/RTSP）
+#   1. test_upgrade 的 10 组单元断言（状态码/清单/兼容性/哈希/验签/槽位/
+#      解包·校验·晋升·清理/systemd 控制/取数/RTSP）
 #   2. evs_upgrade 的一次性动作：--status / --check / --verify / --apply(--dry-run)
 #      / --rollback / --on-media-started / 未知选项 / 配置缺失（退出码 + 输出关键字）
-#   3. 骨架诚实性：--apply 必须停在解包桩并以 E_NOTIMPL 收尾（不许假装成功）
+#   3. dry-run 诚实性：--apply --dry-run 必须打印完整计划（解包/停哪些服务/切到哪版）
+#      且**不落盘、不停服务**；绝不碰真实 systemd 单元（停起逻辑在 7c 用假脚本验证）
 #
 # 记录见 docs/history/TESTLOG.md（L2 · T7 升级库）。
 # ============================================================================
@@ -100,7 +102,13 @@ cat > "${TMP}/upgrade.json" <<JSON
     "stable_sec": 1
   },
   "rollback": { "boot_count_max": 3 },
-  "services": { "media": "evs-media.service" },
+  "services": {
+    "media": "evs-media.service",
+    "units": ["evs-media.service", "evs-comm.service"],
+    "systemctl_bin": "/bin/true",
+    "stop_timeout_sec": 3,
+    "start_timeout_sec": 3
+  },
   "comm": {
     "protocol": "none",
     "channel_name": "upgrade",
@@ -157,7 +165,8 @@ run_case "--on-media-started 无状态"   0 "忽略"            --on-media-start
 run_case "--rollback 没有 previous"    2 "没有 previous"    --rollback
 run_case "--verify 正确签名"           0 "签名 OK"          --verify="${TMP}/manifest.json"
 run_case "--verify 签名文件缺失"        2 "验签失败"         --verify="${TMP}/manifest.json" --sig="${TMP}/nope.sig"
-run_case "--apply --dry-run 停在解包桩" 2 "E_NOTIMPL"       --apply --dry-run
+run_case "--apply --dry-run 打印完整计划" 0 "dry-run] 计划"  --apply --dry-run
+run_case "--apply --dry-run 不碰服务"     0 "均未执行"        --apply --dry-run
 run_case "未知选项被拒"                1 "不认识的选项"      --bogus
 
 # 硬件不符：改清单 → 必须用私钥重签（否则先被 E_SIG 拦下，验不到 E_HW）

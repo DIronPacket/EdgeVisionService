@@ -26,13 +26,22 @@ User=@@EVS_USER@@
 # 与 make run-media 保持一致（配置里的相对素材路径按 out/ 解析）
 WorkingDirectory=@@EVS_ROOT@@/out
 Environment=EVS_CRASH_DIR=@@EVS_DATA@@/crash
-Environment=LD_LIBRARY_PATH=@@EVS_ROOT@@/out/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
+# ★ 二进制与自研库都从**组件闭包**取：current 是符号链接，升级仅原子换它即可生效。
+#   out/lib 有意**不**再进搜索路径 —— 否则仓库里残留的旧构建会盖住 release 里的库，
+#   出现「升级成功但跑的还是旧 .so」这种最难查的错配。
+Environment=LD_LIBRARY_PATH=@@EVS_APP@@/current/media/lib:@@EVS_ROOT@@/install/@@EVS_PLATFORM@@/lib
 # ZLM 日志默认只留 error（2026-11-15）；排障时临时放开：0=trace … 4=fatal
 #Environment=EVS_ZLM_LOG_LEVEL=2
 # 关键：systemd 服务不读 /etc/security/limits.d，不写这行 hard limit 通常为 0 → 一个 core 都没有
 LimitCORE=infinity
 LimitNOFILE=65536
-ExecStart=@@EVS_ROOT@@/out/bin/evs_media @@EVS_ROOT@@/config/node.json
+ExecStart=@@EVS_APP@@/current/media/bin/evs_media @@EVS_ROOT@@/config/node.json
+# boot_count 计数点（§7.2）：**只有真的启动成功了才会执行到这里**。
+#   为什么由 media 的 ExecStartPost 调：媒体起不来时常驻的 evs_upgrade 可能已被
+#   systemd 一起停掉，这个钩子是唯一不会漏的计数点。
+#   前缀 `-` = 忽略退出码：钩子失败绝不能让 evs-media 被判 failed（那会触发回滚，
+#   是灾难级连锁）。命令本身也保证永远返回 0。
+ExecStartPost=-@@EVS_APP@@/current/upgrade/bin/evs_upgrade @@EVS_ROOT@@/config/upgrade.json --on-media-started
 # 媒体进程自己捕获 SIGINT/SIGTERM 走有序停止（stop_all → FreeMem），给足时间
 KillSignal=SIGTERM
 TimeoutStopSec=20

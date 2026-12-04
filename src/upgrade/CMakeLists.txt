@@ -13,8 +13,12 @@ add_library(upgrade_api SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/manifest.cpp        # manifest.json 解析 + semver + 兼容性判定
     ${CMAKE_CURRENT_SOURCE_DIR}/verifier.cpp        # SHA-256 / Ed25519 验签（§5.4）
     ${CMAKE_CURRENT_SOURCE_DIR}/fetcher.cpp         # file / http(s) 取数（curl 子进程，§5.6）
-    ${CMAKE_CURRENT_SOURCE_DIR}/slot_manager.cpp    # releases/current/previous + 原子写（§6.3）
-    ${CMAKE_CURRENT_SOURCE_DIR}/health_check.cpp    # RTSP 端口探活（帧率是桩，§7.1）
+    ${CMAKE_CURRENT_SOURCE_DIR}/proc_util.cpp       # 非交互子进程执行（tar / systemctl / ffprobe 共用）
+    ${CMAKE_CURRENT_SOURCE_DIR}/slot_manager.cpp    # releases/current/previous + 解包 + 校验 + 清理（§6）
+    ${CMAKE_CURRENT_SOURCE_DIR}/service_control.cpp # systemctl 白名单 + 事务化停起（§7.3）
+    ${CMAKE_CURRENT_SOURCE_DIR}/health_check.cpp    # RTSP 端口探活 + ffprobe 帧率（§7.1）
+    ${CMAKE_CURRENT_SOURCE_DIR}/elf_abi.cpp         # 只读 ELF64 解析：DT_NEEDED / 导出符号（§12.3）
+    ${CMAKE_CURRENT_SOURCE_DIR}/abi_stamp.cpp       # 组件 ABI 戳：导出符号 + 公开头 + proto_ver（§12.3）
 )
 
 set_target_properties(upgrade_api PROPERTIES POSITION_INDEPENDENT_CODE ON)

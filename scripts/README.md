@@ -36,14 +36,14 @@ scripts/
 | `deploy/evs-comm.service` | `evs_comm`：`Restart=always`（broker 没起也照跑） | 是（安装） | systemd | ✅ verify 通过 |
 | `deploy/evs-broker.service` | 设备侧 MQTT broker（`install/rk3588/sbin/mosquitto -c config/mosquitto.conf`）：`Restart=always` + `Before=evs-media/comm/upgrade` | 是（安装） | systemd | ✅ verify 通过；`status` 含 1883 实听检查 |
 | `deploy/evs-upgrade.service` | `evs_upgrade`：`After=evs-media.service`、`ProtectSystem=full` | 是（安装） | systemd | ✅ verify 通过 |
-| `deploy/evs-rollback.service` | `Type=oneshot` 兜底回滚（`--rollback --reason=start-limit`），无 `[Install]` | 是（安装） | systemd | ✅ verify 通过；骨架期 rollback 是桩，`OnFailure=` 首期注释 |
+| `deploy/evs-rollback.service` | `Type=oneshot` 兜底回滚（`--rollback --reason=start-limit`），无 `[Install]` | 是（安装） | systemd | ✅ verify 通过；`--rollback` 已真实现（T7 覆盖切链回退），但 `evs-media.service` 里的 `OnFailure=` 仍**注释**（留到 P4 联调打开） |
 | `deploy/evs-edgevision.service` | **历史**单进程 unit（兼容壳 `EdgeVisionService` + `start.sh`），只调试用 | 是（安装） | systemd | ⚠️ 与 `evs.target` 冲突（抢 8550），不要同时 enable |
 | `tests/run_t1_zlm_rtsp_key.sh` | T1：RTSP key 一致性（18 断言） | 否 | ZLM 库 | ✅ |
 | `tests/run_t2_node_config.sh` | T2：配置解析 / 校验（53 断言） | 否 | g++ | ✅ |
 | `tests/run_t3_node_json.sh` | T3：`node.json` 全量校验（104 断言） | 否 | g++ | ✅ |
 | `tests/run_t5_builder.sh` | T5：`NodeFactory` + `PipelineBuilder`（64 断言） | 否 | g++ | ✅ |
 | `tests/run_t6_comm.sh` | T6：通信层（`CommManager` 工厂 / UDP 回环 / MQTT pub-sub） | 否 | g++ +（MQTT 分支需 broker） | ✅ 43 断言 |
-| `tests/run_t7_upgrade.sh` | T7：升级库（清单 / semver / Ed25519 / 槽位 / 取数 / 探活）+ `evs_upgrade` 一次性动作 | 否 | g++ + `openssl` | ✅ 146 单元 + 13 CLI |
+| `tests/run_t7_upgrade.sh` | T7：升级库（清单 / semver / 组件版本判重 / Ed25519 / 槽位 / 解包校验 / 取数 / ELF ABI 戳 / 探活）+ `evs_upgrade` 一次性动作 | 否 | g++ + `openssl` | ✅ **264 项**（T7 单元 + CLI） |
 | `tests/run_t8_deps.sh` | T8：**库依赖边界**（`libcommon_api.so` 不带 MPP / `frame_pool_api` 唯一带 / `evs_comm`·`evs_upgrade` 不链 frame_pool / `evs_media` 必须链） | 否 | `readelf`/`nm`/`ldd`（需先 `make`） | ✅ 12 断言 |
 | `protocol/gen_protocol.py` | **协议代码生成**：`src/comm/protocol/<组件>.json` → `<组件>_protocol_gen.{h,cpp}`（枚举 + 参数表 + 助记符映射）。子命令：默认重新生成、`--check` 判漂移（exit 1）、`--emit-md` 打印命令表。**构建不调用它**（生成物入库），只在改 json 后 / 提交前跑 | 否 | python3（仅标准库） | ✅ `--check` RC=0（11 条命令）；故意改生成物 → RC=1 抓到漂移 |
 

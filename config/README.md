@@ -12,7 +12,7 @@
 | `push.json` | ✅ | **兼容配置（v0）**：单链路 `vi → push(rtsp) → print`，`node.json` 不存在或被显式指定时才用 |
 | `comm.json` | ✅ | **通信进程（`evs_comm`）的通道配置**：`channels[]`（`type` udp/mqtt · `role` server/client · `host`/`port`/`topic` …）。媒体进程不读它（见 §11） |
 | `mosquitto.conf` | ✅ | **设备侧 MQTT broker 配置**（`make run-broker` / `evs-broker.service` 用）：`listener 1883 0.0.0.0`、首期匿名、`persistence false`、`max_packet_size 1 MiB`；不带 `-c` 时 mosquitto 2.x 只监听 127.0.0.1（见 §12） |
-| `upgrade.json` | ✅ | **升级进程（`evs_upgrade`）的配置**：`install_root`/`data_root` · `release.*` · `source.*`（file/http） · `verify.public_key` · `target.hw/abi` · `health.*` · `rollback.boot_count_max` · `services.media` · `comm.*`（`protocol=mqtt/none`）。字段语义见 `docs/design/DESIGN_UPGRADE.md` §10.2 |
+| `upgrade.json` | ✅ | **升级进程（`evs_upgrade`）的配置**：`install_root`/`data_root` · `release.*` · `source.*`（file/http） · `verify.public_key` · `target.hw/abi` · `health.*` · `rollback.boot_count_max` · `services.{media,units,allowed,systemctl_bin,tar_bin,stop_timeout_sec,start_timeout_sec,restart_self}` · `components`（release 里的组件全集）· `own_lib_prefixes`（哪些 `DT_NEEDED` 算自研库，`E_DEPS` 只判这些）· `platform_lib_dirs`（平台基线库目录）· `abi.require_stamp`（缺 `abi.json` 是否算失败）· `comm.*`（`protocol=mqtt/none`）。字段语义见 `docs/design/DESIGN_UPGRADE.md` §10.2 与 §12.3（M3 新增四项，2026-12-04） |
 | `2.mp4` (32.6 MB) | ✅ 已入库（`45466ae`） | 测试素材（推流/解码验证用）；体积大，只作冒烟，不要新增同类文件 |
 | `test.nv12` | — | 本机 NV12 裸帧素材，**已从工作树删除**、不入库 |
 
