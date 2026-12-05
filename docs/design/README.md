@@ -3,7 +3,7 @@
 > 这个目录回答「**以后怎么做、为什么这么选**」，**不描述现状**。
 > 现状看 [../STATUS.md](../STATUS.md)，架构看 [../ARCHITECTURE.md](../ARCHITECTURE.md)，落地证据看 [../history/TESTLOG.md](../history/TESTLOG.md)。
 
-## 1. 六篇文档
+## 1. 七篇文档
 
 | 文档 | 状态 | 一句话 | 落地程度 |
 | --- | --- | --- | --- |
@@ -13,8 +13,9 @@
 | [DESIGN_UPGRADE.md](DESIGN_UPGRADE.md) | 运行时 M0–M3 已落地（2026-11-15 骨架 → 2026-12-04 补齐，工作树未入库） | 应用级升级进程 `evs_upgrade`：目录 A/B + Ed25519 签名清单 + `boot_count` 自动回滚 + 单组件升级（硬链接组合 + `abi_stamp` 门禁）+ Docker 可行性评估 | `libupgrade_api.so` + `evs_upgrade` 可编可跑（T7 **264** 项全 PASS）；解包/校验/晋升/清理/多服务停起/ffprobe 帧率/单组件升级已落地，版本 = 语义版本 + 编译戳（`.versions` / `.build_stamp`），见 `src/upgrade/README.md` §6/§7；仍缺掉电轮转恢复 |
 | [DESIGN_IPC.md](DESIGN_IPC.md) | **设计稿（2026-11-15，未落代码）** | 三进程通信分三条通道：控制面 MQTT / 同机高频 UDP 或共享内存 / 大块数据 fd 传递；含 MQTT topic 表、UDP 32 B 帧头、shm 环布局与读写算法 | 仅有 `comm_api`（UDP/MQTT）可复用；协议头、shm 环、eventfd、DMA-BUF 跨进程传递全部未实现（P1–P5） |
 | [DESIGN_OSD.md](DESIGN_OSD.md) | **S0–S6 全部落地（2026-12-02）** | 声明式叠加节点 `module_osd`：五类元素（text/box/crosshair/track/pip）由 JSON 驱动，在 `push` 之前原地改 NV12 | S0 探针 + S1 骨架 + S2 像素基元 + S3 文字排版 + S4 元素接线（`draw_once()` → `draw_frame()`）+ S5 PiP 的 RGA 两段式（`imcrop` → 私有 `pip_buf`（stride 16 对齐）→ `improcess`，失败回退 CPU）+ **S6 参数对象（运行期热更 + 关机回写 `config/osd.json`）**；T9 **256 项** + 帧级像素采样 + 录像帧 PiP 区域 0 差异；`node.json` 已 `enable=true` 且配置外置到 `config/osd.json`（`general` + `channels["<id>"]` 整段替换，见 §5.3）；两条驱动下限（rect 宽 ≥ 68、中转缓冲 stride 16 对齐）见 §2.4；热更/回写口径见 §9 |
+| [DESIGN_AI.md](DESIGN_AI.md) | **规划（未落地；P0 取证已完成，2026-12-05）** | AI 检测节点 `module_ai`：RKNN + YOLOv8n，NPU 零拷贝 + 链内异步抽帧；含四种集成形态比选（同步/链内异步/旁路/独立进程）与**本机实测耗时预算** | 设计与探针实测：RGA 1.73 ms、NMS 0.095–1.49 ms、**NPU `rknn_run` 18.03 ms（p99 26.81）**、`UINT8` 转换 0.332 ms、3 ctx 并发 145.8 fps；`rknn_api.h` v2.3.0 与 `librknnrt.so` 副本已落 `install/rk3588/{include/rknn,lib}`（`-Wall -Wextra` 0 warning 已验证）、`yolov8n.rknn` 5.68 MB 在 `/tmp/rknn_p0/`。**`src/pipeline/module_ai/` 与 `BUILD_AI_RKNN` 仍未创建**，P0–P4 分期见该文 §7 |
 
-**读之前先看状态列**：把「设计提案」当成「已实现」是最常见的误读。六篇里 `DESIGN_MULTI_PIPELINE`、`DESIGN_UPGRADE`（骨架部分）、`DESIGN_OSD`（S0–S4）有真实代码对应；`DESIGN_IPC` 目前**一行代码都没有**。
+**读之前先看状态列**：把「设计提案」当成「已实现」是最常见的误读。七篇里 `DESIGN_MULTI_PIPELINE`、`DESIGN_UPGRADE`（骨架部分）、`DESIGN_OSD`（S0–S6）有真实代码对应；`DESIGN_IPC` 目前**一行代码都没有**，`DESIGN_AI` 只有设计 + 探针实测（`module_ai` 未创建）。
 
 ## 2. 设计文档的写作要求
 

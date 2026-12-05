@@ -13,6 +13,7 @@
 | **通信** | `src/comm/` = `libcomm_api.so`：`CommBase` + `UdpComm` / `MqttComm` + 全局 `CommManager`，`scripts/tests/run_t6_comm.sh` 43 项断言。**媒体进程已接命令下行（2026-12-03）**：`media_command_bridge` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`（**`seq=0` 不回执**）；上报 `report/*` 仍未接；`libcomm_api.so` 不链帧内存池 / MPP（T8 守卫） |
 | **升级（OTA）** | `src/upgrade/` = `libupgrade_api.so`（清单解析 / semver 兼容判定 / SHA-256 + Ed25519 验签 / file·http 取数 / releases·current·previous 槽位原子切换 / 解包 + 逐文件校验 + 原子晋升 / `systemctl` 停起 / RTSP+TCP+ffprobe 探活 / ELF ABI 戳门禁）+ `evs_upgrade` 进程，`scripts/tests/run_t7_upgrade.sh` **264 项**（库单测 + CLI 段，全 PASS）。**每进程一个版本号**（`.versions`，设备侧 `CheckManifest` 按它判重 → 同版本 18 ms 收尾、不重复下载 8.4 MB）+ **构建戳跟着编译走**（`.build_stamp`：真重编才刷新，同一份二进制反复打包版本号不变，`src/upgrade/README.md` §7.10 / §7.11）。**未做**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装（需 root）、跨机 ABI 戳一致性；`libupgrade_api.so` 不链 MPP（T8 守卫） |
 | **叠加（OSD）** | `src/pipeline/module_osd/` = 声明式叠加节点（`text` / `box` / `crosshair` / `track` / `pip`，配置里写"画什么"），在 `push` 之前原地改 NV12；配置外置 `config/osd.json`（`general` + `channels["<id>"]` **整段替换**）；PiP 走 RGA 两段式（`imcrop` → 私有缓冲 → `improcess`，框宽 < 68 回退 CPU），文字 / 框 / 十字全 CPU 直写 NV12（板端 `imrectangle` / `imblend`→NV12 均 EIO）。**S6 起带参数对象 `OsdParams`**：运行期 `hot_*` 热更（写时复制快照，绘制线程看不到半份配置）+ `stop()` 时原子回写该段（`.tmp` + fsync + rename，只写 dirty，保留 `_comment`）；`scripts/tests/run_t9_osd.sh` **256 项**。★ **通信入口已接（2026-12-03）**：`evs_media` 收 MQTT 命令 → `hot_*` → 回执 `/rpy`（见上「通信」行；`seq=0` 不回执） |
+| **AI 检测（规划，未落地）** | `src/pipeline/module_ai/` **尚未创建**（`BUILD_AI_RKNN` 也没建，规划默认 OFF）。**P0 取证已完成（2026-12-05）**：RKNN 2.3.0 真跑 YOLOv8n 单帧 `rknn_run` **18.03 ms**（p99 26.81）、`UINT8→int8` 转换仅 0.332 ms、模型 IO 实测（输入 `NHWC int8 zp=-128`，输出 **9 路**而非 `[1,84,8400]`）、RGA→NPU dma-buf 零拷贝已验证、3 个 ctx 并发 **145.8 fps**；`install/rk3588/{include/rknn,lib}` 依赖已备好。设计 / 四种集成形态 / 实测预算 / P0–P4 分期见 [docs/design/DESIGN_AI.md](docs/design/DESIGN_AI.md) |
 | **主要缺口** | 无日志 / 指标体系、无单测 / CI、扇出拓扑不可达（T9）、池块数与队列深度未接线（T10a）、x86 依赖缺失（P0-1）；**上行上报 `report/*` 与 `evs_comm` 的转发/分发仍未接**（命令下行已通）；升级的掉电轮转恢复 / 配置外置 / 真实 `/opt` 安装未做 |
 | **P0 现状** | 共 14 项：已修 10 项、核实假阳性 1 项（P0-5）、剩 3 项（P0-1 / P0-8 / P0-10 残余）。明细见 [docs/STATUS.md](docs/STATUS.md) |
 
@@ -58,7 +59,7 @@ make package ONLY=media  # 打包发版：版本 = 语义版本 + **编译戳**�
 | `scripts/coredump/` | [README.md](scripts/coredump/README.md) | 崩溃现场采集与解析（core 命名、符号化、gcore） |
 | `scripts/run/` | [README.md](scripts/run/README.md) | `out/` 与 `build/` 两个同名 `start.sh` + `run-all.sh`（三进程一键起停） |
 | `scripts/deploy/` | [README.md](scripts/deploy/README.md) | broker + 三进程开机自启：`evs.target` + broker/media/comm/upgrade/rollback 六个 unit + `install.sh` |
-| `docs/design/` | [README.md](docs/design/README.md) | 设计与规划（多链路 / 三进程拆分 / 升级 OTA / 通信协议 / ROADMAP） |
+| `docs/design/` | [README.md](docs/design/README.md) | 设计与规划（多链路 / 三进程拆分 / 升级 OTA / 通信协议 / OSD / **AI 检测（RKNN + YOLOv8n）** / ROADMAP） |
 | `docs/history/` | [README.md](docs/history/README.md) | `TESTLOG.md`（测试证据）+ `WORKLOG.md`（实现细节流水）+ `BUG_CASES.md`（bug 原理复盘） |
 | `docs/ops/` | [README.md](docs/ops/README.md) | `COMMANDS.md`（命令手册）+ `CRASH_DUMP.md`（崩溃链路） |
 | `docs/interview/` | [README.md](docs/interview/README.md) | 面试问答（高频 / 核心 / 深入 + 内核边界 + C 落点） |
@@ -86,6 +87,6 @@ make package ONLY=media  # 打包发版：版本 = 语义版本 + **编译戳**�
 1. **ffplay**：ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay -framedrop -x 1280 -y 720 rtsp://192.168.1.101:8550/live/ch0
 ---
 
-最后更新：2026-12-04（**每进程版本号 + 设备侧判重 + 构建戳跟着编译走**：`.versions` / `manifest.component_version` / `.build_stamp`；升级运行时 M0–M3 落地（解包 / 逐文件校验 / systemctl 停起 / ffprobe 帧率），T7 **264 项**；`make package` 版本 = 语义版本 + 编译戳。其余：命令通道端到端 + `seq=0` 不回执 / OSD S0–S6 / 三进程 / `make run-all` / 录像节点 / 设备侧 broker 见各目录 README）
+最后更新：2026-12-05（**AI 检测节点 P0 取证**：RKNN 2.3.0 真跑 YOLOv8n —— `rknn_run` **18.03 ms**（p99 26.81）+ `UINT8→int8` 转换 0.332 ms；模型 IO 实测（输入 NHWC int8 `zp=-128`、**输出 9 路**而非 `[1,84,8400]`、DFL 在 CPU / sigmoid 已在图内）；RGA→NPU dma-buf 零拷贝已验证；3 ctx 并发 **145.8 fps**；`install/rk3588` 补 `rknn_api.h` v2.3.0 + `librknnrt.so` 副本。**代码未落地**（`module_ai` / `BUILD_AI_RKNN` 均未创建）。见 [DESIGN_AI.md](docs/design/DESIGN_AI.md)、TESTLOG §5.65、BUG_CASES B39。其余：每进程版本号 + 构建戳跟着编译走 / 升级运行时 M0–M3 / 命令通道 `seq=0` 不回执 / OSD S0–S6 / 三进程 / `make run-all` / 录像节点 / 设备侧 broker 见各目录 README）
 适用分支：`rk3588` · 代码校准点 = `43383a2`（`feat(comm)`：指令协议层 + `evs_media` 命令通道，`seq >= 1` 才回执，2026-12-03），前一个 `97a84af`（`feat(osd)`：OSD S0–S6，2026-12-02），再前 `14c00ab`（`build(deps)`：拆出 `frame_pool_api`，`libcommon_api.so` 不再带 MPP）= 2026-11-30 · 远端 `origin/rk3588` = `d71be99`（2026-12-03 推送 `97a84af..d71be99` 3 笔：`feat(comm)` / `chore(rules)` / `docs:`）
 

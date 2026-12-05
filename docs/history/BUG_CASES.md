@@ -50,6 +50,7 @@
 | B36 | 组件版本判重生效时，`evt/done` 报 `from=0.9.0, to=0.9.0`，而设备实际早就装在 `1.00.00.201001` 上（云端据此判断全错） | `PublishDone` 直接读 `state_.from/to`，而 `state_` 是**从上一次会话的落盘文件恢复**的 —— 上一轮（哪怕失败）留下的 `from/to` 不是「设备当前版本」。真实 current 在 `current_version_`（每轮 `ReadCurrentVersion` 重读），两者从未对齐 | 工作树（2026-12-04，`upgrade_service.cpp::DoCheck` 进 `CHECKING` 前校正 `state_.from = current_version_` 并清空 `state_.to`；见 §2.36） | §2.36 |
 | B37 | 只打包一个组件（`make package ONLY=media COMP_VERSIONS="media=1.00.02"`）时，`.versions` **被整份截断成一行**、另两个组件的 `component_version` **静默消失**，设备侧判重悄悄退化成「每次都重下」 | 同一语义混淆犯两次：`COMP_VERSIONS` 是**增量**（要改哪些），Makefile 却用 `>` **全量覆盖**写回；`component_version_of` 对「没提到」返回空串，`manifest.py` 的 `if cv:` 又把「空」当「不写」。**缺省 → 缺失 → 字段消失 → 判重退化**，每一层都在自己的契约内，无人报错 | 工作树（2026-12-04，`Makefile::package` 改 awk 合并写回；`build_packages.sh` 其余组件按 `.versions` 补齐 + 一行日志；见 §2.37） | §2.37 |
 | B38 | 同一份二进制**重新打一次包版本号就变了**，设备把它当新包：下载 8.4 MB → 切链 → 重启三进程，跑起来字节完全一样；「同版本就跳过」这条判重路径**永远命中不了**（只重编 `comm` 也会让整包版本变） | 版本戳被实现成**动作的身份**而不是**产物的身份**：`BUILD_STAMP := $(shell date …)` 在 make 解析时求值 = 每次打包拿当前时刻；而设备侧 `CheckManifest` 最前面的短路 `SemverNewer(manifest.version, current)` 里 `current` 来自 `releases/<ver>` 目录名 —— 每次打包都产生新目录名，短路口径恒为「有新版本」。凡「每次执行都会变」的量（`date` / 随机数 / PID）都不由内容变化驱动，不能当内容指纹 | 工作树（2026-12-04，`Makefile` 新增 `stamp` target + `.build_stamp`，按 `out/bin/evs_*`、`out/lib/lib*.so` 的 mtime 判新旧；`build`/`media`/`comm`/`upgrade`/`proc` 编译后各调一次；`package: build` + 戳为空直接报错；见 §2.38） | §2.38 |
+| B39 | AI 预处理要 int8(`zp=-128`) 输入，头文件里 `im_nn_t`/`imquantize` 齐全 → 以为「RGA 能顺手减 128、输入全程零拷贝」；实际 `imquantize` 返回 `status=0`，`improcess+nn` **返回成功但 offset 被静默忽略**（输出 `00 00 FF` 而非 `80 80 7F`）；同期 CPU 通过 `rknn_create_mem` 的 `virt_addr` 读到陈旧值（两次跑 `FF 00 00 FF` / `00 00 00 00`）→ **一度误判成「RGA 没写进去」** | `nn`/`imquantize` 是 **RGA2 时代**的 normalize 通路，RK3588 只有 RGA3，`imquantize` 走老 `RgaBlit` → `Invalid argument`；`improcess` 虽解析并打印了 `nn`，RGA3 的 job 组装**丢掉该字段** → 静默降级。同时 `rknn_create_mem` 是 **cacheable**（`rknn_api.h:85` 明文要求 `rknn_mem_sync`），「没生效」与「看不到」两个问题互相掩护 | 仓库外 P0 探针（2026-12-05，`/tmp/rknn_p0/rga_probe.cpp`）：纯色单值断言 + `mem_sync` 修正观测 + 用「NPU 输出随输入变化」交叉验证；**不改仓库代码**，改用 `rknn_inputs_set(UINT8)`（实测 0.332 ms） | §2.39 |
 
 
 
@@ -1778,3 +1779,59 @@ EnterPhase(up::Phase::kChecking);   // 放在后面：EnterPhase 里就会 Publi
 ③ 承认局限才可信：mtime 不是内容哈希（`make` 判无需重编时不刷新正是要的语义，但 `touch` 也会让戳变），
 更强的是对产物做内容哈希当版本后缀，代价是每次扫全量产物、失去人可读的时间序；要跨机复现同版本号就得换内容哈希。
 
+## 2.39 B39 · 头文件里明明有 `im_nn_t` 和 `imquantize`，RGA 却做不出 int8：**API 存在 ≠ 硬件支持**（2026-12-05）
+
+**场景**：给 AI 节点做 RKNN 推理的预处理（P0 取证，仓库外探针，未入库代码）。
+YOLOv8n 的 rknn 模型输入是 **int8 / `zp=-128` / `scale=1/255`**，而 RGA 只能输出 **uint8(0..255)**，两者差 128。
+如果这个 `-128` 能由 RGA 顺手做掉，就能"RGA 直写 rknn 的 dma-buf"、输入全程零拷贝。设计稿当时就是这么假设的。
+
+**现象（三连击，每一击都能把人带偏）**：
+
+1. 头文件看起来**完全支持**：`install/rk3588/include/rockchip/im2d_type.h:275-282` 有 `im_nn_t{ scale_r/g/b, offset_r/g/b }`，`:303` 的 `rga_buffer_t` 里有 `nn` 字段，`im2d_single.h:264` 有 `imquantize(src, dst, nn_info, sync)` —— 官方注释写着 "nn quantize"，`offset_r = -128` 看起来就是干这个的。
+2. 实际跑：
+   - `imquantize(...)` → **`status=0`（IM_STATUS_FAILED）**，日志 `RgaBlit(1483) RGA_BLIT fail: Invalid argument`，且 `opt version[0x0]`、`set_core[0x0]`；
+   - 改用 `improcess()` + `src.nn` → **`status=1`（成功！）**，但输出 `00 00 FF` 是**纯 CSC 结果**（源 RGBA(0,0,255) → RGB `00 00 FF`），**`-128` 被静默忽略，不报任何错**。
+3. 更坑的是同时踩了第二个坑：CPU 通过 `rknn_create_mem` 的 `virt_addr` 读 RGA「刚写进去」的内容，读到的是 `00 00 00 00`（陈旧值），下一轮同样的代码又读到 `FF 00 00 FF`。**一度误判成"RGA 根本没写进去"**，方向错了半天。
+
+**根因原理（到函数级位置）**：
+
+1. **`nn` / `imquantize` 是 RGA2 时代的特性**。RGA2（RK3288/RK3399/RK3568 一类）有独立的 normalize 硬件通路；RK3588 的 **RGA3 没有这个通路**。
+   `imquantize` 内部走的还是老的 `RockChipRga` blit 接口（日志 `RgaBlit(1483) RGA_BLIT fail`），在 RGA3 上直接 `Invalid argument`。
+   而 `improcess` 的 `nn` 走的是「解析参数 → 组装 job」这条路：**参数被解析并打印了**（日志 `nn: scale[r,g,b] = [1,1,1], offset[r,g,b] = [0xffffff80,...]`），
+   但 RGA3 的 job 组装**丢掉了这个字段**，于是"返回成功、结果不含 offset"。**静默降级比报错更危险**。
+2. **`rknn_create_mem` 分配的是 cacheable 内存**，`rknn_api.h:85` 已经明文警告：
+   > *"Users cannot directly access `output_mem->virt_addr`, which will cause cache consistency problems. If you want to use `output_mem->virt_addr`, you must use `rknn_mem_sync(ctx, mem, RKNN_MEMORY_SYNC_FROM_DEVICE)` to flush the cache."*
+   RGA/NPU 是 DMA 设备，写的是 DDR；CPU 读时可能命中自己 cache 里的旧行 → 看到"没写进去"。这不是 RGA 失败，是**观测手段失效**。
+3. 两个坑叠在一起会互相掩护：**"数据不对"既可能是"功能没生效"，也可能是"读的方式不对"**，如果只用一个观测量（CPU 读 buffer）去判断，就分不清。
+
+**影响面（为什么值得写档案）**：这不是本项目代码的 bug，但它否掉了设计稿里的一个**核心假设**（RGA 出 int8 → 输入零拷贝）。若不实测就照设计写代码，会在 P2 花掉一两天去调一个**硬件根本不支持**的功能，而且因为 `improcess` 返回成功，还会先怀疑自己的参数写错了。
+
+**定位过程（可复用的三步）**：
+
+1. **把「功能是否生效」从「整条链路是否正常」里剥出来**：不用真实画面，用**纯色 + 单一可断言数值**。
+   源填 RGBA(0,0,255)，期望（若 `-128` 生效）是 `80 80 7F`（= 0-128 / 0-128 / 255-128 的 int8 位模式），实际得到 `00 00 FF` → **一眼看出 offset 没生效**，与模型、与推理、与画面内容全部无关。
+2. **先修观测手段，再下结论**：发现"两次跑读到不同值"时，不要急着怀疑功能，先查内存属性。
+   `rknn_api.h` 里 grep `mem_sync` 就命中官方注释；加上 `SYNC_TO_DEVICE`（CPU 写后）与 `SYNC_FROM_DEVICE`（设备写后）后，`00 00 FF` 变成稳定可复现。
+3. **换一条独立证据链交叉验证**：不看 CPU 读到的 buffer，而看**NPU 的输出是否随 RGA 写的输入变化**（灰度 `09 E7…` → 纯红 `06 E5…`）。
+   输出变了 ⇒ RGA 确实写进去了、NPU 确实读到了；再叠加"CPU 读不到"⇒ 问题只在 CPU 视图 = cache，不在 RGA。
+
+**解决措施**：
+
+1. **不依赖 RGA 出 int8**（硬件不支持，别修了）。改用 `rknn_inputs_set(type=RKNN_TENSOR_UINT8, fmt=NHWC)`，让 runtime 自己做 `uint8 → int8(zp=-128)`。
+   **实测代价 0.332 ms/次**（1.2 MB 转换+拷贝），占单帧 18.4 ms 的 1.8%；8 fps 下等于 0.26% 单核占用 → **不值得为省它去改模型**（`DESIGN_AI` §5.5 / §11 Q6）。
+2. **CPU 与设备共享 buffer 一律走 sync**：CPU 写后 `RKNN_MEMORY_SYNC_TO_DEVICE`，设备写后 CPU 读 `RKNN_MEMORY_SYNC_FROM_DEVICE`。
+   后处理读输出**优先用 `rknn_outputs_get()`**（runtime 内部管理 cache），而不是自己 `set_io_mem` 绑输出再手工 flush。
+3. **写进设计文档的坑清单**：`DESIGN_AI` §8 第 6/7 条 + §5.5 三条"不做" + §0 结论 **C8**（不为零拷贝改模型），
+   避免下一个人（或下一次的我）重新踩。
+4. **方法论落成规则**：凡是"头文件里有 API"就认为"芯片能做"的假设，**必须在 P0 用 20 行探针验证**，不许直接写进设计当结论。
+
+**面试怎么讲**：
+
+一句话 ——「**头文件里有 API，不代表这块硅能做这件事；而且它可能返回成功、只是悄悄不做。**」
+
+展开：① `improcess` 把 `nn` 参数解析了、打印了、返回 `SUCCESS`，但 RGA3 的 job 组装根本没这个字段 —— **静默降级是硬件抽象层最难查的一类缺陷**，
+因为错误不在你的参数上，而在"这个功能在本代硬件上不存在"；② 判别方法是**构造单值断言**（纯色 + 期望 `80 80 7F`），
+而不是拿真实画面看"效果对不对"，后者要排查的变量太多；③ 同一时刻踩到的 cache 一致性坑（`rknn_mem_sync`）说明
+**跨 CPU/设备共享内存时，"没生效"和"看不到"必须分开验证** —— 我们最后是用"NPU 输出变了"这条独立证据把两者拆开的；
+④ 工程结论是要有**成本意识**：既然 `UINT8` 转换只 0.332 ms（1.8%），就不该为了"零拷贝"这条洁癖去维护一份改过图的模型 ——
+**优化的前提是收益大于维护成本**，这条比"能不能优化"更重要。

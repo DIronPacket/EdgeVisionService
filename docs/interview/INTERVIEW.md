@@ -14,7 +14,7 @@
 - [1. 项目速览（答任何问题前先在脑里过这张图）](#1-项目速览答任何问题前先在脑里过这张图)
 - [2. 高频问题（20 题 · 一定会被问）](#2-高频问题20-题--一定会被问)
 - [3. 核心问题（15 题 · 考的是"你真的想过为什么"）](#3-核心问题15-题--考的是你真的想过为什么)
-- [4. 深入问题（44 题 · 决定你是"用过"还是"做过"）](#4-深入问题44-题--决定你是用过还是做过)
+- [4. 深入问题（45 题 · 决定你是"用过"还是"做过"）](#4-深入问题45-题--决定你是用过还是做过)
 - [5. 这个项目到底"碰没碰内核"？（面试最容易被追问的一块）](#5-这个项目到底碰没碰内核面试最容易被追问的一块)
   - [5.1 一句话结论](#51-一句话结论)
   - [5.2 直接碰内核：V4L2 的完整时序（能背下来就赢一半）](#52-直接碰内核v4l2-的完整时序能背下来就赢一半)
@@ -271,7 +271,7 @@ if (user_queue.size() <= 0) return nullptr;   // 被 _stopped 唤醒
 
 ---
 
-## 4. 深入问题（44 题 · 决定你是"用过"还是"做过"）
+## 4. 深入问题（45 题 · 决定你是"用过"还是"做过"）
 
 ### 4.1 为什么"下半屏绿"只在四路并发时出现？
 
@@ -1432,6 +1432,7 @@ top -H -p "$(pgrep -f evs_media)"                              # 每线程占用
 | 组件版本判重：`evt/done` 报 `from=0.9.0, to=0.9.0`，与设备真实版本不符（云端判断全错） | `upgrade_service.cpp::DoCheck` / `state_.from` ↔ `current_version_` | BUG_CASES §2.36（B36）+ 本文 §4.42 |
 | 只打包一个组件 → `.versions` 被截断、另两个组件的 `component_version` 静默消失（判重退化） | `Makefile::package` 写回、`build_packages.sh::component_version_of`、`tools/manifest.py` | BUG_CASES §2.37（B37）+ 本文 §4.43 |
 | 版本戳跟着**打包**走：同一份二进制重打包就换版本号，设备判重永不命中 | `Makefile`（`stamp` target / `.build_stamp`）、`manifest.cpp::CheckManifest`、`slot_manager.cpp::CurrentVersion` | BUG_CASES §2.38（B38）+ 本文 §4.44 |
+| 头文件里有 `im_nn_t`/`imquantize`，RGA3 却做不出 int8（`improcess` 返回成功但静默丢 offset）；同期 `rknn_create_mem` 的 `virt_addr` 读到陈旧值 | `im2d_single.h:264`（`imquantize`）、`im2d_type.h:275-282`/`:303`（`im_nn_t`/`nn`）、`rknn_api.h:85`（cacheable 警告） | BUG_CASES §2.39（B39）+ 本文 §4.45 |
 
 
 > 本文只做"怎么讲"。要**证据**去 `docs/history/TESTLOG.md`，要**原理长文**去 `docs/history/BUG_CASES.md`，要**命令**去 `docs/ops/COMMANDS.md`。
@@ -1846,3 +1847,46 @@ T7 264 项全 PASS。归档 BUG_CASES §2.36 / TESTLOG §5.60。
    产物、且失去人可读的时间序。当前选择 mtime 是**成本/收益**权衡，若要跨机复现（同源码不同机器
    出同版本号），就得换成内容哈希。
 
+### 4.45 头文件里明明有 `im_nn_t` 和 `imquantize`，为什么 RGA 就是做不出 int8？
+
+**现象**：
+AI 节点要做 RKNN 推理，模型输入是 int8、`zp=-128`、`scale=1/255`，而 RGA 只能出 uint8(0..255)，差个 128。
+方案看起来现成：RGA 头文件里 `im2d_type.h:275-282` 有 `im_nn_t{scale_r/g/b, offset_r/g/b}`，
+`:303` 的 `rga_buffer_t` 里有 `nn` 字段，`im2d_single.h:264` 还有专门的 `imquantize(src,dst,nn_info,sync)`。
+填 `offset_r=g=b=-128` 就该一步到位、直写 NPU 的 dma-buf，全程零拷贝。
+实际跑：`imquantize` 直接 `status=0`（日志 `RgaBlit(1483) RGA_BLIT fail: Invalid argument`）；
+换成 `improcess()` + `src.nn`，**返回 `status=1`（成功）**，但输出是 `00 00 FF` —— 纯 CSC 结果，
+`-128` 完全没生效、**也不报错**。
+更糟的是同一时刻还踩了第二个坑：CPU 通过 `rknn_create_mem` 的 `virt_addr` 去读 RGA「刚写进去」的内容，
+一次读到 `00 00 00 00`、下一次同样的代码读到 `FF 00 00 FF` —— 于是先怀疑「RGA 根本没写进去」，方向错了半天。
+
+**根因原理（到函数级位置）**：
+1. `nn` / `imquantize` 是 **RGA2 时代**的 normalize 硬件通路（RK3288/RK3399/RK3568 那代）。
+   RK3588 只有 **RGA3**，没有这条通路：`imquantize` 内部仍走老的 `RockChipRga` blit 接口 → `Invalid argument`。
+2. `improcess` 的路径更阴：参数**被解析、被打进日志**（`nn: scale[r,g,b]=[1,1,1], offset[r,g,b]=[0xffffff80,…]`），
+   但 RGA3 的 job 组装阶段**把这个字段丢了**，于是对外返回 `SUCCESS`、对内什么都没做 —— **静默降级**。
+3. 第二个坑的根因在 `rknn_api.h:85` 的注释里写着：`rknn_create_mem` 分配的是 **cacheable** 内存，
+   *"Users cannot directly access `output_mem->virt_addr` … you must use `rknn_mem_sync(ctx, mem, RKNN_MEMORY_SYNC_FROM_DEVICE)` to flush the cache."*
+   RGA/NPU 是 DMA 设备，写的是 DDR；CPU 读 `virt_addr` 可能命中自己 cache 里的旧行。
+   **「功能没生效」与「观测看到的是旧值」两个缺陷互相掩护**，这才是真正难查的地方。
+
+**解决措施**：
+1. **不碰这条死路**：RGA 出 uint8 就够了，改用 `rknn_inputs_set(type=RKNN_TENSOR_UINT8, fmt=NHWC)` 让 runtime 转 int8。
+   实测代价 **0.332 ms/次**（1.2 MB 转换+拷贝）= 单帧 18.4 ms 的 **1.8%**，8 fps 下 0.26% 单核占用。
+   → 因此**也没有**去改模型（onnx 前插 `Sub(128)`）：为省 0.3 ms 多维护一份改过图的模型，不划算。
+2. **跨设备共享 buffer 一律 sync**：CPU 写后 `SYNC_TO_DEVICE`、设备写后 CPU 读 `SYNC_FROM_DEVICE`；
+   后处理读输出优先用 `rknn_outputs_get()`（runtime 内部管 cache），别自己绑输出再手工 flush。
+3. **验证手法**：用纯色 + 单值断言（期望 `80 80 7F`，实际 `00 00 FF`）把「功能是否生效」从「整条链路」里剥出来；
+   再用**独立证据链**交叉验证（NPU 输出从 `09 E7…` 变到 `06 E5…` ⇒ RGA 确实写进去了）——
+   **「没生效」和「看不到」必须分开证明**。
+4. 落成规则：设计阶段凡是「头文件里有 API 就认为芯片能做」的假设，**P0 必须用 20 行探针验证**才写进文档。
+
+**面试怎么讲**：
+一句话 ——「**头文件里有 API，不代表这块硅能做；它甚至可能返回成功、只是悄悄不做。**」
+展开：① 这类缺陷最贵的地方不是"报错"，而是"不报错"：`improcess` 把 `nn` 解析了、打印了、返回 `SUCCESS`，
+   RGA3 的 job 组装却没这个字段 —— **错误不在你的参数上，而在这代硬件没有这个功能**；
+② 定位靠**构造单值断言**而不是看真实画面效果，后者变量太多（模型、画面、推理、后处理都可能是"不对"的原因）；
+③ 同时踩到的 cache 一致性坑说明**跨 CPU/设备共享内存要区分"没写进去"和"读不到"**，
+   我们最终是用"NPU 输出变了"这条独立证据把两者拆开的；
+④ 工程判断上要有成本意识：既然剩下的开销只有 0.332 ms（1.8%），
+   就不该为了"零拷贝"的洁癖去维护一份改过图的模型 —— **先问收益够不够付维护成本，再问能不能做**。

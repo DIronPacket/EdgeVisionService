@@ -18,7 +18,7 @@
 | 记测试结果 / 证明"已修复" / 查回归 | [history/TESTLOG.md](history/TESTLOG.md) | `history/` |
 | 查**某次改动做了什么、边界在哪**（实现细节流水） | [history/WORKLOG.md](history/WORKLOG.md) | `history/` |
 | 复盘某个 bug 为什么发生 / 面试怎么讲 | [history/BUG_CASES.md](history/BUG_CASES.md) | `history/` |
-| 看**未来做什么**、三进程拆分、多链路设计、进程通信协议、叠加节点 | [design/ROADMAP.md](design/ROADMAP.md) · [design/DESIGN_MULTI_PIPELINE.md](design/DESIGN_MULTI_PIPELINE.md) · [design/DESIGN_PROCESS_SPLIT.md](design/DESIGN_PROCESS_SPLIT.md) · [design/DESIGN_IPC.md](design/DESIGN_IPC.md) · [design/DESIGN_OSD.md](design/DESIGN_OSD.md) | `design/` |
+| 看**未来做什么**、三进程拆分、多链路设计、进程通信协议、叠加节点、AI 检测节点 | [design/ROADMAP.md](design/ROADMAP.md) · [design/DESIGN_MULTI_PIPELINE.md](design/DESIGN_MULTI_PIPELINE.md) · [design/DESIGN_PROCESS_SPLIT.md](design/DESIGN_PROCESS_SPLIT.md) · [design/DESIGN_IPC.md](design/DESIGN_IPC.md) · [design/DESIGN_OSD.md](design/DESIGN_OSD.md) · [design/DESIGN_AI.md](design/DESIGN_AI.md) | `design/` |
 | 准备面试（怎么讲、内核问到哪、C 语言落点） | [interview/INTERVIEW.md](interview/INTERVIEW.md) | `interview/` |
 | 想弄清**哪个库带 MPP / 某个进程为什么不该加载视频栈** | [../src/README.md](../src/README.md)（库清单 + 依赖图）· [../scripts/tests/README.md](../scripts/tests/README.md) 的 T8 | 根 / `scripts/tests/` |
 | 想看**代码之外**的目录怎么组织（脚本 / 依赖查找 / 配置 / 源码） | [../scripts/README.md](../scripts/README.md) · [../cmake/README.md](../cmake/README.md) · [../config/README.md](../config/README.md) · [../src/README.md](../src/README.md) | 仓库根各目录 |
@@ -44,6 +44,7 @@ docs/
 │   ├── DESIGN_PROCESS_SPLIT.md   ← 单进程 → 媒体/通信/升级 三进程（三个进程均已落地）
 │   ├── DESIGN_UPGRADE.md         ← 应用级升级 evs_upgrade（A/B + 签名清单 + 自动回滚 + 单组件升级；解包/逐文件校验/systemctl 停起/帧率已落地，见 src/upgrade/README.md §6）
 │   ├── DESIGN_OSD.md             ← 声明式叠加节点 module_osd（五类元素 + RGA 探针结论；S0–S6 全部落地并 enable，配置外置到 config/osd.json，PiP 走 RGA 两段式，S6 参数对象热更 + 关机回写）
+│   ├── DESIGN_AI.md               ← AI 检测节点 module_ai（RKNN 2.3.0 + YOLOv8n；**P0 取证已完成、代码未落地**，见其 §7 P0–P4）
 │   └── DESIGN_IPC.md             ← 三进程通信：控制面 MQTT / 高频 UDP 或 shm 环 / 大块 fd 传递（设计稿，未落代码）
 │
 ├── history/               ← 记录与证据（"发生过什么"时来这）
@@ -54,7 +55,7 @@ docs/
 │
 └── interview/             ← 输出型文档
     ├── README.md
-    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 30 + 内核边界 + C 落点）
+    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 45 + 内核边界 + C 落点）
 ```
 
 **分区判据（新增文档按这个对号入座）**：

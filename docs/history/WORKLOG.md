@@ -233,7 +233,6 @@
   判据（跃变 vs 周期）写进 json notes 与 `DESIGN_IPC.md` §5.1，将来按它迁移、不靠记忆。
 - 记录：TESTLOG §5.47；说明 → `src/comm/protocol/README.md` §4.1 / §6.11 / §10.7。
 
-
 ### 2026-12-03 · 删掉 `evt` / `events`：上行只留 `report` 一条通道（方向 4 → 3、表 4 → 3）
 
 - **触发**：用户「把 `evt` 和 `events` 去掉」。先确认 6 条成员的去向（不是凭空删），
@@ -324,9 +323,6 @@
   `.clinerules/00-handoff.md` / `docs/README.md` / `docs/history/README.md` / `src/README.md` /
   `BUG_CASES.md` B28 / `INTERVIEW.md` §4.34。
 - **边界**：仍未入库；`report` 上报、`evs_comm` 转发/分发、UDP 帧头与分片仍没做。
-
-
-
 
 ### 2026-12-04 升级运行时 M0–M2：组件闭包布局 + 解包/校验/晋升/清理 + 多服务事务 + FreeType 剥离
 
@@ -488,7 +484,6 @@
   `case` 全不匹配 → 失败事件识别不到、本该 `rc=2` 拖成超时 `rc=3`。改 `topic="${line%% *}"; leaf="${topic##*/}"`。
   → INTERVIEW §4.39 / TESTLOG §5.57。
 
-
 ### 2026-12-04 · 下载层四处硬化：真实进度 / 不留孤儿 curl / `.part` 毒化与 Range 不支持自愈（工作树未入库）
 
 起点是用户问「`fork/exec` 调 curl 这套下载设计靠谱吗」。逐项核对后：传输层机制是齐的
@@ -579,8 +574,52 @@ up-to-date」悄悄退回「每次都重下 8.4 MB」，而打包 rc=0、包大�
 `touch` 一个源文件重编 → `20261204.210908` → 包名随之变。要「只改配置也出新版本」就 `VERSION=1.00.01`。
 `.build_stamp` 进 `.gitignore`（本机状态）。证据 → TESTLOG §5.62。
 
+### 2026-12-05 · AI 检测节点（`module_ai`）选型与设计稿：RKNN + YOLOv8n + 链内异步抽帧
 
+**背景**：用户要给媒体进程加「匹配识别」节点（需求确认为**通用目标检测**：人/车/安全帽/特定物体 + 定位框），要求「快速集成 + 效果好」，先出方案、不动代码。
 
+**产出**：`docs/design/DESIGN_AI.md`（设计文档第七篇，状态 = **规划（未落地）**）：
 
+1. **选型**：RKNN + YOLOv8n（COCO 预训练）先跑通，自定义类（安全帽等）并行准备数据集；明确**不引 OpenCV/NCNN**——官方 demo 的 `postprocess.cc` 用了 `cv::Mat`，只借推理与解码思路，不拷代码（否则违反「不引入 `install/` 没有的库」）。
+2. **四种集成形态比选**（同步串联 / **链内异步** / 旁路订阅 / 独立进程），判据 = 主链增量 + 检测延迟 + 崩溃影响 + 改造量；结论 **B（P1 就做）→ C（P4，需 builder 支持扇出）**，A 被数字否决（单次 20–27 ms vs 30 fps 的 33 ms 帧间隔）。
+3. **耗时实测**（仓库外探针 `/tmp`，本轮唯一"运行"的东西）：RGA `1080p NV12 → RGB888 640×640` = **avg 1.734 ms**（MPP DRM fd 直通，300 次均值）、`720p → 640` = **1.008 ms**；后处理 fp32 80 类全扫 1.489 ms → **int8 直读 + `class_filter` 0.095 ms（15.7×）**。**NPU 推理本身未实测**（缺 `rknn_api.h` 与模型），文中标为基准值并列入 P0 必测项。
+4. **落地路径 P0–P4**（取证 / 骨架透传 / 推理 / 画框+上报 / 硬化，合计 5–7 人日）+ 文件级清单（`module_ai` 六个文件）+ `config/ai.json` 形状 + `report.detect` 报文 + 验收阈值 + 5 个版本坑 + 回滚方式。
+
+**边界**：`src/pipeline/module_ai/`、`cmake/FindRKNN.cmake`、`BUILD_AI_RKNN`、`config/ai.json` **全部尚未创建**；`config/node.json` / CMake / C++ **零改动**。文档义务按 §2.10 判 **L-B** → 本 WORKLOG 一条 + `docs/design/README.md` 索引一行 + HANDOFF §1.9 一行；模块 `README.md` 随 P1 落地时补。
+
+**环境事实（本轮复核）**：`librknnrt version: 2.3.0 (c949ad889d@2024-11-07)`；`/usr/lib/librknn_api.so` 在；**`rknn_api.h` 缺失**（P0 唯一外部依赖）；`rga_api version 1.9.1_[4]`、`imcheckHeader = Run successfully`；`FrameMemIsMpp = 1`（DRM 缓冲可用）。证据 → TESTLOG §5.63。
+
+### 2026-12-05 · P0 取证完成：RKNN 2.3.0 跑通 yolov8n，NPU 实测 18.03 ms，RGA3 不能做 -128
+
+**背景**：`DESIGN_AI.md` §7 的 P0 有 5 项验收（SDK 版本 / 模型 IO 与量化 / 输出 shape / 单帧耗时 / RGA→`rknn_create_mem` 零拷贝）。上一条 WORKLOG 记录时这五项全是空的，本轮全部填成实测值。
+
+**取到的两件外部依赖**（探针在仓库外 `/tmp/rknn_p0/`；**头文件与 `.so` 副本已落位 `install/rk3588/{include/rknn,lib}`，见本条末尾「边界」**）：
+
+1. **`rknn_api.h`**：从 `rknn-toolkit2@**v2.3.0**`（不是 master）取，35,551 B / 803 行。
+   ⚠️ 关键：master 分支的 `rknn_init_extend` 已被改成含 `user_key` + `rknn_decrypt_key_mem`，**结构体布局变了**；`rknn_input`/`rknn_output` 两版一致。→ 必须锁 tag。
+2. **`yolov8n.rknn`**：官方 `rknn_model_zoo` **只发 onnx**（zbox 网盘 `…/examples/yolov8/yolov8n.onnx` = 12,650,184 B，可下；同目录试 `.rknn` 全 404）。最终从 `Qengineering/YoloV8-NPU@main:rk3588/yolov8n.rknn`（**5,683,348 B**）取到，`rknn_init` 通过。
+   ⚠️ 操作坑：`raw.githubusercontent.com` 对大文件**卡死在 65,536 B**（两次 180 s 超时），换 `cdn.jsdelivr.net/gh/…` 后 316 KB/s 成功。
+
+**五项验收结果**：
+
+| 验收项 | 结果 |
+| --- | --- |
+| SDK 版本 | `api_version=2.3.0 (c949ad889d@2024-11-07T11:35:33)`、**`drv_version=0.9.8`** |
+| 输入 | `images` `[1,640,640,3]` **NHWC int8** `zp=-128 scale=0.00392157(=1/255)` |
+| 输出 | **9 路**（不是 `[1,84,8400]`）：3 尺度 × (box 64ch raw / cls 80ch / sum 1ch)，全 NCHW int8；**DFL 在 CPU**、**sigmoid 已在图内** |
+| 单帧耗时 | `rknn_run` **avg 18.031 / min 15.151 / p50 17.058 / p99 26.810 ms**；`rknn_inputs_set(UINT8)` 另 **0.332 ms** |
+| 零拷贝 | `rknn_create_mem` → `fd=7`+`virt` 可写、`rknn_set_io_mem ret=0`、`improcess` 直写该 fd `status=1` 且 NPU 输出随输入变化 → **成立** |
+
+**顺带查出的三件反向事实**（都推翻了设计稿里的乐观假设）：
+
+1. **RGA3 不能做 `-128`**：模型要 int8(`zp=-128`)，RGA 出 uint8，差 128。`imquantize()`（`im2d_single.h:264`）在 RK3588 上直接 `status=0`（走 `RGA_BLIT` = RGA2 路径）；`improcess()`+`rga_buffer_t.nn`（`im2d_type.h:303`）**返回成功但静默忽略 offset**。→ API 在 ≠ 芯片支持。
+2. **不值得为零拷贝改模型**：`rknn_inputs_set(UINT8)` 只 0.332 ms（单帧 1.8%，8 fps 下 0.26% 单核）。为此维护一份"onnx 前插 `Sub(128)`"的模型不划算 → 定为 **Q6 建议方案**。
+3. **多核切分对单帧无收益**（1/2/3 核 = 20.56/22.62/18.49 ms），但**多实例并发真并行**（3 ctx 各绑一核 → 450 帧/3.087 s = **145.8 fps**）→ AI 节点用 1 ctx + 单核掩码即可。
+
+**另记两个 P2 会立刻踩的坑**：`rknn_create_mem` 是 **cacheable**（`rknn_api.h:85` 明文警告），CPU 与设备之间必须 `rknn_mem_sync`（本轮就因缺 sync 误判过一次"RGA 没写进去"）；输出的 `size_with_stride` 远大于 `size`（`[1,1,80,80]` 是 6400 vs 102400），按 `size` 分配会踩内存。
+
+**边界**：所有探针代码都在 `/tmp/rknn_p0/`（`rknn_probe.cpp` / `rga_probe.cpp` / `onnx_io.py`），**仓库内 C++ / CMake / config 零改动**，`src/pipeline/module_ai/` 仍未创建。**唯一落进仓库目录树的是依赖副本**：`install/rk3588/include/rknn/rknn_api.h`（35,551 B，tag v2.3.0）+ `install/rk3588/lib/librknnrt.so`（7,259,064 B，与 `librga.so` 同处）—— `install/` 在 `.gitignore` 内、**不进版本控制**，供 P1 的 `FindRKNN.cmake` 用 `NO_DEFAULT_PATH` 直接找；已验 `-I install/rk3588/include/rknn -L install/rk3588/lib -lrknnrt` + `-Wall -Wextra` **0 warning、运行全通**。文档义务按 §2.10 判 **L-B** → 本 WORKLOG 一条 + `DESIGN_AI.md` 多处回填（§0 C1/C3/C4/C7 + 新增 C8、§2.1、§5.1、§5.5、§5.6、§7、§8 八坑、§11 Q6–Q8、§12）+ TESTLOG §5.65/§4 一行 + `design/README.md` 状态 + 根 `README.md` / `docs/README.md` / `STATUS.md` / `ROADMAP.md` / `history/README.md` 索引同步。证据 → TESTLOG §5.65。
+
+**下一步**：P1 骨架（`module_ai` + `BUILD_AI_RKNN=OFF` + `config/ai.json`，`enable:false`）可开工；P2 的第一件事是 R2 的 RGA 分核验证（`imconfig` 是否按线程生效，P0 未覆盖）。
 
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

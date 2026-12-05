@@ -52,11 +52,11 @@ L1 一行的格式：
 - 从别的文档引用一个案例：`BUG_CASES.md §2.12（B12）`。
 - 本目录内部引用另一篇：`[BUG_CASES.md](BUG_CASES.md)`（同目录，直接写文件名）。
 
-## 5. 索引快照（截至 2026-12-03）
+## 5. 索引快照（截至 2026-12-05）
 
 | 项 | 规模 |
 | --- | --- |
-| TESTLOG 条目 | **§5.1–§5.50**（L1 冒烟行 + L2 任务小节），覆盖 T1/T2/T3/T5/T6/T7/T8/T9/T10a、崩溃采集、录像三格式、broker 与库边界守卫、OSD S0–S6、指令协议层与命令通道 |
-| WORKLOG 条目 | 按 `### YYYY-MM-DD · 主题`：2026-11 的进程拆分 / 崩溃采集 / 录像 / T6 / T7 / T8，2026-12 的 OSD S0–S6 与协议层（含同日九次演变） |
-| BUG_CASES 案例 | **B1–B28**（B12 handler 信号屏蔽无 core、B13 符号偏移语义、B15 FFmpeg 头缺 `extern "C"`、B20 `common_api` 的 MPP `DT_NEEDED`、B26 协议真源零 topic、B27 白名单外表无声失效、B28 `seq=0` 说好不回执却照发） |
-| 最新一批 | 2026-12-03：`evs_media` 接上命令通道（TESTLOG §5.49）+ `seq=0` 不回执（§5.50 / BUG_CASES §2.28 / INTERVIEW §4.34）+ 终端纪律 `.clinerules/01-terminal.md` |
+| TESTLOG 条目 | **§5.1–§5.65**（L1 冒烟行 + L2 任务小节），覆盖 T1/T2/T3/T5/T6/T7/T8/T9/T10a、崩溃采集、录像三格式、broker 与库边界守卫、OSD S0–S6、指令协议层与命令通道、升级运行时 M0–M3 与下载层硬化、**AI 检测节点选型探针与 P0 取证** |
+| WORKLOG 条目 | 按 `### YYYY-MM-DD · 主题`：2026-11 的进程拆分 / 崩溃采集 / 录像 / T6 / T7 / T8，2026-12 的 OSD S0–S6 与协议层（含同日九次演变）、升级运行时 M0–M3、终端纪律、**AI 检测节点 P0 取证** |
+| BUG_CASES 案例 | **B1–B39**（B12 handler 信号屏蔽无 core、B13 符号偏移语义、B15 FFmpeg 头缺 `extern "C"`、B20 `common_api` 的 MPP `DT_NEEDED`、B26 协议真源零 topic、B27 白名单外表无声失效、B28 `seq=0` 说好不回执却照发、B38 版本戳跟着打包走、**B39 `im_nn_t`/`imquantize` 存在但 RGA3 静默不生效**） |
+| 最新一批 | 2026-12-05：AI 检测节点 P0 取证（TESTLOG §5.65）+ `im_nn_t` 静默降级（BUG_CASES §2.39 / INTERVIEW §4.45）+ `DESIGN_AI.md` 落库 + `install/rk3588/{include/rknn,lib}` 依赖落位 |

@@ -73,6 +73,7 @@
 
 
 
+
 | 2026-11-09 | **P0-13** NV12 UV 平面错位（mp4 路 Y 正常、UV 绿斑/花屏） | `cmake --build build -j8` → `BUILD_EXIT=0`；四路 `testnode ../config/node.json` → `EXIT=0`、`hal_h265e_v580_ret_task` 报错 **0** 次、29.82 / 23.94 / 23.93 / 23.96fps；拉流解码统计 `U=128.1±10.9 / V=128.0±1.6`（修复前 `105.4±41.1 / 105.5±41.2`，源文件 `126.6±11.0 / 128.2±1.7`）；ch0（1920×1080）`U=70.5±66.1 / V=68.7±64.3` 与修复前一致（无回归）；T5 `passes=64` / T3 `passes=104` / T2 `ALL PASS`（见 5.11） | ✅ 通过（UV 与源吻合，1080p 路零回归） |
 | 2026-11-09 | **P0-14** 池块 `FrameBuffer` 视图被跨链路改写（四路下 1080p 路下半屏全绿） | `cmake --build build -j8` → `BUILD_EXIT=0`；四路 `testnode ../config/node.json` → 四路照常出帧；拉流解码统计 ch0（1920×1080）**坏帧 0/166**（修复前四路 51/64、两路 63/129）、ch1（1024×576）**坏帧 0/73**；T5 `passes=64` / T3 `passes=104` / T2 `ALL PASS`；冒烟 `run.sh EdgeVisionService` → `EdgeVisionService start`（见 5.12） | ✅ 通过（下半屏绿关闭，1080p/576p 两路均无坏帧） |
 | 2026-11-10 | **P0-9** `MemInit()`/`FreeMem()` 泄漏（`FrameBuffer` 堆内存从不释放） | `cmake --build build -j"$(nproc)"` → `BUILD_RC=0`；仓库外探针 `/tmp/mem_probe` 连跑 6 轮 `MemInit(2)+FreeMem()`：修复前每轮净增 12,443,648 B 且永不归还，修复后 init 12.52 MB → free 回落 82 kB、6 轮零累积（当时残余 128 B/轮 `MemSlot`，已由 P0-11 收口）；四路 `testnode` SIGINT → `FreeMem 完成` + `exit_code=0`（见 5.13） | ✅ 通过（帧内存逐轮完整回收） |
@@ -102,6 +103,11 @@
 | 2026-12-03 | **指令协议（按组件分文件）**：新增 `src/comm/protocol/{cmd_protocol.{h,cpp},media_protocol.{h,cpp},comm_protocol.h,upgrade_protocol.h,README.md}`（comm / upgrade 为空骨架） | 按本轮约定**未接总线、未进 CMake**；仓库外验收程序 `/tmp/t_cmd_protocol.cpp`：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd …` → **BUILD_RC=0**（0 warning）；`/tmp/t_cmd` → **RESULT: PASS (fail=0)**：8 条正向（五条命令 + 预留，逐条打印 `selector` 与 patch 形状）、10 条负向（`v=2` / 跨段 `target` / 未知助记符 / `0x0400` / `size=5000` / 类型不符 / `osd.enable` 带 selector / `osd.element.color` 缺 selector / `query` 带值 / `0x0100`）+ 回执编码 + `Encode→Decode` 往返（见 5.42） | ✅ 通过（协议层自洽；patch 形状已按 `osd_params.cpp:975`（顶层 `enable`）与 `:1052`（`elements[].select` + 字段合并）核对，**未真跑 OSD 节点**） |
 | 2026-12-03 | **文档止损 + 义务分级**（用户选 4+1+2）：新建 `docs/history/WORKLOG.md`（收编 `.clinerules` / `AGENTS.md` 里全部「工作树追加 / 已入库追加」段落，9 条 + 1 补记，**逐字未删**）；两份入口文件改为「指针 + 跳读表 + 硬约束 12 条 + 收尾」；`docs/HANDOFF.md` 新增 **§2.10 文档义务分级（L-A / L-B / L-C）** + §2.9 自检项 + R5 表登记 `WORKLOG.md` + R6 第 2 条改为按级回写；`docs/README.md` 索引表 / 目录树 / 维护规则同步 | 体量：`AGENTS.md` 36 行 20,604 B → **35 行 2,415 B**（-88%）、`.clinerules/00-handoff.md` 88 行 25,371 B → **63 行 5,764 B**（-77%）、`WORKLOG.md` 新建 61 行 19,564 B（两份合计 45,975 B → 27,743 B，-40%，且由"两份近似拷贝"变为"一份真源 + 两份入口"）；协议层复验：`g++ -std=c++14 -Wall -Wextra -Wswitch -I src/common -I src/comm/protocol -o /tmp/t_cmd2 /tmp/t_cmd_protocol.cpp src/comm/protocol/{cmd_protocol,media_protocol}.cpp` → **BUILD_RC=0**（0 warning）、`/tmp/t_cmd2` → **RESULT: PASS (fail=0)** / `RUN_RC=0`（8 正向 + 10 负向 + 回执 + `Encode→Decode` 往返，与 §5.42 记录一致） | ✅ 通过（纯文档，未改 C++ / CMake / config，未重新编译工程；本轮自身按 §2.10 判 = **L-A**，仅该级要求的一行） |
 | 2026-12-04 | **文档全量对齐「构建戳跟编译走」（根目录 + 索引 + 计数）**：根 `README.md`（进程形态「骨架」→ 已落地、升级行补 264 项 + 每进程版本号 + `.build_stamp`、主要缺口去掉「解包/systemctl 未实现」、`make package` 用法与版本语义、自检 264/17、索引 722 → **831**、末尾基线 2026-12-04）、`src/README.md`（`evs_upgrade` 桩 → 已落地、`libupgrade_api` 补 6 个模块、T7 247 → **264**）、`docs/STATUS.md`（814 → **831**、T7 247 → **264**、§1 升级行补「版本与判重」段）、`docs/ops/COMMANDS.md`（新增 **§1.2 打包发版**+目录项）、`src/upgrade/toolkit/README.md`（`<ver>` 来源 + 原地覆盖）、`scripts/README.md` / `scripts/tests/README.md`（T7 264、rollback 已真实现）、`scripts/deploy/README.md`（`OnFailure` 现状措辞）、`docs/README.md`（两篇设计去掉「骨架/桩」）、`docs/design/README.md` + `docs/design/ROADMAP.md` + `docs/design/DESIGN_UPGRADE.md` + `docs/design/DESIGN_PROCESS_SPLIT.md`（状态行/现状列去「骨架·仍是桩」、T7 247 → **264**）、`src/upgrade/README.md`（§7.11 补 B38 引用）、`docs/HANDOFF.md` §0（工作树 干净 → **54 项未提交**）、**新增** `BUG_CASES` §2.38（B38）+ §1 索引行 + `INTERVIEW` §4.44 + 速查表 3 行 | 残留扫描：`grep -rn '\b146\b\|\b247\b\|\b814\b\|\b722\b' --include='*.md' .`（排除 `3rdparty/` 与 TESTLOG/BUG_CASES 历史记录）→ 仅剩历史记录本身的原始口径，当前口径全部 264 / 831；`grep -rn 'E_NOTIMPL' --include='*.cpp' --include='*.h' src/upgrade src/main/upgrade` → 只剩 `upgrade_types.h/.cpp` 的枚举定义与字符串表（无桩调用），据此把「解包/systemctl 仍是桩」全部改写；`git diff --check` → 0 空白错误 | ✅ 通过（纯文档，未改 C++ / CMake / config / Makefile，未重新编译；本轮按 §2.10 判 = **L-A**） |
+| 2026-12-05 | 规则增补：终端用完即删 / 优先复用空闲终端 | 文档改动：`.clinerules/01-terminal.md` §1 加 2 条规则、`docs/ops/COMMANDS.md` 新增 §13.5（判据 + 命令）；`git diff --check` 通过；**未改代码 / 配置，未编译** | ✅ 文档一致（规则类改动，无运行验证需求） |
+| 2026-12-05 | **AI 检测节点选型（`DESIGN_AI.md` 初稿）** | 仓库外探针（不进 CMake）：`/tmp/rga_bench`（`pool::FrameMemAlloc` 的 MPP DRM fd → RGA，N=300）→ `NV12 1920x1080→RGB888 640x640 avg=1.734 ms`、`1280x720→640 avg=1.008 ms`、`1080p→320 avg=1.712 ms`；`/tmp/nms_bench{,_2}` → 后处理 `int8 直读 + class_filter = 0.095 ms`（fp32 80 类全扫 1.489 ms，**15.7×**）、`memcpy 1.17MB = 0.146 ms`；环境复核 `librknnrt version: 2.3.0`、`rknn_api.h` 确认缺失、`rga 1.9.1_[4]`、`FrameMemIsMpp=1`。三个探针 `rc=0` | ✅ 通过（纯文档 + 探针，**未改代码 / CMake / 配置，未重新编译工程**；按 §2.10 判 **L-B**，证据明细见 §5.63） |
+| 2026-12-05 | **30 fps 硬指标基线（4 路并发实测 + RGA 分核确认）** | `cd out/bin && timeout --preserve-status -s INT 20 ./evs_media <绝对路径>/config/node.json` → 建成 4 条、`rc=0`、`FreeMem 完成`、无残留；ch0（1080p@30）主链合计 **18.621 / 18.759 / 40.466 / 19.231 ms**（帧间隔 33.33 → **余量 14.1–14.7 ms**）、实测 `29.34/29.74/29.92/30.55fps`；ch1~3 `23.79–24.07fps`（23.976fps 源上限）；**发现既有毛刺**：`rtsp0` 7.08 → **26.51 ms**、`vi3` → **24.38 ms**（与 AI 无关）；RGA 分核 API 确认（`im2d_type.h` `IM_SCHEDULER_RGA3_CORE0/CORE1/RGA2_CORE0` + `IM_CONFIG_PRIORITY`） | ✅ 通过（**未改代码 / 配置**；结论 = 30 fps 指标可保，核算见 DESIGN_AI §5.6，明细 §5.64） |
+| 2026-12-05 | **P0 取证落地：RKNN 2.3.0 真实推理（首次拿到模型与头文件）** | 头文件 `rknn_api.h` 取 **tag v2.3.0**（35,551 B/803 行；master 版 `rknn_init_extend` 已变 → 不能用）；模型 `Qengineering/YoloV8-NPU@rk3588/yolov8n.rknn` **5,683,348 B**（`raw.githubusercontent` 卡死 64 KB → 改 `cdn.jsdelivr.net` 成功）；`/tmp/rknn_p0/rknn_probe` → `sdk api=2.3.0 drv=0.9.8`、输入 `[1,640,640,3] NHWC int8 zp=-128 s=1/255`、**输出 9 路**（3 尺度 × box64/cls80/sum1）、`rknn_run` **avg 18.031 ms / p99 26.810**、`rknn_inputs_set(UINT8)` **0.332 ms**；core_mask 1/3/7/0 = 20.56/22.62/18.49/20.43 ms；3 进程各绑一核 150 帧 → 墙钟 3.087 s = **145.8 fps**；`rga_probe` → `create_mem fd=7` + `set_io_mem ret=0` + `improcess` 直写 rknn fd `status=1`、NPU 输出随输入变化；但 **`imquantize` status=0（RGA3 不支持 nn）**、`improcess+nn` 静默忽略 offset（详见 §5.65） | ✅ 通过（探针全在 `/tmp/rknn_p0/`，**未改仓库代码/CMake/配置**；依赖副本落 `install/rk3588/{include/rknn,lib}`，`.gitignore` 内不进 git；按 §2.10 属 **L-B**） |
+
 
 
 
@@ -2603,7 +2609,270 @@ T7 不受影响（本轮未重跑，因为改的是 Makefile 薄包装，不涉�
 
 ---
 
+### 5.63 L2 · AI 检测节点选型：耗时实测探针（RGA 预处理 + YOLOv8 后处理）（2026-12-05）
 
+**目的**：给 `docs/design/DESIGN_AI.md` 的「耗时预算表」取本机数据，回答「AI 接进链路后耗时能不能接受、怎么优化」。本轮**未改任何代码 / 配置 / CMake**，探针全部在仓库外 `/tmp`。
+
+**探针与命令**
+
+| 探针 | 命令 |
+| --- | --- |
+| RGA 预处理 | `g++ -std=c++14 -O2 -I src/common -I install/rk3588/include -o /tmp/rga_bench /tmp/rga_bench.cpp -L out/lib -lframe_pool_api -L install/rk3588/lib -lrga` → `LD_LIBRARY_PATH=out/lib:install/rk3588/lib /tmp/rga_bench` |
+| 后处理基线 | `g++ -std=c++14 -O2 -o /tmp/nms_bench /tmp/nms_bench.cpp && /tmp/nms_bench` |
+| 后处理优化对比 | `g++ -std=c++14 -O2 -o /tmp/nms_bench2 /tmp/nms_bench2.cpp && /tmp/nms_bench2` |
+
+RGA 探针用 `pool::FrameMemAlloc` 拿 **MPP DRM 缓冲**（`FrameMemIsMpp=1`）并以 `wrapbuffer_fd` 两端做 `improcess(..., IM_SYNC)`，与生产路径一致；先 20 次预热再 300 次取均值。
+
+**结果**（原始输出）
+
+```
+[rga_bench] header rga_api version 1.9.1_[4]
+[rga_bench] imcheckHeader = Run successfully
+[rga_bench] FrameMemIsMpp = 1 (1 = DRM 缓冲，与生产路径一致)
+[rga_bench] fds: src=8 dst640=9 dst320=10
+[rga_bench] NV12 1920x1080 -> RGB888 640x640 : avg= 1.734 ms  min= 1.564 ms (N=300)
+[rga_bench] NV12 1920x1080 -> RGB888 320x320 : avg= 1.712 ms  min= 1.488 ms (N=300)
+[rga_bench] NV12 1280x720  -> RGB888 640x640 : avg= 1.008 ms  min= 0.895 ms (N=300)
+[nms_bench] N=8400 C=80 conf=0.35 nms=0.45 max_det=20
+[nms_bench] avg=1.776 ms  min=1.706 ms  keep_avg=20.0  (steps=200)
+[nms_bench] [memcpy] 640x640x3 (1.17 MB) avg=0.146 ms
+[nms_bench2] [1] fp32  80类全扫                avg= 1.489 ms min= 1.476 ms  cand=8400
+[nms_bench2] [2] fp32  只扫1类(class_filter)    avg= 0.139 ms min= 0.134 ms  cand=1783
+[nms_bench2] [3] int8 直读 80类全扫            avg= 1.106 ms min= 1.100 ms  cand=8400
+[nms_bench2] [4] int8 直读 + 只扫1类（推荐）    avg= 0.095 ms min= 0.092 ms  cand=1822
+```
+
+**结论**
+
+1. RGA 预处理（1080p NV12 → 640 RGB888，DRM fd 直通）**1.73 ms**，不是瓶颈；换 720p 源降到 **1.01 ms**（读带宽主导——320 目标 1.71 ms 与 640 持平可证）。
+2. 后处理最坏 1.49 ms；`int8 直读 + class_filter`（只扫关心类）**0.095 ms，收益 15.7×** → 定为默认配置。
+3. 单次检测 ≈ **20–27 ms**（含待实测的 NPU 18–25 ms），其中 **92% 在推理** → 方案定为「链内异步 + 抽帧」，主链增量 ≤0.5 ms（DESIGN_AI §3.2 / §5.4）。
+4. **NPU 推理本身未实测**（缺 `rknn_api.h` 与 `.rknn` 模型）→ DESIGN_AI 已把该项标为「待 P0 实测」，不写死数字。
+
+**环境复核**：`librknnrt version: 2.3.0 (c949ad889d@2024-11-07T11:35:33)`；`/usr/include/rknn*.h` **不存在**；NPU 驱动 `RKNPU fdab0000.npu` + IOMMU enabled。
+
+**结论**：✅ 三个探针 `rc=0`；本轮为「设计文档 + 探针」（按 §2.10 判 **L-B**），**未改代码 / CMake / 配置，未重新编译工程**。
+
+---
+
+### 5.64 L2 · 30 fps 硬指标基线：4 路并发实测 + RGA 分核能力确认（2026-12-05）
+
+**目的**：用户把验收指标明确为「AI 接进链路后**输出帧率不得跌破 30 fps**」。此前只有单路历史数（30 fps → 节点合计 14.9 ms），**4 路并发的主链余量没有存档**；另需确认「AI 的 RGA 会不会把 OSD 的 RGA 堵在同一个队列里」这一硬件事实。
+
+**命令**
+
+```
+cd out/bin && timeout --preserve-status -s INT 20 ./evs_media /mnt/nvme/workspace/EdgeVisionService/config/node.json
+```
+
+**结果**（4 路并发：ch0 = `/dev/video0` 1920×1080@30 + OSD 三元素含 PiP；ch1~3 = `build/file/test{1,2,3}.mp4` 1024×576@23.976）
+
+```
+[builder] 汇总: 建成 4 条, 失败 0 条, 跳过 0 条
+[print0] frame#30 耗时(ms): vi0=8.136 osd0=3.409 rtsp0=7.076 rec0=0.000 | 节点合计=18.621 首尾跨度=44.036 | 实测=29.74fps
+[print0] frame#60 耗时(ms): vi0=8.159 osd0=3.337 rtsp0=7.262 rec0=0.001 | 节点合计=18.759 首尾跨度=44.169 | 实测=29.92fps
+[print0] frame#90 耗时(ms): vi0=9.806 osd0=4.149 rtsp0=26.511 rec0=0.000 | 节点合计=40.466 首尾跨度=64.491 | 实测=29.34fps
+[print0] frame#120 耗时(ms): vi0=8.791 osd0=3.353 rtsp0=7.086 rec0=0.001 | 节点合计=19.231 首尾跨度=44.002 | 实测=30.55fps
+[print1] frame#60 耗时(ms): vi1=4.052 osd1=0.749 rtsp1=8.952 | 节点合计=13.753 首尾跨度=51.557 | 实测=23.96fps
+[print1] frame#90 耗时(ms): vi1=12.243 osd1=0.714 rtsp1=9.118 | 节点合计=22.075 首尾跨度=51.662 | 实测=23.95fps
+[print2] frame#90 耗时(ms): vi2=12.169 rtsp2=2.635 | 节点合计=14.804 首尾跨度=44.378 | 实测=24.07fps
+[print3] frame#90 耗时(ms): vi3=24.377 rtsp3=8.957 | 节点合计=33.334 首尾跨度=50.747 | 实测=23.92fps
+[main] FreeMem 完成，进程正常退出  rc=0
+```
+
+帧率全量：ch0 = `29.34 / 29.74 / 29.92 / 30.55`；ch1~3 = `23.79 / 23.80 / 23.84 / 23.92 / 23.95(×3) / 23.96 / 24.07`（与 23.976 fps 源一致）。
+
+**结论**
+
+1. **ch0 正常帧主链合计 18.6–19.2 ms / 帧间隔 33.33 ms → 余量 14.1–14.7 ms（42–44%）**。AI 硬化版（RGA 在 AI 线程）只加 ~0.15 ms、简单版加 0.46 平均 / 1.73 毛刺 → **30 fps 指标可保**（设计核算见 DESIGN_AI §5.6）。
+2. **主链已有偶发毛刺**：`rtsp0` 7.08 → **26.51 ms**（+19 ms）、`vi3` → **24.38 ms**；`#90` 该帧合计 40.5 ms、实测 29.34 fps（掉一拍）。**与 AI 无关的既有现象**，但必须先有这份基线，否则 P2 改完分不清责任归属。
+3. ch1~ch3 受 **23.976 fps 源**限制物理上到不了 30 fps → 「总帧率 ≥ 30 Hz」只对 ch0 成立；若要求 4 路都 30，需换素材且换 1080p30 后软解成本 ×3.5，反而保不住。
+4. **RGA 可物理分核**：`install/rk3588/include/rockchip/im2d_type.h` 有 `IM_SCHEDULER_RGA3_CORE0 / CORE1 / RGA2_CORE0`（99–106 行）与 `IM_CONFIG_SCHEDULER_CORE`、`IM_CONFIG_PRIORITY`（167–169 行），`librga.so` 内含 `rga_core` 合法性校验串 → AI 可指定 `RGA3_CORE1`、OSD 保持 `CORE0`，不与主链抢同一队列。**`imconfig` 是进程级还是线程级未验证 → 列为 P0 项**。
+
+**副作用检查**：只读运行，`config/` 未改、`crash/` 无新增、`pgrep evs_media` 无残留、`rc=0`（SIGINT 有序退出后 `FreeMem` 完成）。
+
+**结论**：✅ 通过（4 路建成 + 帧率与历史基线一致，无回归；本轮仍**未改代码**，按 §2.10 属 **L-B** 文档/取证）。
+
+### 5.65 L2 · P0 取证落地：RKNN 2.3.0 真实推理 + 模型 IO/量化 + 零拷贝与 RGA 边界（2026-12-05）
+
+**目的**：`DESIGN_AI.md` §7 的 P0 全部验收项一次做完，把"待 P0 实测"的空格全部填成真实数字（此前 §5.63 只有 RGA/后处理/NPU 缺失）。
+
+**环境（逐条实测，纠正了 §2.1 的三处旧描述）**
+
+| 项 | 实测 | 与旧描述差异 |
+| --- | --- | --- |
+| `librknnrt.so` | `/usr/lib/librknnrt.so` + `/lib`，`strings` → `librknnrt version: 2.3.0` / `2.3.0 (c949ad889d@2024-11-07T11:35:33)` | 与旧一致 ✅ |
+| 驱动版本 | **`drv_version=0.9.8`**（`rknn_query(RKNN_QUERY_SDK_VERSION)` 返回） | 新增事实 |
+| `install/rk3588/lib/librknn*` | **不存在**（`ls` 无匹配） | ⚠️ 旧文里有"放在 install" 的暗示 → 实际直接用系统库，CMake 不需要 `-L install/.../lib -lrknnrt` 之外的额外布置 |
+| `rknn_api.h` | 板端原本 **没有**（`find / -name rknn_api.h` 空） | 与旧一致 ✅ |
+| 头文件取回 | 从 `raw.githubusercontent.com/airockchip/rknn-toolkit2/**v2.3.0**/rknpu2/runtime/Linux/librknn_api/include/rknn_api.h` → **35,551 B / 803 行**（md5 `f5593a2f…`） | 已可离线复用 |
+| master 头 vs v2.3.0 头 | `rknn_input`/`rknn_output` **完全一致**；**`rknn_init_extend` 被改过**（master 新增 `rknn_decrypt_key_mem` + `user_key`） | 新增坑：**必须用 tag 版**，不能用 master |
+| `librga` | `rga_api version 1.9.1_[4]`，`imcheckHeader=1`，`install/rk3588/lib/librga.so`（216,816 B） | 与旧一致 ✅ |
+| NPU debugfs | `/sys/kernel/debug/rknpu/{version,load}` **Permission denied**（非 root） | 新增：核占用只能靠自测，不能靠 debugfs |
+
+**模型获取（两条都验证过，最终用的是第 2 条）**
+
+1. 官方 `rknn_model_zoo/examples/yolov8/model/download_model.sh` 只下 **onnx**：
+   `https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0f…/examples/yolov8/yolov8n.onnx` → **http=200 / 12,650,184 B**（可用，zbox 网盘直连有效）。
+   同目录试 `yolov8n.rknn` / `yolov8s.rknn` / `yolov8n_fp16.rknn` / `yolov8n_i8.rknn` → **全部 404**（网盘不放预转模型）。
+2. `github.com/Qengineering/YoloV8-NPU` 有 `rk3588/yolov8n.rknn`（**5,683,348 B**，正好 RK3588 target）。
+   ⚠️ `raw.githubusercontent.com` 对 >64 KB 文件**卡死在 65,536 B**（两次 180 s 超时），改 **`cdn.jsdelivr.net/gh/…`** 后 **316 KB/s 下载成功** → 记入取模型的操作坑。
+3. 板端**不能**自己转：`rknn-toolkit2` 官方 wheel 只有 `linux_x86_64`（`csukuangfj/rknn-toolkit2` 镜像里 1.6.2/2.3.0 全是 x86），`python3 -m pip` / `ensurepip` 本机都不可用 → 转换必须在 x86，板端只做推理。
+
+**探针（仓库外，未入库）**
+
+```bash
+g++ -std=c++14 -O2 -I/tmp/rknn_p0 -o /tmp/rknn_p0/rknn_probe /tmp/rknn_p0/rknn_probe.cpp -lrknnrt
+./rknn_probe /tmp/rknn_p0/yolov8n_rk3588.rknn 100 [core_mask]
+```
+
+**① SDK 与 IO 属性（原始输出）**
+
+```
+[probe] model=/tmp/rknn_p0/yolov8n_rk3588.rknn bytes=5683348
+[probe] rknn_init OK
+[probe] sdk: api_version=2.3.0 (c949ad889d@2024-11-07T11:35:33) drv_version=0.9.8
+[probe] n_input=1 n_output=9
+[in] idx=0 name="images" n_dims=4 dims=[1,640,640,3] elems=1228800 size=1228800 fmt=NHWC type=int8 qnt=affine_asym zp=-128 scale=0.00392157
+[out] idx=0 name="318"                  dims=[1,64,80,80] elems=409600 size=409600 fmt=NCHW type=int8 zp=-58  scale=0.117659
+[out] idx=1 name="onnx::ReduceSum_326"  dims=[1,80,80,80] elems=512000 size=512000 fmt=NCHW type=int8 zp=-128 scale=0.00310353
+[out] idx=2 name="331"                  dims=[1,1,80,80]  elems=6400   size=6400   fmt=NCHW type=int8 zp=-128 scale=0.00317275  size_with_stride=102400
+[out] idx=3 name="338"                  dims=[1,64,40,40] elems=102400 size=102400 fmt=NCHW type=int8 zp=-45  scale=0.0937474
+[out] idx=4 name="onnx::ReduceSum_346"  dims=[1,80,40,40] elems=128000 size=128000 fmt=NCHW type=int8 zp=-128 scale=0.00359438
+[out] idx=5 name="350"                  dims=[1,1,40,40]  elems=1600   size=1600   fmt=NCHW type=int8 zp=-128 scale=0.00362673  size_with_stride=30720
+[out] idx=6 name="357"                  dims=[1,64,20,20] elems=25600  size=25600  fmt=NCHW type=int8 zp=-34  scale=0.0830356
+[out] idx=7 name="onnx::ReduceSum_365"  dims=[1,80,20,20] elems=32000  size=32000  fmt=NCHW type=int8 zp=-128 scale=0.00387418
+[out] idx=8 name="369"                  dims=[1,1,20,20]  elems=400    size=400    fmt=NCHW type=int8 zp=-128 scale=0.00392157  size_with_stride=10240
+```
+
+> 同一份 onnx（用 `/tmp/rknn_p0/onnx_io.py` 自写 protobuf 解析，不装 `onnx` 库）读出 9 个 graph output，**与 rknn 完全同构**：`[1,64,80,80]/[1,80,80,80]/[1,1,80,80]` × 3 尺度。ONNX 侧信息：`nodes=228 initializers=126`，op 直方图 `Conv 63 / Sigmoid 60 / Mul 57 / Concat 13 / Split 8 / ReduceSum 3 / Clip 3`，末尾 `…Conv → Sigmoid → ReduceSum → Constant → Clip`。
+
+**② 单帧耗时（YOLOv8n @640 int8，N=100，warmup 10）**
+
+| core_mask | avg | min | p50 | p99 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| `1`(=CORE_0) | 20.563 | 15.065 | 20.852 | 23.877 | 单核 |
+| `3`(=CORE_0_1) | 22.624 | 15.719 | 22.558 | 27.133 | **比单核更慢** |
+| `7`(=CORE_0_1_2) | 18.485 | 14.855 | 17.051 | 24.439 | 三核切分单帧 |
+| `0`(=AUTO) | 20.425 | 15.253 | 19.975 | 31.020 | 默认 |
+| 首次（默认） | 19.908 | 14.275 | 20.409 | 30.875 | — |
+
+**分段拆分（mask=1，N=100）**：
+```
+[probe] 拆分: rknn_inputs_set(UINT8)=0.332 ms/次  rknn_run(NPU)=18.031 ms/次
+[probe] rknn_run N=100 avg=17.882 ms  min=15.151  p50=17.058  p99=26.810  max=26.810
+```
+
+**③ 三核并发吞吐（3 个进程各绑一核，各 150 帧）**
+
+```
+[probe] rknn_run N=150 avg=16.600 ms  min=14.385  p50=16.203  p99=21.431  max=22.459
+[probe] rknn_run N=150 avg=17.167 ms  min=14.795  p50=16.619  p99=22.361  max=22.686
+[probe] rknn_run N=150 avg=18.262 ms  min=15.168  p50=18.111  p99=24.621  max=25.014
+wall_ms=3087        → 450 帧 / 3.087 s = 145.8 fps
+```
+→ 三核**真并行**：并发时各自延迟不退化（反而略降），说明 NPU 三核之间无共享瓶颈；**单核 50 fps 已远超 AI 需要的 8 fps**。
+
+**④ 零拷贝：`rknn_create_mem` + `rknn_set_io_mem`**
+
+```
+[probe] create_mem: fd=7 phys=0xff540000 virt=0x7f8239f000 size=1228800 offset=0
+[probe] create_mem writable: first=0x5A last=0xA5
+[probe] rknn_set_io_mem(ret=0) OK（输入零拷贝可用）
+[native_in] dims=[1,640,640,3] fmt=NHWC type=int8 zp=-128 scale=0.00392157   ← native attr 与 attr 一致
+```
+→ `rknn_create_mem` 给出可用的 dma-buf fd / phys / virt；**输入零拷贝在 API 层成立**。
+
+**⑤ RGA 直写 rknn 输入 dma-buf（`/tmp/rknn_p0/rga_probe.cpp`）**
+
+```bash
+g++ -std=c++14 -O2 -I install/rk3588/include -I/tmp/rknn_p0 -o rga_probe rga_probe.cpp -lrknnrt -L install/rk3588/lib -lrga
+LD_LIBRARY_PATH=install/rk3588/lib ./rga_probe /tmp/rknn_p0/yolov8n_rk3588.rknn
+```
+
+```
+[probe] in_mem fd=7 size=1228800 | src_mem fd=8 size=1638400
+[probe] set_io_mem ret=0
+[gray114]   out[0]head=09 E7 D6 D2 CE CD CC C9 C8 CA  out[1]head=81 81 81 81 …
+[probe] imcheckHeader=1
+rga_api version 1.9.1_[4]
+[probe] improcess(RGBA->RGB888 into rknn fd) status=1 OK
+[probe] in_mem after RGA: FF 00 00 FF  (输入 FF 00 00 = 纯红)
+[rga_red]   out[0]head=06 E5 D8 D2 C9 C8 CB C9 C7 C8  out[1]head=81 81 81 81 …
+```
+→ **RGA 能直接写 rknn 的 dma-buf**（`status=1`，无 `ERROR_VERSION`），且 NPU 输出随输入变化（`09 E7…` → `06 E5…`）⇒ **RGA→NPU 零拷贝链路真实可用**。
+
+**⑥ 但 RGA 做不了 `-128` 偏移（这决定预处理方案）**
+
+模型输入是 **int8 / zp=-128 / scale=1/255**，而 RGA 输出是 **uint8(0..255)**，两者差 128。两条"让 RGA 顺手减 128"的路都试了：
+
+```
+[probe] A imquantize status=0 -> head=77 77 77 (期望 7F 80 80)
+  RgaBlit(1483) RGA_BLIT fail: Invalid argument
+  opt version[0x0]: set_core[0x0], priority[0]
+  nn: scale[r,g,b] = [1, 1, 1], offset[r,g,b] = [0xffffff80, 0xffffff80, 0xffffff80]
+
+[probe] B improcess+nn status=1 -> head=00 00 FF (期望 80 80 7F)
+```
+- **A `imquantize()` 直接 `status=0`（FAILED）**：它走 `RGA_BLIT`（**RGA2 时代的路径**），RK3588 只有 RGA3 → `Invalid argument`。**不支持**。
+- **B `improcess()` + `rga_buffer_t.nn`**：`status=1` 成功，但输出 `00 00 FF` 是**纯 CSC 结果**（源 RGBA(0,0,255) → RGB `00 00 FF`），**`nn` 的 offset 被静默忽略**，不报错。
+- 代码位置佐证：`im2d_type.h:275-282`（`im_nn_t{scale_r/g/b, offset_r/g/b}`）、`:303`（`rga_buffer_t` 里的 `nn` 字段）、`im2d_single.h:264`（`imquantize` 声明）——API 在，**RK3588 硬件不支持**。
+
+→ **结论：零拷贝输入的最后一公里不能靠 RGA**。三条路里选第 3 条：
+
+| 路 | 成本 | 判断 |
+| --- | --- | --- |
+| ① RGA 出 uint8 → CPU NEON 减 128 | 手工 NEON，~1.2 MB 读写 | 引入新代码路径，收益无 |
+| ② 改模型（onnx 前插 `Sub(128)`，输入声明 uint8） | 需 x86 重转一次模型 | 理论最优（NPU 内部免费做），但**当前不值得**（见下） |
+| ③ **直接 `rknn_inputs_set(type=UINT8, fmt=NHWC)`，让 runtime 转** | **实测 0.332 ms/次** | ✅ **选这条**（§5.63 旧估算 `memcpy 1.17MB = 0.146 ms`，实测转换+拷贝 0.332 ms，量级一致） |
+
+**⑦ cacheable 陷阱（`rknn_create_mem` 的内存必须手工 flush）**
+
+`rknn_api.h:85` 原文：
+> *"Users cannot directly access `output_mem->virt_addr`, which will cause **cache consistency problems**. If you want to use `output_mem->virt_addr`, you must use `rknn_mem_sync(ctx, mem, RKNN_MEMORY_SYNC_FROM_DEVICE)` to flush the cache."*
+
+实测踩到：不 sync 时 CPU 通过 `virt_addr` 读 RGA 刚写入的内容会读到**陈旧值**（同一份代码两次运行分别读到 `FF 00 00 FF` 与 `00 00 00 00`）。加上 `SYNC_TO_DEVICE`（CPU 写后）/ `SYNC_FROM_DEVICE`（设备写后）后，`00 00 FF` 稳定可复现。
+
+→ **生产影响**：AI 输入由 RGA 写、NPU 读（都是 DMA 设备）**不需要 CPU sync**；但**后处理要 CPU 读 9 路输出** → 走 `rknn_outputs_get()`（runtime 内部管理）而不是自己 `set_io_mem` 绑输出，可绕开手工 flush。
+
+**⑧ 三个必须先知道的布局坑**
+
+1. **输出是 9 路、不是 `[1,84,8400]`**：3 尺度 × (box 64ch raw / cls 80ch / sum 1ch)。**DFL 不在图里**（box 是 4×16 的 raw 分布）→ CPU 要做 `softmax(16)×arange(16)` 求和；**sigmoid 已在图里**（cls 输出直接是 0..1，`zp=-128 scale≈0.0031`）。
+2. **`sum` 单通道是"快速筛"开关**：官方 `postprocess.cc:246-253` 先判 `score_sum < thres → continue`，**跳过 80 类遍历与 DFL**。这是官方省 CPU 的核心手法，本项目后处理照抄（§5.5 的 0.095 ms 估算因此仍成立）。
+3. **`size_with_stride` 远大于 `size`**：`[1,1,80,80]` 是 `size=6400 / size_with_stride=102400`（**16×**），`[1,1,40,40]` 是 `1600 / 30720`。**若自己按 `size` 分配输出缓冲会踩内存**；用 `rknn_outputs_get` 则不用管。
+
+**关键发现（5 条，全部推翻或修正了 P0 之前的假设）**
+
+1. **单帧 NPU 18–20 ms（最坏 p99 31 ms），不是原假设的"22–29 ms"偏悲观，但也不是"10–15 ms"的乐观**；对 33.33 ms 帧间隔而言 **AI 绝不可能进主链同步路径**（否则 19+18=37 ms 必掉帧）→ 印证 C1。
+2. **多核切分对单帧无收益**（1 核 20.6 / 3 核 18.5 ms，2 核反而 22.6 ms），但**多实例并发真并行**（3 核 145.8 fps）→ AI 节点用 **1 个 ctx + 单核掩码**足够（8 fps 只需 5.5% 的核能力）。
+3. **零拷贝可以做，但不该为它改模型**：`rknn_inputs_set(UINT8)` 只花 **0.332 ms**（占单帧 1.8%），8 fps 下等于 **0.26% 单核占用**；为省这 0.332 ms 去维护一份改过图的模型不划算。
+4. **RGA3 无 `nn` 量化能力**（`imquantize=FAILED`、`improcess+nn` 静默忽略）→ 任何"RGA 顺手出 int8"的设计都不成立，记入 BUG_CASES 候选。
+5. **`rknn_create_mem` 是 cacheable**，跨设备/跨 CPU 访问必须 `rknn_mem_sync` → 调试时"数据没写进去"很可能只是没 flush，不是 RGA 失败（本轮就误判过一次）。
+
+**⑨ 依赖落位验证（P1 可直接用）**
+
+```bash
+mkdir -p install/rk3588/include/rknn
+cp /tmp/rknn_p0/rknn_api.h            install/rk3588/include/rknn/   # 35,551 B
+cp /usr/lib/librknnrt.so              install/rk3588/lib/            # 7,259,064 B
+g++ -std=c++14 -Wall -Wextra -O2 -I install/rk3588/include/rknn \
+    -o /tmp/p0_final_check /tmp/rknn_p0/rknn_probe.cpp -L install/rk3588/lib -lrknnrt
+LD_LIBRARY_PATH=install/rk3588/lib /tmp/p0_final_check /tmp/rknn_p0/yolov8n_rk3588.rknn 20 1
+```
+```
+compile_rc=0                        ← -Wall -Wextra 下 0 warning
+[probe] sdk: api_version=2.3.0 (c949ad889d@2024-11-07T11:35:33) drv_version=0.9.8
+[probe] n_input=1 n_output=9
+[probe] create_mem: fd=7 phys=0xff540000 virt=0x7f8010f000 size=1228800 offset=0
+[probe] rknn_set_io_mem(ret=0) OK（输入零拷贝可用）
+[probe] 拆分: rknn_inputs_set(UINT8)=0.323 ms/次  rknn_run(NPU)=15.208 ms/次
+[probe] rknn_run N=20 avg=16.090 ms  min=14.505  p50=15.934  p99=19.185  max=19.185
+```
+→ `install/rk3588/{include/rknn,lib/librknnrt.so}` 这套路径**可直接给 P1 的 `FindRKNN.cmake` 用**（与 `FindRGA.cmake` 的 `NO_DEFAULT_PATH` 风格一致）。N=20 那次 16.09 ms 比 N=100 的 18.03 ms 偏低，属样本/系统状态差异，**取 N=100 的 18.03 ms 为准**。
+
+**副作用检查**：探针全部在仓库外（`/tmp/rknn_p0/`），`config/` 未改、`crash/` 无新增、`pgrep evs_media` 无残留；仓库工作树**只新增 `install/rk3588/include/rknn/rknn_api.h` 与 `install/rk3588/lib/librknnrt.so`**（`install/` 在 `.gitignore` 内，不入版本控制），C++ / CMake / config **零改动**；探针 `rc=0`。
+
+**结论**：✅ 通过（P0 五项验收全部达成；**未改仓库代码 / CMake / 配置**，按 §2.10 属 **L-B** 文档+取证）。落地结论已回写 `DESIGN_AI.md` §0 C1/C3/C7、§2.1、§5.5、§5.6、§7、§8。
 
 ---
 
