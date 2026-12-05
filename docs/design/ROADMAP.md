@@ -41,7 +41,7 @@
 | 交叉编译 | 工具链指向不存在的 `/usr/aarch64-linux-gnu/bin/...`；未设置 `CMAKE_SYSROOT` | 修工具链、准备板端 sysroot、补 x86 模拟与 CI |
 | 依赖 ABI | `libavcodec.so` 最高要求 GLIBC_2.35；`libmk_api.so` 依赖 OpenSSL 3 | 确认板端 glibc ≥2.35，运行环境带 `libssl3` |
 | Docker | 仓库无 Dockerfile/compose，本机也未安装 Docker | 多阶段镜像、设备映射、数据卷、健康检查 |
-| OTA | **运行时 M0–M3 已落地（2026-12-04，工作树未入库；骨架 2026-11-15 `017b19d`）**：`src/upgrade/` → `libupgrade_api.so` + `evs_upgrade`（清单解析/Ed25519 验签/取数/槽位/健康检查/解包/逐文件校验/晋升/清理/多服务停起/ffprobe 帧率/**单组件升级 + `abi_stamp` 门禁 + `E_DEPS` 闭包检查**；T7 = **264** 单元+CLI 全 PASS）；**仍缺**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装（详见 `docs/HANDOFF.md` §0 事实卡两行「升级运行时」） | 掉电轮转恢复、`require_stamp` 在存量布局上的迁移、跨机 ABI 戳一致性验证、应用 A/B 或容器镜像 OTA，后续再评估系统 A/B |
+| OTA | **运行时 M0–M3 已落地（2026-12-04，已入库 `3cd5f4b`；骨架 2026-11-15 `017b19d`）**：`src/upgrade/` → `libupgrade_api.so` + `evs_upgrade`（清单解析/Ed25519 验签/取数/槽位/健康检查/解包/逐文件校验/晋升/清理/多服务停起/ffprobe 帧率/**单组件升级 + `abi_stamp` 门禁 + `E_DEPS` 闭包检查**；T7 = **264** 单元+CLI 全 PASS）；**仍缺**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装（详见 `docs/HANDOFF.md` §0 事实卡两行「升级运行时」） | 掉电轮转恢复、`require_stamp` 在存量布局上的迁移、跨机 ABI 戳一致性验证、应用 A/B 或容器镜像 OTA，后续再评估系统 A/B |
 
 ## 4. 目标数据流
 

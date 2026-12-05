@@ -1,6 +1,6 @@
 # 应用级升级设计（`evs_upgrade`：A/B 目录 + 签名清单 + 自动回滚）
 
-> **状态：运行时 M0–M3 已落地（2026-11-15 骨架 → 2026-12-04 补齐 M1–M3，工作树未入库）** —— `src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`，编译/运行/验收见 [TESTLOG §5.25](../history/TESTLOG.md) / §5.52 / §5.60–§5.62。检查（取清单/验签/兼容性）、下载（真实进度 + 两种自愈）、校验、槽位原子切换、状态持久化、事件上报已实现；**解包 / 逐文件校验 / 晋升 / 旧版本清理 / 多服务停起 / ffprobe 帧率 / 单组件升级也已落地**（源码内已无 `E_NOTIMPL` 桩调用）。**仍缺**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装。
+> **状态：运行时 M0–M3 已落地（2026-11-15 骨架 → 2026-12-04 补齐 M1–M3，已入库 `3cd5f4b`）** —— `src/upgrade/` → `libupgrade_api.so` + `src/main/upgrade/` → `evs_upgrade`，编译/运行/验收见 [TESTLOG §5.25](../history/TESTLOG.md) / §5.52 / §5.60–§5.62。检查（取清单/验签/兼容性）、下载（真实进度 + 两种自愈）、校验、槽位原子切换、状态持久化、事件上报已实现；**解包 / 逐文件校验 / 晋升 / 旧版本清理 / 多服务停起 / ffprobe 帧率 / 单组件升级也已落地**（源码内已无 `E_NOTIMPL` 桩调用）。**仍缺**：掉电轮转恢复、配置外置到 `data_root/config`、真实 `/opt/edgevision` 安装。
 > 最后更新：2026-12-04；适用分支：`rk3588`；代码校准点：`422b2c4`（+ 工作树：升级运行时 M0–M3）。
 > 相关文档：[ROADMAP.md](ROADMAP.md) §7.6（OTA 概览）· [DESIGN_PROCESS_SPLIT.md](DESIGN_PROCESS_SPLIT.md) §4/§5.1/§7 第 4 步（三进程拆分）· [HANDOFF.md](../HANDOFF.md) §2（红线）· [ARCHITECTURE.md](../ARCHITECTURE.md) · [TESTLOG.md](../history/TESTLOG.md)
 
