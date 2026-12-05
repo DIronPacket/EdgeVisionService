@@ -88,5 +88,5 @@ make package ONLY=media  # 打包发版：版本 = 语义版本 + **编译戳**�
 ---
 
 最后更新：2026-12-05（**AI 检测节点 P0 取证**：RKNN 2.3.0 真跑 YOLOv8n —— `rknn_run` **18.03 ms**（p99 26.81）+ `UINT8→int8` 转换 0.332 ms；模型 IO 实测（输入 NHWC int8 `zp=-128`、**输出 9 路**而非 `[1,84,8400]`、DFL 在 CPU / sigmoid 已在图内）；RGA→NPU dma-buf 零拷贝已验证；3 ctx 并发 **145.8 fps**；`install/rk3588` 补 `rknn_api.h` v2.3.0 + `librknnrt.so` 副本。**代码未落地**（`module_ai` / `BUILD_AI_RKNN` 均未创建）。见 [DESIGN_AI.md](docs/design/DESIGN_AI.md)、TESTLOG §5.65、BUG_CASES B39。其余：每进程版本号 + 构建戳跟着编译走 / 升级运行时 M0–M3 / 命令通道 `seq=0` 不回执 / OSD S0–S6 / 三进程 / `make run-all` / 录像节点 / 设备侧 broker 见各目录 README）
-适用分支：`rk3588` · 代码校准点 = `3cd5f4b`（`feat(upgrade)`：升级运行时 M0–M3 + 单组件升级 `abi_stamp` 门禁 + 下载层硬化 + 每进程版本号与构建戳，2026-12-04），前一个 `43383a2`（`feat(comm)`：指令协议层 + `evs_media` 命令通道，`seq >= 1` 才回执，2026-12-03），再前 `97a84af`（`feat(osd)`：OSD S0–S6，2026-12-02）· 远端 `origin/rk3588` = `3cd5f4b`（已推送）· 本地领先 **1 笔纯文档**（`39d7fc5`「docs(ai): AI 检测节点 P0 取证落地」，未推）
+适用分支：`rk3588` · 代码校准点 = `3cd5f4b`（`feat(upgrade)`：升级运行时 M0–M3 + 单组件升级 `abi_stamp` 门禁 + 下载层硬化 + 每进程版本号与构建戳，2026-12-04），前一个 `43383a2`（`feat(comm)`：指令协议层 + `evs_media` 命令通道，`seq >= 1` 才回执，2026-12-03），再前 `97a84af`（`feat(osd)`：OSD S0–S6，2026-12-02）· 远端 `origin/rk3588` = `3cd5f4b`（已推送）· 本地与远端一致、领先 0 笔（实时以 `git log --oneline origin/rk3588..HEAD` 为准）
 
