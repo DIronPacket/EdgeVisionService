@@ -2,7 +2,7 @@
 
 > 记录当前代码“做到哪、哪里会坏、先修什么”，不描述未来计划。
 > 架构与扩展方式见 [ARCHITECTURE.md](ARCHITECTURE.md)；未来排期见 [ROADMAP.md](design/ROADMAP.md)；项目入口见 [README](../README.md)。
-> 最后更新：2026-12-06（§1「叠加节点」= **S0–S6 + M2-2 `ai` 元素**：OSD 从块上 `kAiResultSlot` 槽位读 AI 检测结果画框 + 类名/置信度标签，T9 307 项；§1「AI 检测节点」= **P1+P2+P3+P4 + M2-1 跟踪补帧**：推理链打通、画框 + `report.detect` 上行、四路压测、三层故障隔离、8 fps 检测 → 30 fps 平滑画框；顺带修 B41）；适用分支：`rk3588`（代码校准点 = `feat(upgrade)` `3cd5f4b`，2026-12-04；**AI 相关改动仍在工作树、未提交**；远端领先笔数以 `git log --oneline origin/rk3588..HEAD` 为准）。
+> 最后更新：2026-12-06（§1「叠加节点」= **S0–S6 + M2-2 `ai` 元素**：OSD 从块上 `kAiResultSlot` 槽位读 AI 检测结果画框 + 类名/置信度标签，T9 307 项；§1「AI 检测节点」= **P1+P2+P3+P4 + M2-1 跟踪补帧**：推理链打通、画框 + `report.detect` 上行、四路压测、三层故障隔离、8 fps 检测 → 30 fps 平滑画框；顺带修 B41）；适用分支：`rk3588`（代码校准点 = `feat(comm,osd,ai)` `b683b69`，2026-12-06；**AI 相关改动与 `src/` 目录 README 已入库并推送**；远端领先笔数以 `git log --oneline origin/rk3588..HEAD` 为准）。
 
 ## 1. 模块完成度总览
 

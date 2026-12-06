@@ -3611,6 +3611,14 @@ for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
 `HANDOFF.md` §2.10 判 **L-A**，只记本行；`§0` 事实卡 / `STATUS.md` / 构建产物说明均不动
 （新增 README 不影响任何构建 target 与运行行为）。
 
+### 5.75 L1 · 提交入库 `b683b69` + 推送 + 交接文档状态订正（2026-12-06）
+
+- **提交 / 推送**：一笔提交 84 文件（+9537 / −126）→ `git push origin rk3588` = `4f4073f..b683b69`，rc=0；推送后 `git status -sb` = `## rk3588...origin/rk3588`（无 ahead/behind），`git log origin/rk3588 -1` = `b683b69`。
+- **推送后 L-C 状态订正**（入库使代码校准点 `3cd5f4b` → `b683b69`）：`docs/HANDOFF.md` 头部元信息（`最后更新` + 校准点 → `b683b69`，并注明 HEAD 以 `git log -1` 为准）、§0 事实卡（`module_ai` 由「工作树未入库」→「已入库 `b683b69`」；「最新进展（2026-11-12，构建入口）」→「构建入口」并注明 `make run` 已在 2026-11-15 进程拆分时移除）、§1.2（本地分支 / 代码校准点 / 最近提交 三处的校准点与远端 ref）、附录 B 新增提交级一行；`docs/STATUS.md` 第 5 行（校准点 + 「AI 改动与 `src/` 目录 README 已入库并推送」）。
+- **自检**：`grep -c '工作树未入库' docs/HANDOFF.md docs/STATUS.md` → `0` / `0`；`git status --short` 只剩本轮文档改动；无残留后台进程。
+- **未做（保留为缺口）**：`BUILD_AI_RKNN` 默认仍 OFF（`module_ai` 未进默认构建）、`create_decoder()` 仍只有声明无实现、`desktop_source/` 后端未实现、`global.pool.quota_per_channel` 无人读取（T10a）。
+
+
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。
