@@ -1,13 +1,16 @@
 # DESIGN_OSD —— 声明式叠加节点（`module_osd`）
 
-> 状态：**S0–S6 全部落地（2026-12-02）**
+> 状态：**S0–S6 全部落地（2026-12-02）；S7 = `ai` 元素（M2-2，2026-12-06）**
 > 落地部分：**S0 板端探针**（RGA 能力矩阵与单次耗时）+ **S1 骨架**（JSON 解析 / 严格校验 /
 > 生命周期 / 工厂注册 / 链路接入 / T9 验收）+ **S2 像素基元**（`pre::FrameDrawer` 的
 > `draw_box` / `blit` / `fill_span` 真实现，含半透明混合与越界裁剪）+ **S3 文字排版**
 > （`pre::OsdRenderer` + FreeType）+ **S4 五类元素接线**（`OsdNode::draw_once()` → `draw_frame()`）+
 > **S5 PiP 的 RGA 两段式**（`imcrop` → 私有 `pip_buf` → `improcess`，含 CPU 回退与后端计数）+
 > **S6 参数对象**（`OsdParams`：写时复制快照 + `hot_*` 运行期热更 + `stop()` 原子回写
-> `config/osd.json` 对应段，见 §9）。
+> `config/osd.json` 对应段，见 §9）+
+> **S7 `ai` 元素**（`type:"ai"`：从块上 `kAiResultSlot` 槽位读 `AiResult` 画框 + 类名/置信度标签，
+> 绘制在 `module_osd/osd_ai_draw.{h,cpp}`；设计与验收见 `module_osd/README.md` §12 与
+> `DESIGN_AI.md` §7 M2-2，本文不再重复）。
 > `config/node.json` 里该节点 **`enable=true`**：ch0 现网画面左上角 "CAM0" + 右下角十字准星。
 > 证据：[TESTLOG §5.35](../history/TESTLOG.md)（探针原始输出 + S0/S1 回归）、
 > [TESTLOG §5.36](../history/TESTLOG.md)（S2 像素断言 + 回归）、
@@ -279,7 +282,10 @@ PiP 要 `src(sx,sy) → dst(dx,dy)` 两个不同偏移，只能用 `improcess` �
 3. **RGA 只验证了 `imcrop`**：colorfill / 跨格式混合 / 色彩转换在本板 EIO（§2.2），
    `engine.blend` 的 `auto/cpu/rga` 当前**三者等价**（字段留着，等 blend 路径标定通过再切）。
 4. **`wrapbuffer_virtualaddr` + `imfill` 在 libRGA 内 SIGSEGV**：已记录，未深挖（非本节点路径）。
-5. **动态内容**（1 Hz 时间戳、实时帧率 / 码率）未做：配置是静态的，节点不自己读系统时间。
+5. **本节点自己产生的动态内容**（1 Hz 时间戳、实时帧率 / 码率）未做：配置是静态的，节点不自己读系统时间。
+   （**例外**：`type: "ai"` 元素画的是上游 `AiNode` 挂到块上 `"ai"` 槽位的检测结果 ——
+   动态数据由别的节点产生、本节点只负责画，见 `module_osd/README.md` §12 与 `DESIGN_AI.md` §7 M2-2。
+   时间戳 / 帧率这类"本节点自己算"的动态文本仍未做。）
 6. **PiP 不支持缩放**：`src_rect.w/h` 必须等于 `dst_rect.w/h`；要缩放先在 VPSS/RGA 预处理里做。
 7. **多分支语义**：见 §7 第一行 —— 这是设计选择，不是遗漏。
 8. **配置外置的 `include` 不递归、不合并**（2026-12-02）：`include` 只能是该段唯一键；外部文件里再写

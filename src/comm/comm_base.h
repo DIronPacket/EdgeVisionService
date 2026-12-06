@@ -48,6 +48,23 @@ public:
   bool Send(const void *data, size_t size);
   bool SendText(const std::string &text);
 
+  // 发布到**指定主题**（只有「主题型」后端做得到 —— 目前是 MQTT；UDP 返回 false）。
+  //
+  // 为什么需要它（2026-12-06，AI 上报）：上行 report 按设计是「**一条通道装全部上报**」，
+  //   完整主题 = <root>/<component>/report/<suffix>（见 media.json 的 notes），
+  //   而一个 CommBase 只配一个 topic_pub —— 表达不了「同一通道发到多个主题」。
+  //   另一种做法是给每类上报各建一条通道（多一个 MQTT 连接 + 订阅自己的上报），
+  //   等于把「一条通道装全部上报」这条设计反着做，所以在通道上加这个入口。
+  //
+  //   topic  必须是**具体主题**（含 '#' / '+' 是订阅通配符，broker 会拒绝发布）
+  //   qos    -1 = 用通道配置（CommConfig::qos）；report 表里每条上报自带 qos，按表传
+  //   retain -1 = 用通道配置；同理按 ReportSpec::retain 传
+  // 失败原因见 last_error()（未 Start / 未连接 / 主题非法 / 后端不支持按主题发布）。
+  bool SendTo(const std::string &topic, const void *data, size_t size, int qos = -1,
+              int retain = -1);
+  bool SendTextTo(const std::string &topic, const std::string &text, int qos = -1,
+                  int retain = -1);
+
   const CommConfig &config() const { return cfg_; }
   CommType type() const { return type_; }
   CommRole role() const { return cfg_.role; }
@@ -71,6 +88,12 @@ protected:
   virtual void DoStop() = 0;
   virtual bool DoSend(const void *data, size_t size, std::string *err) = 0;
   virtual void ReceiveLoop() = 0;
+
+  // 按主题发布。基类默认**不支持**（UDP 没有主题概念，返回 false + err）；
+  // 主题型后端（MqttComm）覆盖它。与 DoSend 分开是因为它多两个传输策略参数
+  // （qos / retain），而 DoSend 的语义是「按通道配置发到本通道的主题」。
+  virtual bool DoSendTo(const std::string &topic, const void *data, size_t size, int qos,
+                        int retain, std::string *err);
 
   // ---- 供子类使用 ----
   const CommConfig &cfg() const { return cfg_; }

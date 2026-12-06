@@ -385,18 +385,23 @@ static void TestBuildAllReal(const std::string &path, std::vector<PipelineSet> &
     }
     check(edges == want_edges, "E9 连线数 = Σ(节点数 - 1)");
 
-    bool shape_ok = sets.size() == 4 && sets[0].nodes.size() == 6 &&
-                    sets[1].nodes.size() == 3 && sets[2].nodes.size() == 3 &&
+    // ch0 是唯一带 vpss + ai 的链路；ch1 比 ch2/ch3 多一个 osd（验证 osd.json 的
+    // general 段），所以是 4 不是 3 —— 这条断言曾写死 3，ch1 加 osd 后就一直红着
+    // （test_builder 不在默认构建里，没人跑它），2026-12-06 随 P1 一起修正。
+    bool shape_ok = sets.size() == 4 && sets[0].nodes.size() == 7 &&
+                    sets[1].nodes.size() == 4 && sets[2].nodes.size() == 3 &&
                     sets[3].nodes.size() == 3;
     check(shape_ok,
-          "E10 ch0 是 6 节点（含 vpss + osd），ch1~ch3 各 3 节点（vi->push->print）");
+          "E10 ch0 是 7 节点（含 vpss + ai + osd），ch1 是 4 节点（含 osd），ch2/ch3 各 3 节点");
 
-    // ch0 的节点顺序：osd 必须在 vpss 之后、push 之前（叠加要改的是送编码的那一帧）
-    bool osd_pos_ok = sets.size() == 4 && sets[0].nodes.size() == 6 &&
+    // ch0 的节点顺序：ai 在 vpss 之后、osd 之前，osd 在 push 之前
+    // （ai 画的框要被 osd 的静态元素盖住；push 编码的是叠加后的那一帧）
+    bool osd_pos_ok = sets.size() == 4 && sets[0].nodes.size() == 7 &&
                       sets[0].nodes[1]->get_full_name() == "vpss0" &&
-                      sets[0].nodes[2]->get_full_name() == "osd0" &&
-                      sets[0].nodes[3]->get_full_name() == "rtsp0";
-    check(osd_pos_ok, "E11 ch0 里 osd 位于 vpss 之后、push 之前（下标 2）");
+                      sets[0].nodes[2]->get_full_name() == "ai0" &&
+                      sets[0].nodes[3]->get_full_name() == "osd0" &&
+                      sets[0].nodes[4]->get_full_name() == "rtsp0";
+    check(osd_pos_ok, "E11 ch0 顺序 vpss0 -> ai0 -> osd0 -> rtsp0（下标 1/2/3/4）");
 
     for (size_t i = 0; i < sets.size(); ++i)
         std::printf("       %s\n", sets[i].describe().c_str());

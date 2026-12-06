@@ -10,6 +10,7 @@
 | `node.json` | ✅ | **主配置（v1）**：`global` 进程级资源 + `pipelines[]` 多链路（当前 ch0 摄像头 + ch1~ch3 三个 mp4） |
 | `osd.json` | ✅ | **OSD 节点的配置**（2026-12-02 起从 `node.json` 外置）：顶层 `general`（通用通道参数）+ `channels["<id>"]`（通道专属，**整段替换** general）。由 `node.json` 里的 `{"include": "osd.json"}` 引用，见 §5.6 |
 | `push.json` | ✅ | **兼容配置（v0）**：单链路 `vi → push(rtsp) → print`，`node.json` 不存在或被显式指定时才用 |
+| `ai.json` | ✅ | **AI 检测节点（`module_ai`）的配置**（2026-12-06）：普通对象（没有 osd 那种 `general`/`channels` 分段），`enable` 默认 **false** = 纯透传。由 `node.json` 里 ch0 的 `{"include": "ai.json"}` 引用；字段全集见 `src/pipeline/module_ai/README.md` §2，设计见 `DESIGN_AI.md` §6.2 |
 | `comm.json` | ✅ | **通信进程（`evs_comm`）的通道配置**：`channels[]`（`type` udp/mqtt · `role` server/client · `host`/`port`/`topic` …）。媒体进程不读它（见 §11） |
 | `mosquitto.conf` | ✅ | **设备侧 MQTT broker 配置**（`make run-broker` / `evs-broker.service` 用）：`listener 1883 0.0.0.0`、首期匿名、`persistence false`、`max_packet_size 1 MiB`；不带 `-c` 时 mosquitto 2.x 只监听 127.0.0.1（见 §12） |
 | `upgrade.json` | ✅ | **升级进程（`evs_upgrade`）的配置**：`install_root`/`data_root` · `release.*` · `source.*`（file/http） · `verify.public_key` · `target.hw/abi` · `health.*` · `rollback.boot_count_max` · `services.{media,units,allowed,systemctl_bin,tar_bin,stop_timeout_sec,start_timeout_sec,restart_self}` · `components`（release 里的组件全集）· `own_lib_prefixes`（哪些 `DT_NEEDED` 算自研库，`E_DEPS` 只判这些）· `platform_lib_dirs`（平台基线库目录）· `abi.require_stamp`（缺 `abi.json` 是否算失败）· `comm.*`（`protocol=mqtt/none`）。字段语义见 `docs/design/DESIGN_UPGRADE.md` §10.2 与 §12.3（M3 新增四项，2026-12-04） |
@@ -177,6 +178,7 @@
 | 外部文件形态 2 | `{ "general": {...}, "channels": { "<id>": {...} } }`：按**该节点所属 `channel`** 选 → `channels[id]` 命中就**整段用它**（不与 `general` 合并），未命中用 `general`，两者都没有 → `{}`（节点回落到自己的默认值，如 osd 的 `enable=false`） |
 | 嵌套 | **不支持**嵌套 `include`（外部文件里再写 `include` 一样拒） |
 | `${...}` 引用 | 外部文件里的引用按**该文件的根**展开（不是 `node.json` 的根） |
+| ⚠ 注释也展开 | **`_comment` 里的 `${...}` 照样展开**（JSON 没有注释语法，它只是普通字符串）。写"给人看的路径示例"时不要用 `${}` —— 键不存在会让**整份配置被拒、进程启动即退出**（报错形如 `_comment[19]: 无法解析引用 ${REPO}`，实测踩过：BUG_CASES §2.43） |
 | 可观测 | 加载时打印 `[configmgr] 节点 <where> 的配置来自外部文件 <path> ← <general|channels["N"]>` |
 
 为什么按"**整段替换**"而不是"深合并"：OSD 的 `elements` 是绝对像素坐标，1080p 的准星套到 576p 上是错的；合并会产出"半对半错"的配置，而错误只在画面里看得出来。替换让"谁生效"只需看一条规则（README `src/pipeline/module_osd/README.md` §2）。
@@ -184,7 +186,47 @@
 当前消费者：`osd`（`config/osd.json`：`general` = ch1~ch3 1024x576，`channels["0"]` = ch0 1920x1080）。
 验收：`scripts/tests/run_t3_node_json.sh` B2 段（include 已展开 / 内容正确 / 元素数证明没合并）。
 
-## 6. `push.json`（v0 兼容配置）
+### 5.8 `ai`（AI 检测，2026-12-06）
+
+```json
+{ "type": "ai", "name": "ai", "config": { "include": "ai.json" } }
+```
+
+位置：ch0 的 `nodes[]` 里放在 **`vpss` 之后、`osd` 之前**（ai 画的框要被 osd 的静态元素盖住，
+且都在 `push` 之前 —— push 编码的是叠加后的那一帧）。`include` 机制与 `osd` 完全一样（§5.7）。
+
+`config/ai.json` 与 `osd.json` 的差别：**普通对象**，没有 `general` / `channels` 分段
+（所有通道共用一份参数；目前只有 ch0 插了 ai 节点）。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enable` | `false` | false = 纯透传（不装载模型、不碰 NPU）。**上线默认关** |
+| `src_slot` | `"nv12"` | 上游帧槽位名 |
+| `model` | — | `.rknn` 绝对路径；读不到 → 降级透传 + error 日志（不重试） |
+| `input.{width,height}` | `640` | 必须 **32 的倍数**（YOLOv8 stride=32）；320 可省一半推理时间 |
+| `input.fmt` | `"rgb888"` | 目前只支持 rgb888 |
+| `input.letterbox` | `true` | 保持长宽比 + 居中填边（边条由引擎预填 114，RGA 只写中间那块）；false = 直接拉伸 |
+| `target_fps` | `8` | 抽帧频率（4 路 × 8 = 32 次/秒） |
+| `conf_threshold` / `nms_threshold` / `max_det` | `0.35` / `0.45` / `20` | 后处理参数 |
+| `class_filter` | `[0]` | 只算 person；**空数组 = 全 80 类**（NMS 慢 ~10×） |
+| `draw.{enable,thickness,color}` | `true` / `2` / `"0,255,0"` | 画框（P3 已接线）；只写 Y 平面，颜色取亮度（纯绿 → 149）；线宽 1~20，且自动夹到框宽高一半内 |
+| `report.{enable,min_interval_ms,only_on_change}` | `true` / `1000` / `true` | AI 上报（P3 已接线）；走 `evs/v1/media/report/detect`（QoS 0 / retain 0 取自 `media.json` 的 `reports[]`） |
+
+**当前阶段（P3 结果消费，2026-12-06）**：`enable=true` + `-DBUILD_AI_RKNN=ON` + 模型到位时，
+链路是「抽帧 → RGA 预处理 → `rknn_run` → DFL 解码/NMS → 结果挂到帧的 `"ai"` 槽位 →
+**在 Y 平面上画框** → 新结果入上报队列 → 媒体主循环发 `evs/v1/media/report/detect`」；
+每 40 次推理打一行 `[ai] ch0 infer=15.4ms det=2 dropped=0 run=120 out=120/120 …`、
+每 40 帧打一行 `[ai0] draw=439 帧 上报入队=13 条（丢弃 0，待发 0）`。
+
+看上报：`mosquitto_sub -t 'evs/v1/media/report/detect' -v`（报文结构见 `DESIGN_AI.md` §6.3）。
+看画面：`ffplay rtsp://<板端IP>:8550/live/ch0` 或看录像（`draw.enable=false` 则录像是干净的）。
+
+`enable=false`（默认）时零开销；只要模型读不到 / 没开 `BUILD_AI_RKNN` / `rknn_init` 失败，
+节点会自己降级成透传并在启动日志里打印原因，视频不受影响。
+字段校验（错误串带字段路径）在 `src/pipeline/module_ai/module_ai.cpp::ParseConfig`；
+字段全集与「P1/P2/P3 做了/没做」的完整表见 `src/pipeline/module_ai/README.md` §2/§3。
+
+
 
 只有 `node.json` 不存在时才用；它会被**合成为一条单链路** `vi → push(name=rtsp) → print`。
 

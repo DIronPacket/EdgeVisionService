@@ -7,6 +7,7 @@
 #include "module_vpss.h"
 #include "module_record.h"
 #include "module_osd.h"
+#include "module_ai.h"
 
 #include <iostream>
 #include <sstream>
@@ -21,6 +22,7 @@ std::shared_ptr<PipelineNode> CreatePush() { return std::make_shared<PushNode>()
 std::shared_ptr<PipelineNode> CreatePrint() { return std::make_shared<PrintNode>(); }
 std::shared_ptr<PipelineNode> CreateRecord() { return std::make_shared<RecordNode>(); }
 std::shared_ptr<PipelineNode> CreateOsd() { return std::make_shared<OsdNode>(); }
+std::shared_ptr<PipelineNode> CreateAi() { return std::make_shared<AiNode>(); }
 
 } // namespace
 
@@ -40,6 +42,7 @@ void NodeFactory::register_builtin() {
   register_type("print", &CreatePrint);
   register_type("record", &CreateRecord);
   register_type("osd", &CreateOsd);
+  register_type("ai", &CreateAi);
 }
 
 bool NodeFactory::register_type(const std::string &type, NodeCreator creator) {

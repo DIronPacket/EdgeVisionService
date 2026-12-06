@@ -34,6 +34,12 @@
 //   EVS_MQTT_HOST    broker 地址，默认 127.0.0.1
 //   EVS_MQTT_PORT    broker 端口，默认 1883
 //   EVS_MEDIA_COMM   0 = 完全不启用命令通道（无 broker 的机器 / 只测视频链路时用）
+//
+// P3 起同一个通道还负责**上行**（2026-12-06）：媒体主循环每轮把 AiNode 攒下的
+// 检测结果取走，发到 `evs/v1/media/report/detect`（QoS/retain 取自 media.json 的
+// reports 表，不手写）。为什么不用第二条通道：report 的设计就是「一条通道装全部上报」
+// （见 media.json 的 notes），多开一条既多一个 MQTT 连接，又要处理"自己订阅自己"。
+// 为什么不在 AiNode 里直接 publish：publish 只许在媒体主循环里做（comm/README §5）。
 // ============================================================
 
 #include <cstddef>
@@ -46,6 +52,7 @@
 //   evs::media::PipelineSet，与真正的 ::PipelineSet 是两个不相干的类型。
 struct PipelineSet; // pipeline_builder.h（这里只持引用，不展开定义）
 class OsdNode;      // module_osd.h
+class AiNode;       // module_ai.h（P3：检测结果的上报源头；dynamic_cast 用）
 
 namespace evs
 {
@@ -83,8 +90,9 @@ public:
     // Stop + 从 CommManager 注销自己的通道（只动自己那一条，不碰 StopAll）。
     void stop();
 
-    // 主循环每轮调用一次：把队列里的命令全部处理掉（含回执）。
-    // 返回本轮处理的条数（日志/测试用）。
+    // 主循环每轮调用一次：把队列里的命令全部处理掉（含回执），
+    // 顺带把 AiNode 攒下的检测结果发到 `evs/v1/media/report/detect`（P3）。
+    // 返回本轮处理的**命令**条数（日志/测试用；上报条数见 reports_sent()）。
     size_t drain();
 
     // 是否真的建起了通道（false = 被 EVS_MEDIA_COMM=0 关掉，或 start 失败）
@@ -97,6 +105,11 @@ public:
 
     // 累计丢弃的入站命令数（队列满时丢最旧的）—— 背压可观测性
     size_t dropped_count() const;
+
+    // ---- P3：上行 report.detect 的计数（媒体主循环 / 退出日志 / T11 断言用）----
+    size_t reports_sent() const;    // 成功 publish 的条数
+    size_t reports_failed() const;  // publish 失败（未连接 / broker 拒）
+    size_t reports_dropped() const; // 通道不可用而直接丢掉的条数
 
 private:
     // 收包回调（接收线程里跑）：只拷 payload 入队，不做任何解码/业务（README §5 第 1 条）
@@ -111,14 +124,26 @@ private:
     // 按 channel 收集目标 OSD 节点（kChannelAll = 本进程全部）
     void collect_osd(unsigned int channel, std::vector<OsdNode *> *out) const;
 
+    // 收集本进程全部 AiNode（按类型，不按名字 —— 与 collect_osd 同口径）
+    void collect_ai(std::vector<AiNode *> *out) const;
+
+    // P3：把 AiNode 待上报的检测结果取走并发布到 report/<suffix=detect>。
+    //   · 取走 = 清空节点侧队列（**有界**，见 module_ai.cpp kMaxPendingReports）
+    //   · 通道未启用 / 未连接 → 丢弃并计数（上报失败不许影响视频链路）
+    //   · 信封与命令回执同构（v / component / action / msg），体见 DESIGN_AI §6.3
+    void publish_reports();
+
     const std::vector<PipelineSet> &sets_;
 
     evs::comm::CommBase *chan_; // 由 CommManager 持有，这里**不要 delete**
 
-    mutable std::mutex mtx_;             // 只保护 queue_ / dropped_ / last_error_
+    mutable std::mutex mtx_;             // 只保护 queue_ / dropped_ / last_error_ / 上报计数
     std::vector<InboundCommand> queue_;
 
     size_t dropped_;
+    size_t reports_sent_;
+    size_t reports_failed_;
+    size_t reports_dropped_;
     std::string last_error_;
 
     long long next_retry_ms_; // 下一次允许重连的单调时钟（ms）；0 = 随时可试

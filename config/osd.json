@@ -126,6 +126,31 @@
           "dst_rect": [1280, 720, 640, 360],
           "border_thickness": 0,
           "border_color": "#FFFFFF"
+        },
+        {
+          "id": "ai",
+          "_comment": [
+            "AI 检测框（M2-2）：框的位置与标签内容都来自块上 \"ai\" 槽位（上游 AiNode 挂的检测结果），",
+            "本元素只管\"怎么画\"：color / thickness / filled / alpha、label(none|cls|cls_score|score)、",
+            "max_labels（最多给前 N 个框画标签）、scale / bg / bg_color / bg_alpha / padding（标签样式）。",
+            "★ 默认 enable=false（与 draw/report 一样，改动画面的开关必须显式打开）。",
+            "  打开时要同时把 config/ai.json 的 draw.enable 改成 false —— 否则同一个框会被画两遍",
+            "  （AI 自己往 Y 平面画一次、本元素再画一次；颜色不同时能明显看到双线）。",
+            "★ 要求链路里 AiNode 在 osd 之前（当前的 vi → vpss → ai → osd 就是）；",
+            "  没有 \"ai\" 槽位时本元素不画、其它元素照常（启动日志会提示一次）。",
+            "★ 文字需要字体（BUILD_FREETYPE_OSD=ON + font.path）；没字体时只画框、标签自动跳过。"
+          ],
+          "type": "ai",
+          "enable": false,
+          "color": "#00FF00",
+          "thickness": 2,
+          "label": "cls_score",
+          "max_labels": 10,
+          "scale": 1,
+          "bg": true,
+          "bg_color": "#000000",
+          "bg_alpha": 160,
+          "padding": 3
         }
       ]
     }

@@ -108,6 +108,14 @@
 | 2026-12-05 | **30 fps 硬指标基线（4 路并发实测 + RGA 分核确认）** | `cd out/bin && timeout --preserve-status -s INT 20 ./evs_media <绝对路径>/config/node.json` → 建成 4 条、`rc=0`、`FreeMem 完成`、无残留；ch0（1080p@30）主链合计 **18.621 / 18.759 / 40.466 / 19.231 ms**（帧间隔 33.33 → **余量 14.1–14.7 ms**）、实测 `29.34/29.74/29.92/30.55fps`；ch1~3 `23.79–24.07fps`（23.976fps 源上限）；**发现既有毛刺**：`rtsp0` 7.08 → **26.51 ms**、`vi3` → **24.38 ms**（与 AI 无关）；RGA 分核 API 确认（`im2d_type.h` `IM_SCHEDULER_RGA3_CORE0/CORE1/RGA2_CORE0` + `IM_CONFIG_PRIORITY`） | ✅ 通过（**未改代码 / 配置**；结论 = 30 fps 指标可保，核算见 DESIGN_AI §5.6，明细 §5.64） |
 | 2026-12-05 | **P0 取证落地：RKNN 2.3.0 真实推理（首次拿到模型与头文件）** | 头文件 `rknn_api.h` 取 **tag v2.3.0**（35,551 B/803 行；master 版 `rknn_init_extend` 已变 → 不能用）；模型 `Qengineering/YoloV8-NPU@rk3588/yolov8n.rknn` **5,683,348 B**（`raw.githubusercontent` 卡死 64 KB → 改 `cdn.jsdelivr.net` 成功）；`/tmp/rknn_p0/rknn_probe` → `sdk api=2.3.0 drv=0.9.8`、输入 `[1,640,640,3] NHWC int8 zp=-128 s=1/255`、**输出 9 路**（3 尺度 × box64/cls80/sum1）、`rknn_run` **avg 18.031 ms / p99 26.810**、`rknn_inputs_set(UINT8)` **0.332 ms**；core_mask 1/3/7/0 = 20.56/22.62/18.49/20.43 ms；3 进程各绑一核 150 帧 → 墙钟 3.087 s = **145.8 fps**；`rga_probe` → `create_mem fd=7` + `set_io_mem ret=0` + `improcess` 直写 rknn fd `status=1`、NPU 输出随输入变化；但 **`imquantize` status=0（RGA3 不支持 nn）**、`improcess+nn` 静默忽略 offset（详见 §5.65） | ✅ 通过（探针全在 `/tmp/rknn_p0/`，**未改仓库代码/CMake/配置**；依赖副本落 `install/rk3588/{include/rknn,lib}`，`.gitignore` 内不进 git；按 §2.10 属 **L-B**） |
 | 2026-12-05 | **文档「易变值写死」清理 + 推送状态订正**（3 提交） | 纯文档，三笔 `39d7fc5`（AI P0 取证 16 文件）/ `a9f6d3a`（校准点回写 7 文件）/ `32af2b4`（推送后订正 3 文件），已全部推 `origin/rk3588`。改动：① 代码校准点 `43383a2` → **`3cd5f4b`**（§0 事实卡 / §1.2 ×2 / 根 README / STATUS 头）；② 12 处「工作树未入库」→「已入库 `3cd5f4b`」；③ 6 处「1 笔纯文档未推」→「已全部推送、领先 0 笔（实时以 `git log --oneline origin/rk3588..HEAD` 为准）」；④ §0 里写死的 `HEAD = <hash>` **全部移除**，改为「以 `git log -1 --oneline` 为准」（自指字段：提交后必然指向旧值）；⑤ 附录 B 补 2026-12-05 一行并按 3 列表头对齐。校验：`git diff --check` clean · 全仓 `未推` / `a9f6d3a` 残留 **0** · README md 自检 **0 告警** · STATUS 仅剩 2 处旧行（单元格内含未转义 `\|`，非本轮引入）· `git ls-files install/` 为空（依赖副本不入库）· 无残留业务进程。中途踩坑 2 次并已修：两条 `git` 命令并行跑导致两笔合并成一笔（`--amend` 补 message）；`python3 -c "…"` 的反引号被 shell 命令替换吃掉，静默把 `` `3cd5f4b` `` 写成空（改用 `<<'PY'` heredoc + `chr(96)` 修回）。原理 → `INTERVIEW.md` §4.46 | 判级 **L-C**（改了校准点 + §0 表述规范），§0 / §1.2 / 附录 B / STATUS 已回写 |
+| 2026-12-06 | **AI 检测节点 P2：推理打通**（RGA → `rknn_run` → DFL 解码 → `"ai"` 槽位） | 模型回落 `install/rk3588/model/yolov8n_rk3588.rknn`（5,683,348 B，md5 `83a34f14…`）；探针 bus.jpg → `4×person + 1×bus`（解码公式成立）；RGA 1080p→640 **1.789 ms**；`init` 首测通过（`api 2.3.0 / drv 0.9.8`）；RGA 分核实测**否决**（不设核 5873 job/s vs 强制单核 653 / 9×，`imconfig` 是线程级）；120 s soak：`infer=14.5~17.3 ms`、`det=1~3`、`out=get/release` **840/840**、`rga_fail=0 run_fail=0 dropped=0`；主链 `ai0=3~12 μs`；ch0 29.3~32.4 fps / ch1~3 23.82~24.09；线程 29；`FreeMem 50 块 / 150 槽位`；回归 T3 116 / T8 17 / T9 256 / T5 65 全绿；OFF+ON 两种构建 0 warning | ✅ 通过（判 **L-B**；一条有原理含量的排查另记 `BUG_CASES` §2.40 = RGA `wstride` 单位） |
+| 2026-12-06 | **AI 多路压测 + 故障隔离**（B41 修复；熔断 / 看门狗 / 异常兜底） | 四路配置副本 `/tmp/ai4cfg`（ch1~3 也接 `ai`，`enable=true`，`class_filter=[]`）：**首轮抓到 B41**（1024×576 三路每帧 `参数越界`，`run=880 rga_fail=2846`，视频正常）→ 修闸门后 120 s：`run=3760`（31.3/s）、每路 `infer=15.3~18.5 ms`、`dropped=0`、`out=3760/3760`、`rga_fail=0`、fps 不掉、线程 32、RSS 169.4 MB；`EVS_AI_FAULT=run|rga` → 第 50 帧熔断 + 四路各一条"已熔断"；`hang:8000` → 看门狗 3007 ms 触发、`deinit` 打"有意泄漏 ctx"、进程正常退出；回归 T3 116 / T8 17 / T9 256 / T5 65；OFF+ON 构建 0 warning；默认配置 15 s 冒烟零 `[ai]` 行 | ✅ 通过（判 **L-C**：改了基线行为（`ai_preprocess` 闸门）+ 修 P1 级 bug；档案 `BUG_CASES` §2.41 / `INTERVIEW` §4.49·§4.50，明细 §5.68） |
+| 2026-12-06 | **AI 检测节点 P3：画框（Y 平面）+ `report.detect` 上报** | OFF/ON 构建 0 warning + 协议 codegen `--check` 绿；像素探针 **17/17 PASS**；四路 16 s：`[ai0] draw=439 帧 上报入队=13 条（丢弃 0）`、`mosquitto_sub -t evs/v1/media/report/detect` 收 **36 条**（结构断言 0 失败）、`ai0=0.042 ms`、fps 29.63 / 23.83~23.99、`FreeMem 50 块/150 槽位`；RTSP 抓帧在上报框坐标处见 **20 行连亮块**（x≈338 长 955 / x=1273 长 397）；回归 T2 ALL PASS / T3 116 / T5 65 / T6（**带 broker**）/ T8 17 / T9 ALL PASS；默认配置冒烟只有 3 行 `[ai0]`（见 5.69） | ✅ 通过（判 **L-B**：新能力（画框 + 上报 + `CommBase::SendTo` + 协议表一行）+ 文档口径订正；未改基线行为，`enable=false` 与 P1 等价） |
+| 2026-12-06 | **"配好了却没框"三层静默降级：定位 + 修复** | 复现：默认 `make` 产物 → `[ai0] 本构建未启用 RKNN` → 全程透传（`out/` 是 `BUILD_AI_RKNN=OFF`，且 `make CMAKE_FLAGS=...ON` 对已 configure 目录**不生效**）；改 ON 后 → `model=/opt/edgevision/models/…` **文件不存在** → 仍降级；再修路径 → `AiEngine 就绪 api 2.3.0 drv 0.9.8` + `infer=16.0ms rga_fail=0` 但 `det=0` → 画面无人。修复：`make info` 打印 `BUILD_AI_RKNN`、`config/ai.json`（model 指真实副本 / thickness 2→4 / 注释写死 reconfigure 与"只有 ch0 有 ai 节点"）、`module_ai/README §5.1` 四步排查表、`config/README §5.7` 加"`_comment` 也会展开"规则；期间自引入 B43（`_comment` 里 `${REPO}` 让整份配置被拒）已修。闭环验证：`record(nv12)` 原帧落盘扫 Y 平面 → 3 帧命中 `bbox x=0..319 y=141..493`、**上下各 4 行 / 左右各 4 列**（= `thickness=4`） | ✅ 通过（判 **L-B**：改默认配置值 + 构建辅助输出 + 排查文档；画框逻辑本身未动。档案 `BUG_CASES` §2.43 / `INTERVIEW` §4.52，明细 §5.70） |
+| 2026-12-06 | **AI P4：抽帧 deadline 累加（7.5→8.0 fps）+ `run_t11_ai.sh` 落地** | 旧判据 `now - last >= 0.9*interval` + `last = now` 在 30 fps 栅格上把 125 ms 量化成 133 ms → 稳定 7.5 fps（§5.67 当时记为"接受"）。改 `AiNode::ShouldSubmit()`（纯函数，`next_due += interval`，落后 >1 间隔时重新对齐、不补跑）；新增 `scripts/tests/t11_ai.cpp`（76 项：配置 36 / 亮度 6 / 画框 15 / 调度 11 / 节点 8）+ `run_t11_ai.sh`（5 步：编译 → 离线断言 → 构建开关 → 配置自检 → `--run` 实跑）；T8 加 3 条 RKNN 边界断言（17/18/19）。证据：模拟 600 帧栅格 **新 160 / 旧 150**；实跑 `[ai] run=80 / 10 s = 8.0 fps` + `[ai0] draw=3`；`run_t11_ai.sh --run 10` **93 PASS / 0 FAIL / 0 SKIP**；T8 **20 PASS**；构建 0 warning | ✅ 通过（判 **L-C**：改抽帧基线行为 + 新构建 target；档案 `INTERVIEW` §4.53，明细 §5.71） |
+
+
+
 
 
 
@@ -2878,7 +2886,733 @@ compile_rc=0                        ← -Wall -Wextra 下 0 warning
 
 ---
 
-1. 提交代码时，同一 commit 里**必须**包含对应的 TESTLOG 记录（L1 或 L2）。
-2. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。
-3. 本文超过 ~400 行时，把最早的 L1 行折叠成一行汇总（"2026-11 共 N 次构建通过"），L2/L3 明细保留。
-4. 若某条记录后来被推翻（例如复测失败），**不改旧记录**，追加新记录并注明「推翻 5.x」。
+### 5.66 L2 · AI 检测节点 P1 骨架落地（`module_ai` 纯透传 + `BUILD_AI_RKNN` 可开可关）（2026-12-06）
+
+**判级**：L-B（新增节点 / 构建目标 / 配置项；默认 OFF，不改基线行为）。
+**做了什么**：见 `src/pipeline/module_ai/README.md` §3 与 WORKLOG 2026-12-06 条；这里只记证据。
+
+**1. 默认构建（`BUILD_AI_RKNN=OFF`）**
+
+```bash
+python3 -m json.tool config/node.json && python3 -m json.tool config/ai.json   # 两个 JSON 语法 OK
+cmake -S . -B out && cmake --build out -j8
+# → -- AI: RKNN disabled（platform=rk3588 BUILD_AI_RKNN=OFF）—— AiNode 只有骨架透传
+# → BUILD_RC=0；grep -nE 'error|warning' 全量日志：0 条
+readelf -d out/lib/libpipeline_api.so | grep NEEDED | grep -c rknn
+# → 0（OFF 构建不链 librknnrt，产物与"没有 AI 节点"等价）
+```
+
+```bash
+./scripts/tests/run_t3_node_json.sh   # ==== T3 node.json 自检结果: passes=116 fails=0 skips=0 ====
+./scripts/tests/run_t8_deps.sh        # PASS=17  FAIL=0  SKIP=0 → T8 DEPS: ALL PASS
+./scripts/tests/run_t9_osd.sh         # [PASS] 计 256 条 → T9 OSD: ALL PASS
+```
+
+T5 的 `test_builder` 不在默认构建里（`src/main/CMakeLists.txt` 的 `add_subdirectory(test)` 是注释）。
+为了验这条链，**临时**取消注释 → configure 到 `/tmp/evs-t5` → build `test_builder` → 立刻把
+`src/main/CMakeLists.txt` 恢复（`git status --short` 确认该文件无改动）：
+
+```bash
+# → ==== T5 builder 自检结果: passes=65 fails=0 skips=2 ====（skips 是既有的两类"跳过"断言）
+```
+
+> 首轮跑出 `FAIL: E10 ch0 是 7 节点…`：不是本轮改坏的 —— E10 写死「ch1~ch3 各 3 节点」，
+> 而 ch1 自 2026-12-02 起就有 `osd`（4 节点）。**断言随基线漂移而腐烂，但目标不在默认构建里，
+> 两周没人跑到**。本轮一并修正（ch0=7 含 ai / ch1=4 含 osd，E11 扩成 `vpss0→ai0→osd0→rtsp0`）。
+
+**2. 4 路冒烟（ch0 摄像头 1080p30 + ch1~ch3 mp4 1024x576@24，ai 节点 `enable=false`）**
+
+```bash
+LD_LIBRARY_PATH=out/lib:install/rk3588/lib timeout -s INT 32 out/bin/evs_media config/node.json
+```
+```
+[AiNode] 配置已加载: enable=false src_slot=nv12 model=/opt/edgevision/models/yolov8n.rknn
+        input=640x640/rgb888/letterbox target_fps=8 conf=0.35 nms=0.45 max_det=20
+        class_filter=1 类 draw=on/2px(0,255,0) report=on/1000ms/only_change
+[ai0] enable=false，本节点纯透传（零开销：不装载模型、不碰 NPU）
+[ai0] Ai Node Started.
+[print0] frame#840 节点合计=18.743 实测=29.86fps     ← 基线（TESTLOG §5.64）18.6–19.2 / 29.3–30.5
+[print0] frame#930 节点合计=32.708 实测=29.91fps     ← 与基线的毛刺帧（#90 达 40.47）同类
+[print1] frame#750 节点合计=16.843 实测=23.94fps     ← 基线 23.8–24.1
+[print2] frame#750 节点合计=7.015  实测=24.07fps
+[print3] frame#750 节点合计=16.355 实测=23.82fps
+[MemManager] FreeMem: 释放 50 块 / 100 个槽位
+[main] FreeMem 完成，进程正常退出
+```
+
+| 指标 | 有 ai 节点（`enable=false`） | 同一二进制、配置里删掉 ai 节点 | 结论 |
+| --- | --- | --- | --- |
+| 线程数 | 28 | 27 | +1 = `AiNode::run()`（预期） |
+| VmRSS（运行 9 s 采样） | 116 736 kB | 121 524 kB | 差 4.8 MB < 测量噪声（两次采样时刻不同），**不是泄漏** |
+| ch0 fps | 29.70–29.91 | 29.7 量级 | 一致 |
+
+> `ai0` **不出现在** `[print0]` 的耗时表里 = 预期：P1 不接 `NodeProfiler`（透传零开销），P2 才接。
+> 退出码 124 是 `timeout` 到点发 SIGINT 的正常返回，进程自身打印的是"FreeMem 完成，进程正常退出"。
+
+**3. `BUILD_AI_RKNN=ON`（在 `/tmp/evs-ai-build` 构建，不入库）**
+
+```bash
+cmake -S . -B /tmp/evs-ai-build -DBUILD_AI_RKNN=ON
+# → -- Found RKNN: install/rk3588/include/rknn
+# → -- AI: RKNN enabled (install/rk3588/lib/librknnrt.so) —— pipeline_api PRIVATE 链接
+cmake --build /tmp/evs-ai-build --target evs_media -j8      # MEDIA_BUILD_RC=0
+readelf -d /tmp/evs-ai-build/lib/libpipeline_api.so | grep NEEDED
+# → NEEDED librknnrt.so（只在 pipeline_api 里；evs_comm / evs_upgrade 不受影响）
+```
+
+引擎生命周期探针（`/tmp/p1_ai_probe.cpp`，不入库）三种输入都走"失败降级"、无崩溃：
+
+```
+模型 = /usr/share/rknn_demo/mobilenet_ssd.rknn（旧 toolkit 转的）
+  init=0 ready=0 err="rknn_init failed(ret=-6) → passthrough"      ← RKNN 自己打 Invalid RKNN format
+模型 = /tmp/nonexistent.rknn
+  init=0 ready=0 err="模型文件读不到或为空: \"/tmp/nonexistent.rknn\""
+模型 = ""（空路径）
+  init=0 ready=0 err="模型文件读不到或为空: \"\""
+三种情况：submit=0 err="引擎未就绪（init 未成功）" / latest(0)=null / init2=0 / deinit 两次不崩
+```
+
+节点级降级（把 `config/ai.json` 的 `enable` 改 true、model 指向上面那份，配置复制到 `/tmp/p1_cfg_on/`）：
+
+```
+[AiNode] 配置已加载: enable=true …
+[ai0] 预处理后端: rga                                    ← imcheckHeader 通过（im2d 1.9.1_[4]）
+[ai0] AiEngine 初始化失败: rknn_init failed(ret=-6) → passthrough（本节点降级为纯透传，不影响上下游）
+[ai0] 引擎未就绪，本节点全程透传（原因见上面的启动日志）
+[print0] frame#330 节点合计=15.067 实测=29.77fps          ← 视频照常
+[print1] frame#270 节点合计=21.863 实测=24.06fps
+[MemManager] FreeMem: 释放 50 块 / 100 个槽位 / [main] FreeMem 完成，进程正常退出
+```
+
+**未验证（写清楚，别当成通过）**
+
+1. `AiEngine::init` **成功路径**：板端没有 v2.3.0 转出的模型（P0 的 `yolov8n.rknn` 在 `/tmp`，已被清理；
+   `rknn_demo` 那份是旧格式 → `Invalid RKNN format`）。P2 第一步必须放回模型再验 `init` + SDK 版本打印。
+2. 引用计数（`ready_after_1_deinit` 应为 1）—— 只有 init 成功才走得到，同上。
+3. 多通道同时开 AI、`report.detect` 上报、画框 —— P2/P3。
+
+**副作用检查**：`config/ai.json` 与 `/tmp/p1_cfg_on/`、`/tmp/evs-t5`、`/tmp/evs-ai-build`、探针全在 `/tmp`；
+仓库 `git status --short` 只有本轮该动的 7 个改动 + 3 个新路径；`src/main/CMakeLists.txt` 已恢复；
+`pgrep -x evs_media` 无残留；`crash/` 无新增。
+
+**结论**：✅ P1 通过（`BUILD_AI_RKNN=OFF` 产物等价 + 四项回归全绿 + 4 路 fps/RSS 与基线一致 +
+ON 构建可编译可链接可降级）。
+### 5.67 L2 · AI 检测节点 P2：推理打通（RGA → rknn_run → DFL 解码 → `"ai"` 槽位）（2026-12-06）
+
+**判级**：L-B（新能力：推理链路首次落地；默认 `enable=false`，不改基线行为）+ 一条有原理含量的
+排查（RGA `wstride` 单位）→ 另记 `BUG_CASES` §2.40 / `INTERVIEW` §4.48。
+
+**目的**：把 `DESIGN_AI.md` §7 的 P2 一次做完并留下证据：RGA 预处理（硬化版：RGA 在推理线程）+
+`rknn_run` + DFL 解码/NMS + `"ai"` 槽位 + `NodeProfiler`；顺带回答 R2「RGA 分核」这个 P0 未覆盖的悬案。
+
+**1. 模型就位（P1 遗留的"init 成功路径未实测"在这里补）**
+
+```bash
+mkdir -p install/rk3588/model
+curl -sSL -o install/rk3588/model/yolov8n_rk3588.rknn \
+  'https://cdn.jsdelivr.net/gh/Qengineering/YoloV8-NPU@main/rk3588/yolov8n.rknn'
+# http=200 size=5683348 time=10.3s   md5=83a34f14f91062f6c9433aadc32a9f9d
+```
+
+> 板端 `/opt/edgevision` 与 `/data/edgevision` **都是 root 所有、当前用户不可写**，
+> 所以验收用 `install/rk3588/model/`（`.gitignore` 内、不进 git），`config/ai.json` 的 `model`
+> 临时指过去；交付仍写 `/opt/edgevision/models/yolov8n.rknn`（与 `data_root` 一致，DESIGN_AI §11 Q1）。
+
+**2. 仓库外全链路探针（`/tmp/p2_ai/ai_pipe_probe.cpp`，不入库）**
+
+素材：`ultralytics/assets@main/im/bus.jpg` → `ffmpeg -vf scale=1920:1080 -pix_fmt nv12`（3,110,400 B）。
+探针流程 = 生产流程（NV12(mpp fd) → RGA → `rknn_create_mem` 的 fd → `mem_sync` → `inputs_set(UINT8)`
+→ `run` → `outputs_get(want_float=0)` → DFL 解码 + 按类 NMS）。
+
+```
+[probe] sdk api=2.3.0 (c949ad889d@2024-11-07T11:35:33) drv=0.9.8
+[in] dims=[1,640,640,3] fmt=1 type=2 zp=-128 scale=0.003922
+[out] idx=0 dims=[1,64,80,80] ... idx=8 dims=[1,1,20,20]          ← 9 路，通道数与 P0 一致
+[probe] RGA 1920x1080(NV12) -> 640x640(RGB888) status=1 avg=1.789 ms
+[probe] rknn_mem_sync(FROM_DEVICE) ret=0 首字节=AC 93 77
+[probe] inputs_set(UINT8)=0.633 ms/次  rknn_run=23.666 ms/次 (N=50)
+[probe] 解码: grids=3 cand=8400 sum_pass=60 raw=45 kept=5 post=8.454 ms(首轮含page-fault)
+  [0] cls=0 score=0.887 box=(529,231,111x287) src=(1586,390 334x485)
+  [1] cls=5 score=0.860 box=(6,135,629x308)  src=(17,229 1886x520)
+  [2] cls=0 score=0.860 ... [3] cls=0 score=0.852 ... [4] cls=0 score=0.604
+```
+
+bus.jpg 的真实内容是 **4 个人 + 1 辆公交**，探针给出的正是 `4×cls0 + 1×cls5`，且 bus 的框横跨整幅
+（`17,229 1886x520`）→ **解码公式（sum 快速筛 → 类别取最大 → DFL 4×16 → 反 letterbox）成立**。
+
+**3. 顺带修掉的一个真 bug：RGA `wstride` 单位（详见 BUG_CASES §2.40）**
+
+一开始所有「NV12(mpp fd) → RGB888(dst fd)」的 `improcess` 都返回 `0 (FAILED)`，
+`RGA_BLIT fail: Invalid argument` 看不出原因；`dmesg` 里才有真相：
+
+```
+rga: Only get buffer 1228800 byte from dma_buf_ptr = …, but current image required 3686400 byte
+rga: memory param: w = 1920, h = 640, f = RGB888(0x2), size = 0
+```
+
+`wstride` 传的是**字节**（640×3=1920），驱动把它当**像素/行**再乘 3 → 要求 3.6 MB。
+改成按像素传（640）后一次通过。`ai_preprocess.h/.cpp` 的语义与闸门已同步改正。
+
+**4. RGA 分核（DESIGN_AI §5.6 R2，P0 未覆盖项）—— 结论：不做**
+
+`/tmp/p2_ai/rga_core_probe.cpp`：4 线程 × 300 次 1080p NV12 → 640 RGB888，四种核配置。
+
+```
+mode=default  threads=4 throughput=5873.38 job/s  per-thread avg=0.501 ms
+mode=core0    threads=4 throughput= 652.85 job/s  per-thread avg=6.025 ms
+mode=core1    threads=4 throughput= 617.65 job/s  per-thread avg=6.374 ms
+mode=split    threads=4 throughput=1239.55 job/s  per-thread avg=3.171 ms
+mode=default  threads=1 throughput= 587.32 job/s  per-thread avg=1.672 ms   ← 单线程三种设置一样
+```
+
+- `split`（2 线程 CORE0 + 2 线程 CORE1）**正好是单核的 2 倍**、不设核的 1/4.7 →
+  `imconfig(IM_CONFIG_SCHEDULER_CORE, …)` **是线程级**（若是进程级全局，split 会退化成 1 倍）；
+- 但**强制单核代价 9 倍**：默认调度已经让驱动把两块 RGA3 并行用满；
+- AI 侧占空比 1.4%（8 fps × 1.79 ms）→ **没有任何隔离必要**，`ai_preprocess` 不调 `imconfig`。
+
+**5. 默认构建（OFF）回归 + ON 构建**
+
+```
+cmake --build out -j8                    → RC=0，0 warning / 0 error
+./scripts/tests/run_t3_node_json.sh      → passes=116 fails=0 skips=0
+./scripts/tests/run_t8_deps.sh           → PASS=17 FAIL=0 SKIP=0
+./scripts/tests/run_t9_osd.sh            → T9 OSD: ALL PASS
+# T5：临时取消 src/main/CMakeLists.txt 的 add_subdirectory(test) 注释 → /tmp/evs-t5
+#     ==== T5 builder 自检结果: passes=65 fails=0 skips=2 ====（随后还原，该文件 git status 无改动）
+cmake -S . -B /tmp/evs-ai-build -DBUILD_AI_RKNN=ON && cmake --build … --target evs_media -j8
+                                         → BUILD_RC=0，0 warning / 0 error
+```
+
+**6. 4 路冒烟 + 120 s soak（`ai enable=true`、`class_filter=[]` 全类、模型指向 install 副本）**
+
+```bash
+LD_LIBRARY_PATH=/tmp/evs-ai-build/lib:install/rk3588/lib timeout -s INT 120 \
+  /tmp/evs-ai-build/bin/evs_media config/node.json
+```
+
+```
+[ai0] 预处理后端: rga
+[ai0] AiEngine 就绪: api_version: 2.3.0 (c949ad889d@2024-11-07T11:35:33), drv_version: 0.9.8，模型 …/yolov8n_rk3588.rknn
+[ai] ch0 infer=15.9ms det=2 dropped=0 run=40  out=40/40   rga_fail=0 run_fail=0
+[ai] ch0 infer=17.3ms det=2 dropped=0 run=840 out=840/840 rga_fail=0 run_fail=0     ← 120 s 末行
+[print0] frame#1560 耗时(ms): vi0=8.220 ai0=0.007 osd0=0.002 rtsp0=8.734 rec0=0.001 | 实测=29.71fps
+[MemManager] FreeMem: 释放 50 块 / 150 个槽位
+[main] FreeMem 完成，进程正常退出
+```
+
+| 指标 | P2（`enable=true`） | P1 基线（`enable=false`，§5.66） | 判定 |
+| --- | --- | --- | --- |
+| `ai0` 段（主链增量） | **3~12 μs**（780 帧采样，min 0.003 / max 0.012） | 不出现（未接 profiler） | ✅ ≤0.5 ms |
+| ch0 fps | 29.34~32.35（多数 30.5+） | 29.70–29.91 | ✅ 不掉 |
+| ch1~3 fps | 23.82~24.09 | 23.82–24.09 | ✅ 不变 |
+| 线程数 | **29** | 28 | ✅ +1 = 推理线程 |
+| `outputs_get`/`release` | **840 / 840**，`rga_fail=0 run_fail=0 dropped=0` | — | ✅ 无泄漏、无降级 |
+| 退出账 | `FreeMem 释放 50 块 / 150 槽位` | 50 块 / 100 槽位 | ✅ +50 = 每块的 `"ai"` 槽位 |
+| RSS（20 s 内两次采样） | 162 204 → 164 824 kB | 116 736 kB | 差值 = NPU ctx + 模型 + 输入 dma-buf；12 s 内 +2.6 MB 属启动期预热，非逐帧增长（`out` 计数配平可交叉印证） |
+| 推理耗时 | 14.5~17.3 ms（P50≈15.9） | — | ✅ ≤25 ms |
+
+**7. 通道级阳性对照（证明"这条链真的在出框"，而不是恒 0）**
+
+- ch0 是摄像头，画面里**没有人**：`class_filter=[0]` 时 200 次推理全 `det=0`（**不是 bug**）；
+- 改 `class_filter=[]`（全 80 类）后 20 s 内 `det=1~3` 稳定出现 → 与探针在同一帧素材上
+  （`ffmpeg -f v4l2` 抓 `/dev/video0` → 探针）给出的 `cls=62(tv) score=0.488` 对得上；
+- 结论：**解码 + 槽位在真实链路里是通的**，`det=0` 是场景里没 person。
+
+**8. 抽帧频率的一个实测偏差（写清口径）**
+
+`target_fps=8` → 间隔 125 ms，但判据只能在**帧到达时**做，30 fps 的 33.3 ms 栅格把 125 ms 落成
+133 ms：**无容差实测 7.0 fps（120 s / 840 次）**；加 10% 容差（`interval - interval/10`）后
+25 s 内 160 次 ≈ **7.5 fps**（理论值 133 ms → 7.5）。§5.6 验收口径「8 fps × 20 s ≈ 160 ± 10%」
+应读作 **≈150**；要精确 8 fps 得按"下一帧应到时刻"调度（P4）。
+
+**副作用检查**：探针与 3 个构建目录都在 `/tmp`；`config/ai.json` 已还原（`enable=false` +
+`/opt/edgevision/models/yolov8n.rknn` + `class_filter=[0]`）；`src/main/CMakeLists.txt` 已还原；
+`pgrep -af evs_media` 无残留；`crash/` 无新增；`git status --short` 只有本轮该动的路径。
+
+**结论**：✅ P2 通过（推理打通 + 五项验收判据全达成 + 回归全绿 + 退出账干净）。
+遗留（已写进模块 README §6）：多路 AI 未压测、crash 隔离未验证、模型是社区转换版。
+
+
+
+### 5.68 L2 · AI 检测节点：四路压测（抓到 B41）+ 故障隔离（熔断 / 看门狗 / 异常兜底）（2026-12-06）
+
+**判级**：**L-C**（改了基线行为：`ai_preprocess.cpp` 的参数闸门 + `ai_engine` 新增熔断/看门狗；
+并修掉一个 P1 级 bug）→ 另记 `BUG_CASES` §2.41 / `INTERVIEW` §4.49（bug）与 §4.50（隔离设计）。
+
+**目的**：把 P2 留下的两项（模块 README §6 限制 2 / 3）做完并留证据 —— **多路 AI 压测**、
+**推理线程 crash 隔离**。
+
+**1. 压测配置（不动仓库 `config/`）**
+
+```bash
+cp config/*.json /tmp/ai4cfg/          # 副本
+# 用 python 就地改：ai.json → enable=true / model=install/rk3588/model/yolov8n_rk3588.rknn /
+#                   class_filter=[]；node.json → ch1~3 的 nodes[] 在 vi 之后插 ai（include ai.json）
+# 结果：ch0 vi→vpss→ai→osd→push→record→print；ch1 vi→ai→osd→push→print；
+#       ch2/ch3 vi→ai→push→print
+LD_LIBRARY_PATH=/tmp/evs-ai-build/lib:install/rk3588/lib \
+  timeout -s INT 120 /tmp/evs-ai-build/bin/evs_media /tmp/ai4cfg/node.json
+```
+
+> `include` 的路径解析基准是**主配置文件所在目录**（`node_config_manager.cpp` `ExpandInclude`），
+> 所以整份 `config/` 一起拷贝就能跑，不必改仓库文件。仓库 `config/node.json` 保持
+> ch0 单路 + `enable=false` 不变。
+
+**2. 首轮（未修复前）：三路每帧失败，视频却完全正常**
+
+```
+[ai] ch0 infer=15.7ms det=2 dropped=0 run=800  out=800/800  rga_fail=2588 run_fail=0
+[ai] ch3 RGA 预处理失败（nv12_to_rgb888: 参数越界（fd 28→75，src 1024x576 stride 1024，
+         dst 640x640 stride 640，rect (0,140) 640x360)），本帧跳过（累计 2600）
+[print0] … 实测=30.26fps   [print1..3] … 实测=23.83~23.84fps
+[MemManager] FreeMem: 释放 50 块 / 150 个槽位
+```
+
+`run` 是全局计数，120 s 只到 880（≈ 单路 7.3 fps），`rga_fail=2846`。根因 = 闸门用
+`dst_h > src_h` 拿 **画布**（640×640）比 **源**（576 高），而 letterbox 真正落笔的是 640×360。
+详见 `BUG_CASES` §2.41。**这段留在这里的意义**：`fps` 全绿、退出账干净、日志只打 3 行，
+只看"视频好不好"永远发现不了它 —— 判据只能是 `run` 增速与 `rga_fail`。
+
+**3. 修复后四路 120 s（终值）**
+
+| 指标 | 单路（§5.67） | **四路（本轮）** | 判定 |
+| --- | --- | --- | --- |
+| 全局推理次数 | 840 / 120 s | **3 760 / 120 s = 31.3/s（≈4×7.8）** | ✅ 四路都在推理 |
+| 每路 `infer` | 15.9~17.3 ms | **15.3~18.5 ms** | ✅ 单 worker 串行、≤25 ms |
+| `dropped` / `rga_fail` / `run_fail` | 0 / 0 / 0 | **0 / 0 / 0** | ✅ 无背压、无降级 |
+| `out` 取放配平 | 840 / 840 | **3760 / 3760** | ✅ 无 NPU 输出泄漏 |
+| fps | ch0 29.7~30.6；ch1~3 23.8~24.1 | **ch0 29.48~30.60；ch1 23.96 / ch2 24.09 / ch3 23.82** | ✅ 不掉 |
+| 线程数 | 29 | **32** | ✅ +3 = 新增三条链路的节点线程 |
+| RSS | 162~165 MB | **169.4 MB**（`VmRSS 173 464 kB`） | 增量 = 3 个 FFmpeg 解码上下文 |
+| AI 线程 | — | **nice=10；CPU 12.5 s / 120 s ≈ 10% 单核** | ✅ `setpriority` 让 CPU 生效 |
+| 退出账 | 50 块 / 150 槽位 | **50 块 / 150 槽位** + `[main] FreeMem 完成，进程正常退出` | ✅ 无残留 |
+
+**4. 故障隔离（`ai_engine.{h,cpp}` 新增三层）**
+
+| 层 | 机制 | 复现命令 | 实测日志 |
+| --- | --- | --- | --- |
+| ① 异常兜底 | `WorkerMain()` 里 `try/catch(...)`（C++ 异常跨线程 = `terminate`），本帧丢弃 + `fail_exc`；池块靠**幂等** `Release()` 归还 | 代码路径 | — |
+| ② 熔断 | **连续** 50 帧失败（RGA/run/get/异常）→ `degraded`、清 pending（还块）与 latest、`submit()` 恒 false；发布点 `if (!degraded)` 挡住"晚到成功" | `EVS_AI_FAULT=run` / `=rga` | `[ai] 熔断：连续 50 帧推不出结果（… 累计 rga=50 run=0 get=0 exc=0）→ 本进程关闭 AI，视频继续透传` |
+| ③ 看门狗 | `submit()` 检查 `busy_since_us`：单帧 >3 s 判卡死 → `TripHang()`：`detach` + 熔断 + **ctx 有意不销毁** | `EVS_AI_FAULT=hang:8000` | `[ai] 看门狗：推理线程单帧已 3006/3007 ms 未返回（阈值 3000 ms）→ 判卡死…` |
+
+三种注入的共同结果：**视频 fps 不掉**（四路照常 30/24 fps）、四路各打一条
+`[aiX] 引擎拒绝提交（已熔断：连续失败或卡死，本进程转纯透传，重启才会重试）`、
+退出账 `FreeMem 释放 50 块 / 100 槽位`（从未发布结果 ⇒ 没有 `"ai"` 槽位）、
+`[main] FreeMem 完成，进程正常退出`；`hang` 那轮 `deinit` 额外打
+`[ai] 注意：因看门狗放弃过推理线程，本次不销毁 rknn ctx（有意泄漏，避免 UAF；重启进程回收）`。
+
+> **第一版实现的两个瑕疵（已修，留档）**：① 被放弃的线程 8 s 后跑完仍把结果写回 `latest`
+> （下游会用冻结的框一直画）→ `FreeMem` 从 `100 槽位` 变 `150 槽位` 暴露，已在发布点加
+> `if (!impl->degraded)`；② 故障注入的 RGA 失败日志是空括号 `（ ）` → 补成
+> `（故障注入 EVS_AI_FAULT=rga）`。
+
+**5. 回归**
+
+```
+cmake --build /tmp/evs-ai-build --target evs_media -j8   # ON：0 warning
+cmake --build out -j8                                   # OFF：0 warning
+./scripts/tests/run_t3_node_json.sh   # passes=116 fails=0
+./scripts/tests/run_t8_deps.sh        # PASS=17 FAIL=0
+./scripts/tests/run_t9_osd.sh         # T9 OSD: ALL PASS
+# T5（目标不在默认构建）：临时打开 src/main/CMakeLists.txt:103 → /tmp/evs-t5b 构建 test_builder
+#   ==== T5 builder 自检结果: passes=65 fails=0 skips=2 ====（跑完 git checkout 还原，git status 为空）
+# 默认配置（enable=false）15 s 冒烟：
+#   [ai] 行数 = 0；实测 29.82 / 23.81 / 23.70 / 23.67 fps；FreeMem 50 块 / 100 槽位
+```
+
+即：`enable=false` 时行为与 P1 基线一致（零 `[ai]` 日志、账目相同），`enable=true` 四路推理不掉帧。
+
+**副作用检查**：压测配置在 `/tmp/ai4cfg/`（未入库）、构建在 `/tmp/evs-ai-build` 与 `/tmp/evs-t5b`；
+仓库 `config/node.json` / `config/ai.json` 未改；`src/main/CMakeLists.txt` 已还原（`git status` 为空）；
+`pgrep -af evs_media` 无残留；`git status --short` 只有本轮该动的路径。
+
+**结论**：✅ 多路压测 + 故障隔离两项达成，并顺带修掉 B41（P1：多路下"只有一路出框"）。
+遗留：>4 路 / 30 min 长稳未做；`SIGSEGV` 类**进程级**崩溃同进程内无法隔离
+（靠 `crash_handler` 抓 core + systemd 重启；要"一秒不断"只能按 DESIGN_AI §3.5 形态 D 拆进程）。
+
+### 5.69 L2 · AI 检测节点 P3：画框（Y 平面）+ `report.detect` 上报（2026-12-06）
+
+**1. 改了什么**
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/comm/protocol/media.json` | `reports[]` 加 `0x01A6 kReportDetect`（suffix `detect`、qos 0、retain 0） |
+| `src/comm/protocol/media_protocol_gen.{h,cpp}` | codegen 重生成（`--check` 绿） |
+| `src/comm/comm_base.{h,cpp}` | 新增 `SendTo` / `SendTextTo` + 可选钩子 `DoSendTo`（基类默认"不支持"） |
+| `src/comm/mqtt_comm.{h,cpp}` | 实现 `DoSendTo`；`DoSend` 改为委托它（两条路校验/QoS 一致）；发布主题禁 `#`/`+` |
+| `src/pipeline/module_ai/ai_types.h` | 新增 `AiReport`（ch / w·h / ts / infer_ms / dropped / boxes） |
+| `src/pipeline/module_ai/module_ai.{h,cpp}` | `DrawBoxes` + `RgbToY`；上报队列（32 条有界）+ 节流；`drain_reports()`；诊断行 |
+| `src/main/media/media_command_bridge.{h,cpp}` | `collect_ai` + `publish_reports()`；`drain()` 里先发上报；`NowEpochMs()` |
+| `config/ai.json` / `config/README.md` | 注释从"P3 待做"改为"P3 已接线" |
+
+**2. 构建（OFF / ON 各一遍，0 warning）**
+
+```
+cmake --build out -j8                   # OFF → rc=0，warning 0
+cmake -S . -B /tmp/evs-ai-build -DBUILD_AI_RKNN=ON && cmake --build /tmp/evs-ai-build -j8   # rc=0，warning 0
+python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json --check   # OK（11 条命令 + 7 条上报）
+```
+
+**3. 画框：像素探针（仓库外 `/tmp/p3_draw_probe.cpp`，链 `pipeline_api` 直接调静态函数）**
+
+```
+g++ -std=c++14 -O2 -I src/pipeline/module_ai -I src/pipeline -I src/common -I src/common/MemManager \
+    /tmp/p3_draw_probe.cpp -o /tmp/p3_draw_probe -L /tmp/evs-ai-build/lib -lpipeline_api -lframe_pool_api
+LD_LIBRARY_PATH=/tmp/evs-ai-build/lib:install/rk3588/lib /tmp/p3_draw_probe
+```
+
+结果：**17/17 PASS** —— `RgbToY(0,255,0)=149`；四角、上下边各 2 行、左右边各 2 列；
+框内 20 保持原值（只画边框）；框外不碰；越界框按帧边界裁剪；帧外框写入 **0 像素**；
+8×8 小框 + `thickness=20` 写入 **64 px**（线宽被夹到 4，不糊成实心）；
+非 NV12 帧 / 空框列表返回 0。
+
+**4. 端到端（四路配置 `/tmp/ai4cfg`，AI ON 构建，broker + `mosquitto_sub`）**
+
+| 项 | 结果 |
+| --- | --- |
+| 上报条数 | 16 s 收 **36 条**（23 条带框）；字段/结构断言脚本 `/tmp/p3_rep_assert.py` → **0 失败** |
+| 报文 | `{"v":1,"component":"media","action":422,"ts":1796551769700,"msg":{"ch":0,"w":1920,"h":1080,"frame_ts":1796551769628,"infer_ms":15.4,"dropped":0,"boxes":[…]}}` |
+| 时间基准 | `ts` 与 `frame_ts` **同为 epoch ms**（差 72 ms ≈ 1~3 帧；第一版 `ts` 用了 `steady_clock`=6.6e6，已修 —— 档案 `BUG_CASES` §2.42 / `INTERVIEW` §4.51） |
+| 画框计数 | `[ai0] draw=439 帧 上报入队=13 条（丢弃 0，待发 0）`；`draw.enable=false` 的 A/B 组 `draw=0 帧` |
+| 主链成本 | `[print0] ai0=0.042`（含画框；P2 时 4~26 μs） |
+| fps | ch0 **29.63** / ch1~3 **23.83~23.99**（与 §5.68 四路基线一致，不掉） |
+| 退出账 | `FreeMem 释放 50 块 / 150 个槽位` + `[main] FreeMem 完成，进程正常退出` |
+
+**5. 画框真的进画面了（编码后抓帧）**：把 `draw` 临时改成 `thickness=20 / color="255,255,255"`
+（Y=255），ffmpeg 抓 `rtsp://127.0.0.1:8550/live/ch0` 一帧 gray，统计「连续 ≥100 像素且 ≥240」的行：
+
+```
+帧 1：亮行 73，连续块 4
+   y=342..361（20 行） x=338 起 长度=955      ← 上报框 x=323,y=276,w=972,h=791 的上边
+   y=713..732（20 行） x=1273 起 长度=397     ← 第二个框 x=1252,y=704,w=421,h=367 的上边
+   y=1039..1063（25 行） x=338 起 长度=975    ← 第一个框的下边
+```
+
+20 行连续 = `thickness=20`，起止与上报坐标吻合 ⇒ 框确实经 `push` 编码进了 RTSP/录像。
+
+**6. 回归**
+
+```
+./scripts/tests/run_t2_node_config.sh   # ALL PASS (fails=0)
+./scripts/tests/run_t3_node_json.sh     # passes=116 fails=0 skips=0
+./scripts/tests/run_t5_builder.sh       # passes=65 fails=0 skips=2（临时打开 add_subdirectory(test)，跑完还原）
+./scripts/tests/run_t6_comm.sh          # 全部通过（fail=0）—— 本次**带 broker** 跑，MQTT 收发全走通
+./scripts/tests/run_t8_deps.sh          # PASS=17 FAIL=0 SKIP=0
+./scripts/tests/run_t9_osd.sh           # T9 OSD: ALL PASS
+# 默认配置（enable=false）+ OFF 构建 16 s 冒烟：只有 3 行 [ai0]（started/透传/stopped），无运行期 AI 行
+```
+
+**副作用检查**：`src/main/CMakeLists.txt` 跑完 T5 已还原（`git diff` 为空）；压测/验证配置全在
+`/tmp/ai4cfg`、`/tmp/p3cfg_nodraw`、`/tmp/p3cfg_thick`（未入库）；broker / `mosquitto_sub` / `evs_media`
+全部已收（`pgrep` 无残留）；顺手把上一轮误落在文件末尾的 3 行「记录规矩」编号列表归位成 §6。
+
+**结论**：✅ P3 两项（画框 + `report.detect`）达成；离线 6 套回归全绿；默认配置行为不变。
+遗留：P4 剩余（抽帧抖动 / 320 输入 / `run_t11_ai.sh`）、框上文字（M2）、`report` 方向只发不收。
+
+---
+
+### 5.70 L2 · 「配好了却没框」三层静默降级：定位 + 修复（2026-12-06）
+
+用户报"按 `config/ai.json`（`enable=true` / `draw.enable=true`）跑了，画面没有框"。**实跑复现 + 逐层取证**：
+
+| # | 复现动作 | 观察 | 判定 |
+| --- | --- | --- | --- |
+| 1 | `out/bin/evs_media config/node.json`（默认 `make` 产物） | `[ai0] AiEngine 初始化失败: 本构建未启用 RKNN（EVS_ENABLE_RKNN 未定义…）` → `[ai0] 引擎未就绪，本节点全程透传` | **`out/CMakeCache.txt` 是 `BUILD_AI_RKNN=OFF`**；`make CMAKE_FLAGS="-DBUILD_AI_RKNN=ON"` 对已 configure 的目录**静默不生效**（`build` 目标只在 `$(BUILD)/Makefile` 缺失时才 configure） |
+| 2 | 查依赖 | `/opt/edgevision/models/` **不存在**；真实模型在 `install/rk3588/model/yolov8n_rk3588.rknn` | `config/ai.json` 的 `model` 默认值在本机读不到 → 同样降级（P3 验收用的是 `/tmp/ai4cfg` 临时配置，掩盖了这一条） |
+| 3 | `make ... reconfigure` 后跑默认配置（ch0 = `/dev/video0`） | `[ai0] AiEngine 就绪: api_version 2.3.0 … drv 0.9.8`、`[ai] ch0 infer=16.0ms det=0 run=120 rga_fail=0`、`[ai0] draw=0 帧` | 引擎正常，**画面里没有人**（`class_filter=[0]` 只算 person）→ 无框可画 |
+| 4 | 期间我改注释写了 `${REPO}` | `[main] 配置加载失败: … _comment[19]: 无法解析引用 ${REPO}（路径不存在）`，进程 `rc=1` | 新 bug（B43）：`_comment` 也做变量展开，整份配置被拒 |
+
+**修复**：`make info` 打印 `BUILD_AI_RKNN`（静默开关变可观察）；`config/ai.json` 的 `model` 指向本机真实副本、
+`thickness` 2→4、注释写死"必须 `reconfigure`"与"只有 ch0 插了 ai 节点"；`module_ai/README.md` 新增 **§5.1 四步排查表**；
+`config/README.md` §5.7 增加"`_comment` 也会被展开"规则行；注释里的 `${REPO}` 改 `<仓库根>`
+（档案：BUG_CASES §2.43 / INTERVIEW §4.52）。
+
+**画框闭环验证（确定性，不依赖抓帧时机）**
+
+```bash
+# /tmp/fixcfg2：vi(file:test1.mp4, 1024x576) → ai(默认 config/ai.json) → record(nv12) → push
+out/bin/evs_media /tmp/fixcfg2/node.json     # 8 s
+[ai0] draw=3 帧 上报入队=0 条（丢弃 0，待发 0）        # ← 本次只有 3 帧检测到人
+# 扫 /tmp/fixrec/*.nv12 的 Y 平面（判据：Y=149±2 且水平段>=60px、垂直段>=60px）
+命中 ch0_20261206_183336.nv12 帧#10 bbox x=0..319 y=141..493 长段行数=8 垂直段列数=8
+命中 ch0_20261206_183336.nv12 帧#11 同上
+命中 ch0_20261206_183336.nv12 帧#12 同上
+总计命中 4 帧（另一帧 1 行 12 px 是画面自然同灰度噪声，判据放宽所致）
+```
+
+8 行 / 8 列 = **上下各 4 行 + 左右各 4 列**，与 `thickness=4` 精确吻合 ⇒ 框真写在 NV12 的 Y 平面上，
+且经 `record` 原帧落盘可见（不需要 RTSP 编码、不依赖抓帧时刻）。
+
+**构建/回归**：`make CMAKE_FLAGS="-DBUILD_AI_RKNN=ON" reconfigure && make media` → `rc=0`、
+`grep -c warning` = **0**；`make info | grep BUILD_AI_RKNN` → `ON`；`config/ai.json`/`fixcfg2/node.json` 均可 `json.load`。
+
+**副作用**：`out/` 现在是 **ON** 构建（原来是 OFF）——这是本轮为了让用户直接看到框而做的环境变更，不影响仓库。
+验证配置全在 `/tmp/fixcfg`、`/tmp/fixcfg2`、`/tmp/fixrec`（未入库）；无残留进程。
+
+**结论**：画框功能本身正确（P3 逻辑无损），"看不到框"全部来自**前置条件**。遗留：把 §5.1 的四步排查做成
+`run_t11_ai.sh` 的 self-check（P4）。
+
+### 5.71 L2 · AI P4：抽帧 deadline 累加 + `run_t11_ai.sh` 落地（2026-12-06）
+
+**① 抽帧漂移：一个被"容差"掩盖的调度错误**
+
+旧判据（`module_ai.cpp` 原 543 行附近）：
+
+```cpp
+if (now_us - last_submit_us_ >= due_us) {   // due_us = interval - interval/10
+  /* submit */
+  last_submit_us_ = now_us;                  // ★ 每次把"这次晚了多少"丢掉
+}
+```
+
+我们只能在**帧到达时**判断，提交时刻被帧栅格量化。30 fps 源（33.3 ms 栅格）下 `target_fps=8`
+（125 ms）永远落在第 4 格（133.3 ms）：`125/33.3 = 3.75 → 取 4`。`last = now` 让这个 8.3 ms
+误差**每一拍都重新吃一遍**，于是稳态 7.5 fps；加 10% 容差只是把它从 7.0 抬到 7.5，抬不回 8.0。
+
+改法：`AiNode::ShouldSubmit(now_us, interval_us, &next_due_us)`（纯函数，`module_ai.cpp` 顶部）：
+
+| 情形 | 行为 |
+| --- | --- |
+| `next_due_us == 0` | 首帧立即提交，`next_due = now + interval` |
+| `now < next_due` | 跳过（不提交） |
+| 到点 | 提交，`next_due += interval`（**不是** `now + interval`，误差不再累积） |
+| `next_due` 落后超过一个间隔 | 提交 + `next_due = now + interval`（长时间没帧 / 引擎连续拒绝 → **重新对齐，不补跑**） |
+| `interval == 0` / 空指针 | `false`（防每帧提交 / 除零） |
+
+**② 模拟证据（`test_ai` D7/D8，同一段 600 帧栅格跑新旧两套算法）**
+
+```
+D7 [PASS] deadline 累加：20 s 提交 160 次（8.0 fps，长期无漂移）
+D8 [PASS] 旧算法 last=now：同一栅格只有 150 次（7.5 fps）—— 漂移可复现
+```
+
+**③ 实跑证据（`run_t11_ai.sh --run 10`，ch0 自动换成 `build/file/test1.mp4` 1024x576@24）**
+
+```
+[ai0] AiEngine 就绪: api_version: 2.3.0 …, drv_version: 0.9.8
+[ai]  ch0 infer=21.7ms det=0 dropped=0 run=80 out=80/80 rga_fail=0 run_fail=0     ← 80 次 / 10 s = 8.0 fps
+[ai0] draw=3 帧 上报入队=0 条（丢弃 0，待发 0）                                    ← 真的画到了像素
+```
+
+> `det=` 是**该次**推理（第 40/80 次）的框数、不是窗口累计 —— `det=0` 只代表那一帧没目标；
+> 整段有没有目标看 `draw=`（只有 `DrawBoxes() > 0` 才 `++`）。脚本第 17/18 条按这个语义断言。
+
+**④ 新增验收脚本 `scripts/tests/run_t11_ai.sh`（5 步）**
+
+| 步 | 断言 | 结果 |
+| --- | --- | --- |
+| 1 | `cmake --build out --target test_ai` | RC=0，0 warning |
+| 2 | `test_ai` 76 项（A 配置 36 / B 亮度 6 / C 画框 15 / D 调度 11 / E 节点 8） | **76 PASS / 0 FAIL** |
+| 3 | 构建开关 ↔ `libpipeline_api.so` 的 `librknnrt`；`common_api` / `evs_comm` 不许带 | 4 PASS（ON 构建） |
+| 4 | `config/ai.json` / `node.json` 自检（JSON / 32 倍数 / 只有 ch0 有 ai / 走 include） | 7 PASS |
+| 5 | `--run 10` 实跑：`AiEngine 就绪` + 8.0 fps + `draw>0` | 4 PASS |
+| 合计 | | **93 PASS / 0 FAIL / 0 SKIP** |
+
+**⑤ T8 加 RKNN 边界断言（`run_t8_deps.sh` 17~19）**
+
+`BUILD_AI_RKNN=ON` 必须 `DT_NEEDED librknnrt`、OFF 必须没有；`libcommon_api.so` 与 `evs_comm`
+都不许带 `librknnrt`（与 MPP / RGA / FreeType 同一条纪律）。T8 现在 **20 项 PASS / 0 FAIL**。
+
+**⑥ 320 输入：通路就绪、缺模型（诚实结论）**
+
+`ai_engine.cpp:491` 是 `impl_->cfg.input.width = in_w;`（注释「以模型为准」），stride 也按
+`in_w / grid_w` 自适应。所以配置写 320 不会错（A12 断言），但也**不会变快** —— RGA 仍按模型的
+640 出图。要真正省一半 NPU 时间必须换 320 转出的 `.rknn`；本机 `install/rk3588/model/` 只有
+640 模型，板上没有 rknn-toolkit2 → 保持"通路就绪 / 缺模型"，不虚报。
+
+**副作用 / 现场**：`out/` 仍是 `BUILD_AI_RKNN=ON`；临时配置在 `/tmp/t11_cfg`（未入库）；
+`record` 已 disabled → 无录像残留；`pgrep evs_media` 空（无残留进程）。
+
+### 5.72 L2 · AI M2-1：跟踪补帧（8 fps 检测 → 30 fps 画框）（2026-12-06）
+
+**① 问题：不是精度，是观感**
+
+抽帧 8 fps（125 ms 一拍）+ 画面 30 fps（33 ms 一帧）。P3 的画法是"每帧把**上一次**的检测框原样画上去"：
+
+| 时刻（ms） | 0 | 33 | 66 | 99 | 125 |
+| --- | --- | --- | --- | --- | --- |
+| 检测结果 | 人在 x=100 | — | — | — | 人在 x=125 |
+| P3 画出的框 | x=100 | x=100 | x=100 | x=100 | x=125（**突然跳 25 px**） |
+
+中间三帧框完全不动 → 录像里"一顿一顿"。这是 DESIGN_AI §6.1 M1 明确留下的尾巴（"M2 上跟踪补帧"）。
+
+**② 做法：`ai_track.{h,cpp}`（纯 CPU / 零新库 / 可单测）**
+
+`TrackManager` = **SORT 最简形态**，两条路径分开：
+
+| 入口 | 频率 | 做什么 |
+| --- | --- | --- |
+| `Update(dets, ts_ms)` | 8 fps（**只在 `fresh` 结果上**） | 同类别 + IOU ≥ `iou_threshold` 的检测↔轨迹按 IOU 降序**贪心**配对（NMS 输出顺序不稳定，靠排序不靠下标）→ 更新位置/尺寸/命中数，速度 `v = 0.6×v_old + 0.4×v_new`（`v_new = Δ中心 / 真实帧时间差`）；配不上的检测建新轨迹（受 `max_tracks`）；配不上的轨迹 `misses++`，静默 > `lost_ms` 才删 |
+| `Predict(now_ms)` | 30 fps（每帧） | 每条轨迹按 `now_ms − last_seen` 匀速外推，位移上限 `max_predict_ms`（目标离场后框停在 `last + v×cap`，不飞出画面） |
+
+节点侧（`module_ai.cpp`）新增 `SelectDrawBoxes(raw, track_on, tracker, now_ms, out)`：
+`track_on` 时用外推轨迹、**上报仍发 `latest->boxes`（检测原框）**；轨迹表为空（第一拍 / 刚 stop）
+退回 raw（否则首次检测会丢一帧）。`Update` 的 `ts_ms` 传**帧采集时间**（`FrameBuffer::timestamp_ms`），
+不传 `now_us`（处理延迟会污染速度）。
+
+**③ 为什么不叫 ByteTrack（诚实记录）**
+
+ByteTrack 两大件都用不上：① 卡尔曼（8 维 + 协方差）—— `max_det=20` ⇒ 一次关联 ≤ 20×64 次 IOU，
+贪心是 μs 级，比矩阵运算还便宜，且**不必引入 Eigen**（硬约束 2 不许加 `install/` 外的库）；
+② 低分框二次关联 —— 它的价值是"遮挡后接上轨迹 ID"，而我们只在**画框**上用轨迹（上报发检测原框），
+接不上最坏丢一帧框。所以代码 / 文档 / 日志一律写"跟踪补帧"，不写 ByteTrack。
+
+**④ 断言与实跑**
+
+| 项 | 结果 |
+| --- | --- |
+| `test_ai` 离线断言 | **101 项全过**（原 76 + A37~A40 配置 4 + **F1~F21 跟踪 21**：IOU 数值 1/0/1⁄3/零面积、建轨迹与 ID 稳定、外推数值（vx=0.12 px/ms → 62 ms 后 x=132）、上限截断（→ x=185）、类别不关联、不相交新建、`lost_ms` 400 保留/600 删、漏检一拍仍外推（→ x=134）、`min_hits=2`、`max_tracks` 截断、检测顺序颠倒 ID 跟目标走、`SelectDrawBoxes` 三条路径、`Reset`/`SetCfg`） |
+| `run_t11_ai.sh` 新增 | 12t（track 六字段齐全）、12u（数值区间），共 **120 PASS / 0 FAIL / 0 SKIP** |
+| 实跑（`--run 20`，ch0=`test1.mp4` 1024×576@24） | `[AiNode] 配置已加载 … track=on/iou0.3/lost500ms/predict500ms/hits1`；`[ai] ch0 infer=22.6ms det=0 dropped=0 **run=160 out=160/160**`（20 s ⇒ **8.0 fps**）；`[ai0] draw=12 帧(**轨迹 12**) 上报入队=0 条 轨迹=0`；收尾 `FreeMem 50 块 / 150 槽位` + `进程正常退出`，`pgrep evs_media` 空 |
+
+**⑤ 一次自查纠错（留档，避免下次重复）**
+
+F16（"检测顺序颠倒 ID 不变"）第一版把第二个目标写成 `x=402`（目标在 `x=500`，位移 98 px），
+两框交集只剩 2 px ⇒ IOU≈0.01 < 0.3 ⇒ 判成"新目标"、断言失败。说明**断言的输入也要算 IOU**，
+不是"看起来在附近就行"；改成 `x=498`（移 2 px，IOU≈0.96）后通过。测试失败先怀疑测试输入，
+但**必须先算出预期值再改**（否则就是把断言改成迁就实现）。
+
+**⑥ 边界（不虚报）**
+
+* 只有**画框**吃上了补帧；上报/协议**没加** `track_id` 字段（加字段要动 `media.json` 协议表 + codegen，
+  属独立任务）；
+* 框上文字（ID 标签）没做：需要 freetype 字模，`module_ai` 目前不链 FreeType（属 M2-2 OSD 动态元素）；
+* 匀速外推对**突然变向**的目标会短暂过冲（最多 `max_predict_ms`），`ious` 关联本身不做轨迹平滑
+  （平滑会加重滞后，与目标相反）；
+* 本次 `infer=22.6 ms` 高于 P4 的 15~17 ms（同一素材、机器上同时有别的构建/测试），抽帧仍稳定 8.0 fps。
+
+档案：`docs/design/DESIGN_AI.md` §3.3 第 4 项 + §7 M2 表 + §12 · 模块 `README` §6.5 · `WORKLOG` 2026-12-06。
+
+### 5.73 L2 · OSD `ai` 元素（M2-2）：AI 检测框 + 标签文字落到 OSD 侧（2026-12-06）
+
+**① 为什么不是"改 `OsdParams` 三条链"（纠正 M2 表里的原判断）**
+
+DESIGN_AI §7 的 M2 表原来写"要改 `OsdParams` 参数模型 + 校验 + 回写三条链"。动手后确认：
+`raw_` → `ParseOsdSegment` → 快照 → `ApplyPatch` → `Persist` 这四条路径**全是类型无关**的
+（元素类型本来就是数据驱动的）。所以正确做法是**加一个元素类型** `type: "ai"`——
+三条链一行都不用改，热更寻址（`selector:"ai"`）/ 关机回写 `config/osd.json` 那段
+**自动**就有。绘制期唯一新增的动作是"从块的 `kAiResultSlot` 槽位读 `AiResult`"。
+
+**② 数据怎么流**
+
+| 环节 | 谁做 | 频率 | 关键点 |
+| --- | --- | --- | --- |
+| 挂结果 | `AiNode`：`set_ptr<AiResult*>(kAiResultSlot, new AiResult(*latest))` | **每帧**（不只推理那帧） | 槽位即所有权，同名覆盖由 `MemMeta` 释放 |
+| 读结果 | `OsdNode::run()`：`data<AiResult*>(kAiResultSlot)` | 每帧，**仅当 `cfg->needs_ai()`** | 不配 `ai` 元素 → 连哈希查找都不做（零额外开销） |
+| 画 | `osd_ai_draw.cpp::OsdAiDraw`（纯函数） | 每帧 | 框 → `pre::FrameDrawer::draw_box`；标签 → `pre::OsdRenderer`（**不写第二套 YUV 循环**） |
+
+槽位名两侧共用 `ai_types.h` 的 `kAiResultSlot`：一边写 `"ai"`、一边读 `"ai "` 这种拼写
+错误在运行期只表现成"画不出框"，很难查。
+
+**③ 改动**
+
+| 文件 | 改了什么 |
+| --- | --- |
+| `src/pipeline/module_osd/osd_ai_draw.{h,cpp}` | **新增**：COCO 80 类名表 + `OsdAiLabelText`（4 种标签模式）+ `OsdAiDraw`（遍历 boxes 画框 + 标签，返回画上的框数） |
+| `osd_params.{h,cpp}` | `OsdElementType::AI` + 字段 `label_mode`/`max_labels` + `OsdConfig::needs_ai()`；解析/校验/`OsdElementTypeName`/选择器类型表（5→6） |
+| `module_osd.{h,cpp}` | `draw_once(fb, const AiResult*)` 重载、`draw_frame/draw_element` 多一个 `ai` 参数、`run()` 取槽位 + `ai_box_total()` 计数 + 连续 60 帧无槽位才告警一次（冷启动不误报） |
+| `module_ai/ai_types.h` + `module_ai.cpp` | `constexpr const char *kAiResultSlot = "ai"`，AiNode 挂槽位时改用它 |
+| `config/osd.json` | ch0 加 `id:"ai"` 元素，**默认 `enable:false`**（注释写明与 `ai.json` 的 `draw.enable` 二选一） |
+| `src/pipeline/CMakeLists.txt` | `osd_ai_draw.cpp` 进 `pipeline_api` |
+| `scripts/tests/t9_osd.cpp` | **O 段 51 项**（解析 / 纯函数 / 像素 / 计数 / 越界 / enable 语义） |
+
+**④ 验收**
+
+| 项 | 结果 |
+| --- | --- |
+| `test_osd` | **307 PASS / 0 FAIL**（原 256 + O 段 51）；`make` 全量 **0 warning** |
+| O 段覆盖 | O1 默认值（`label_mode=2`/`max_labels=10`/`thickness=2`/`needs_ai()=true`）· O2 `label` 四取值 → mode 0/1/2/3 · O3 非法 `label`（写静态文本）被拒且错误串带可用取值 · O4 `max_labels` 0/101 拒、1 收 · O5 空心框 `thickness=0` 拒 / `filled=true` 收 · O6 热更 `selector:"ai"` 命中 + 关掉后 `needs_ai()=false` · O7 `needs_ai()` 只看生效元素 · O8 COCO 名（person/car/toothbrush/越界 `cls80`/`cls-1`）· O9 四种标签字符串（`person 0.87`）· O10 无结果 → **帧 0 字节改动** · O11 空 boxes → 同上且不误报告警 · O12 框角=颜色（Y+UV）、框内原样、右下角几何对齐 `DetBox` · O13 三框都画 + 计数 3 → 6 · O14 越界框裁剪不崩 · O15 `enable=false` 喂结果也不动像素 |
+| 实跑 ①（`test1.mp4` 1024×576@24，`conf=0.35` `class_filter=[0]`，`ai.json` `draw.enable=false` + `osd.json` ai 元素 `enable=true`） | 启动 `[OsdNode] … 元素=2（text=1 … ai=1）` + `ai 元素: 从块上 "ai" 槽位读检测结果`；`[ai] det=0`（这段素材在 8 s 内没检出 person）但 `[osd0] ai 元素累计画框=**3** 个（已处理 300 帧）`；`FreeMem 释放 50 块 / 150 槽位`、`RC=0` |
+| 实跑 ②（同素材，`conf=0.15` + `class_filter=[]` 全类） | `[ai] det=1 / det=2` → `[osd0] ai 元素累计画框=**176** 个（300 帧）`，`RC=0`；**这是"OSD 真的从槽位读到框"的证据**（数量随检测阈值变化，不是常量） |
+| 实跑 ③ 负对照（`osd.json` ai 元素 `enable=false`） | 启动 `元素=1（text=1 … ai=0）`，**没有**"ai 元素"提示、**没有**"累计画框"行，`RC=0` —— 证明 `needs_ai()` 真的省掉了槽位查找 |
+| 回归 | `test_ai` 101 项 PASS；`run_t11_ai.sh` 120 PASS（未受 `kAiResultSlot` 改动影响） |
+
+**⑤ 一次自查纠错（留档）**
+
+第一次实跑（conf 0.35 + 只 person）整段 `[ai] det=0`，`ai 元素累计画框=3`——如果只看
+"累计画框 > 0"就收工，等于**用一个几乎没数据的场景给链路背书**。把阈值降到 0.15、
+放开 80 类后重跑得到 176 个框，才真正验证了"框随检测结果变化"。
+教训：**验收实跑要先用配置把"被测行为"放大到可观测**（与 T11 用 `test1.mp4` 而不是
+摄像头是同一个道理）——否则 det=0 和"链路断了"在日志里长得一模一样。
+
+顺带修掉一个真实小瑕疵：`ai` 元素在**冷启动头几百毫秒**（AI 引擎 init + 首帧推理）
+时块上还没有槽位，原实现第一帧就 `warned_no_ai_` 打告警，看起来像配置错了。
+改成**连续 60 帧（≈2 s）都没有**才告警（`kAiMissWarnFrames`）；实跑 ②③ 里该告警均未出现。
+
+**⑥ 边界（不虚报）**
+
+* **没有 track id 标签**：`AiResult` 不带轨迹 id（M2-1 的 `TrackManager` 只在 AI 节点内部用）；
+  给框编号要先扩 `report.detect` 协议（`media.json` codegen），属独立任务；
+* **画的是检测原框（8 fps 位置）**，不是 M2-1 的外推框 —— 两者二选一，见 `module_osd/README.md` §12.4；
+* **坐标必须同帧同尺度**：现在 `ai` 与 `osd` 在同一块（同一帧）所以直接用；将来 OSD 放到
+  另一缩放分支（子码流 M2-3）必须按比例换算；
+* 窗口标题行/底条等**动态文本**（时间戳、fps）仍未做 —— 那是"可变文本"而不是"检测框"，
+  另属一个元素类型（未立项）。
+
+档案：`src/pipeline/module_osd/README.md` §12 · `DESIGN_AI.md` §6.1 注 + §7 M2-2 行 + §12 · `WORKLOG` 2026-12-06。
+
+### 5.74 L1 · `src/` 各组件 / 节点 / 进程目录 README 补全（2026-12-06）
+
+**做了什么**：`src/` 下有源码但**缺 README** 的 25 个目录，各补一份"功能 / 构成 / 实现要点 /
+配置 / 已知限制"的简介；`src/README.md` 追加 §9 索引表（目录 → README → 一句话），
+让"要改的东西在哪个目录"一眼可达。已有 README 的 9 个目录（`src/` · `comm/` ·
+`comm/protocol/` · `upgrade/` · `upgrade/toolkit{,/payloads}/` · `common/preprocess/` ·
+`pipeline/module_{ai,osd}/`）内容未动。
+
+**新增 25 份**：
+
+```text
+common/{README,configmgr,crash,MemManager,profiler}/README.md
+main/{README,comm,media,test,upgrade}/README.md
+pipeline/README.md + pipeline/module_{vi,vpss,push,record,print}/README.md
+platform/{README,include,capture,decoder,encoder,rtsp}/README.md
+platform/capture/{ffmpeg_source,v4l2_source}/README.md
+upgrade/toolkit/tools/README.md      ← 复审时补：3 个 Python 脚本是发布侧组件，不能只在父 README 里一行带过
+```
+
+**四个没写的目录（都是空目录或生成物，写在其父 README 里）**：
+
+* `src/algorithm/` —— 空目录，`src/CMakeLists.txt` 里 `add_subdirectory(algorithm)` 是注释；
+* `src/platform/capture/desktop_source/` —— 空目录（预留，无实现、无 CMake 引用）；
+* `src/upgrade/toolkit/crash/` —— 空目录（运行时崩溃报告落点，有文件说明升级时崩过）；
+* `src/upgrade/toolkit/payloads/{dist,stage,keys,sandbox}/…` 与 `tools/__pycache__/` —— 生成物
+  （前者已有 `payloads/README.md`，后者是 Python 字节码缓存）。
+
+**同时纠正的 4 处「文档与代码不符」**（写文档时逐文件对代码核出来的，不是新发现 bug）：
+
+1. **`EdgeVisionService` 已经不是构建产物**：`src/main/CMakeLists.txt` 里 `add_executable(EdgeVisionService …)`
+   处于注释状态，`Makefile` **没有 `make run`**（按进程的入口是 `run-media` / `run-comm` / `run-upgrade` /
+   `run-all`，另有 `run-node` / `run-broker` / `run-sh` 辅助目标）。
+   原 `src/README.md` §1 表仍把它列为产物、并写了 `make run` —— 已改；`main/README.md` 同步说明
+   「3 个进程可执行 + 1 个历史壳」。**与 §5.18（2026-11-12）不矛盾**：当时确实是单进程
+   `Built target EdgeVisionService` + `make run`，进程拆分后才变成三个 target。
+2. **`create_decoder()` 只有声明、没有实现**：`decoder_interface.h` 里声明了工厂函数，但
+   `src/platform/decoder/` 下没有任何 `.cpp` 定义它 → `platform/decoder/README.md` 明确标
+   「声明存在 / 无实现，别照它写代码」。
+3. **`start_all()` 是逆序启动、`stop_all()` 是正序停止**（不是都按配置顺序）：`pipeline/README.md`
+   写清方向与原因（下游先起、上游先停）。
+4. **`module_push` 的真实数据流**：`pending_encoded_` 累积发生在 `zlm_rtsp_input_encodeData()` **之前**，
+   且 `m_handle == nullptr`（ZLM 起不来）时**仍然**把帧交给 `record` 节点 →
+   按代码重画时序，而不是照「先推 ZLM、失败就丢」的直觉写。
+
+**自检**：
+
+```bash
+# ① 全量相对链接校验
+#    （python，src/**/README.md 的 markdown 链接逐个 normpath 检查）
+broken links: 0
+# ② 覆盖面（目录 → 是否有 README，逐目录遍历）
+find src -name README.md | wc -l    # 34（原 9 + 新增 25）
+# ③ 复审：src 下每个有源码的目录都有 README，剩下的 MISS 全是空目录 / 生成物（见上四条）
+for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
+```
+
+**边界**：本轮**只写文档**，未改任何 `.cpp` / `.h` / `CMakeLists.txt` / `config/*.json` → 按
+`HANDOFF.md` §2.10 判 **L-A**，只记本行；`§0` 事实卡 / `STATUS.md` / 构建产物说明均不动
+（新增 README 不影响任何构建 target 与运行行为）。
+
+## 6. 记录规矩（分工 / 折叠 / 订正）
+
+1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。
+2. 本文超过 ~400 行时，把最早的 L1 行折叠成一行汇总（"2026-11 共 N 次构建通过"），L2/L3 明细保留。
+3. 若某条记录后来被推翻（例如复测失败），**不改旧记录**，追加新记录并注明「推翻 5.x」。

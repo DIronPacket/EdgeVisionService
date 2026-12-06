@@ -363,6 +363,10 @@ info:
 	@printf "EVS_PROCESS = "; if [ -f $(BUILD)/CMakeCache.txt ]; then \
 		grep '^EVS_PROCESS:' $(BUILD)/CMakeCache.txt | cut -d= -f2; \
 	else echo "(未 configure，默认 all)"; fi
+	@printf "BUILD_AI_RKNN = "; if [ -f $(BUILD)/CMakeCache.txt ]; then \
+		grep '^BUILD_AI_RKNN:' $(BUILD)/CMakeCache.txt | cut -d= -f2 | tr -d '\n'; \
+		echo "（ON=带 NPU 通路，ai 节点能真推理/画框；OFF=ai 节点纯透传，画面不会有框）"; \
+	else echo "(未 configure，默认 OFF)"; fi
 	@echo "CFG         = $(CFG)"
 	@printf "BROKER      = %s -c %s" "$(BROKER_BIN)" "$(BROKER_CONF)"; \
 		if [ -x "$(BROKER_BIN)" ]; then echo "（可执行）"; else echo "（不存在！）"; fi

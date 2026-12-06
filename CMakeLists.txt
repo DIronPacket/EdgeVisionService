@@ -45,6 +45,15 @@ option(BUILD_FREETYPE_OSD "Build OSD text overlay with FreeType (requires freety
 # 关闭（或非 rk3588）时走纯 CPU 路径，同一份节点代码，宏 EVS_ENABLE_RGA 切换。
 option(BUILD_RGA_OSD "Use Rockchip RGA for OSD composition (rk3588 only)" ON)
 
+# ========== AI 检测节点是否链 RKNN（rk3588 only，默认 OFF） ==========
+# OFF（默认）= 不 find_package(RKNN)、不链 librknnrt、不定义 EVS_ENABLE_RKNN：
+#   AiNode 仍会编译进 pipeline_api（骨架 + 纯透传），产物与"没有 AI 节点"等价。
+# ON = pipeline_api **PRIVATE** 链 rknnrt（头库都在 install/<平台>，见
+#   cmake/FindRKNN.cmake）；依赖不会泄漏到 evs_comm / evs_upgrade
+#   （与 frame_pool_api 拆库、OSD 的 librga 同一条纪律，见 HANDOFF §2.5 第 8 条）。
+# 回滚一条命令：把本开关关掉重新 configure（或干脆 ai.enable=false）。
+option(BUILD_AI_RKNN "AI detect node with RKNN runtime (rk3588 only)" OFF)
+
 
 # 动态库必需PIC，静态库开启也兼容
 set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL "Generate PIC code")

@@ -10,7 +10,7 @@
 | `out/bin/evs_media` | 可执行 | `src/main/media/{main_media.cpp,media_service.cpp}` | **媒体进程（进程 1）**：装崩溃 handler → 读配置 → `MemInit` → `build_all` → 信号 → `start_all` → 有序停止 → `FreeMem`。编排真源是 `media_service.cpp` |
 | `out/bin/evs_comm` | 可执行 | `src/main/comm/main_comm.cpp` | **通信进程（进程 2）**：读 `config/comm.json` → `CommManager` 建通道（UDP/MQTT）→ 统一收包/状态回调打印 → 信号 → `StopAll`+`Clear`。只链 `common_api`+`comm_api` |
 | `out/bin/evs_upgrade` | 可执行 | `src/main/upgrade/{main_upgrade.cpp,upgrade_service.cpp}` | **升级进程（进程 3）**：`--check/--apply/--rollback/--on-media-started/--verify=/--status/--gen-abi-stamp/--component-version=`（不带 = 常驻订阅 `upgrade/cmd/#`）；状态机真源 `upgrade_service.cpp`。解包 / 逐文件校验 / `systemctl` 停起 / ffprobe 帧率均已落地（2026-12-04，源码内已无 `E_NOTIMPL` 桩）。只链 `common_api`+`comm_api`+`upgrade_api` |
-| `out/bin/EdgeVisionService` | 可执行 | `src/main/main.cpp` | **历史兼容壳**：与 `evs_media` 调同一个 `evs::media::Run()`，只差崩溃报告里的程序名（`make run` 仍可用） |
+| ~~`out/bin/EdgeVisionService`~~ | 可执行 | `src/main/main.cpp` | **历史兼容壳，当前不产出**（`src/main/CMakeLists.txt:71` 的 `add_executable` 是注释状态）。源码仍在，恢复即可重新编出 |
 | `out/lib/libcommon_api.so` | SHARED | `src/common/{crash,configmgr,preprocess}/**` | 配置模型/管理器 + 预处理(OSD) + 崩溃采集 —— **与硬件无关，不带 MPP**（帧内存池已拆到 `frame_pool_api`，见下） |
 | `out/lib/libframe_pool_api.so` | SHARED | `src/common/MemManager/**` + `src/common/frame_mem.cpp` | **帧内存池**：`MemPool` / `MemManager` / `FrameMem*`（rk3588 上 = MPP DRM 缓冲）。**唯一带 MPP 的公共库**；`pipeline_api` / `evs_media` / `decoder` 才链它，`evs_comm` / `evs_upgrade` 不链（边界由 `run_t8_deps.sh` 守卫） |
 | `out/lib/libpipeline_api.so` | SHARED | `src/pipeline/**` | 流水线节点 + 节点工厂 + 装配器 |
@@ -21,9 +21,9 @@
 | `capture` / `decoder` / `encoder` / `rtsp` | 子库（由 `platform_api` 以 `INTERFACE` 聚合） | `src/platform/{capture,decoder,encoder,rtsp}` | 采集 / 解码 / 编码 / 推流的具体后端实现 |
 | `src/main/test/*.cpp` | **当前不参与构建** | `main_node.cpp` / `main_testpool.cpp` / `main_encode.cpp` / `main_pushStream.cpp` | 历史验证程序（`build/bin` 里的 `testnode`/`testpool`/… 是 2026-11 的旧产物）。`src/main/CMakeLists.txt` 末尾 `# add_subdirectory(test)` 处于注释状态 |
 
-**编哪个进程由 `EVS_PROCESS` 决定（2026-11-14 起，2026-11-15 增 `upgrade`）**：不指定 = `all`（`evs_media` + `evs_comm` + `evs_upgrade` + 兼容壳）；`-DEVS_PROCESS=media|comm|upgrade`（可逗号组合）只编子集；`make media` / `make comm` / `make upgrade` 只编单个 target；`make proc PROC=comm` 改默认集并写进 `out/CMakeCache.txt`。未选中的 target 仍存在（`EXCLUDE_FROM_ALL`），随时可单独构建。
+**编哪个进程由 `EVS_PROCESS` 决定（2026-11-14 起，2026-11-15 增 `upgrade`）**：不指定 = `all`（`evs_media` + `evs_comm` + `evs_upgrade`；兼容壳 `EdgeVisionService` 当前是注释、**不编**）；`-DEVS_PROCESS=media|comm|upgrade`（可逗号组合）只编子集；`make media` / `make comm` / `make upgrade` 只编单个 target；`make proc PROC=comm` 改默认集并写进 `out/CMakeCache.txt`。未选中的 target 仍存在（`EXCLUDE_FROM_ALL`），随时可单独构建。
 
-> 2026-11-14 起 `src/main/` 里是四个 target：`media/main_media.cpp` → **`evs_media`**（媒体进程；编排真源是 `media/media_service.cpp`）、`comm/main_comm.cpp` → **`evs_comm`**（通信进程）、`upgrade/main_upgrade.cpp` → **`evs_upgrade`**（升级进程；状态机在 `upgrade/upgrade_service.cpp`）、`main.cpp` → **`EdgeVisionService`**（历史兼容壳，调同一个 `evs::media::Run()`）。默认都编；`EVS_PROCESS` 可只选其一（见上一段）。
+> 2026-11-14 起 `src/main/` 里是四个 target：`media/main_media.cpp` → **`evs_media`**（媒体进程；编排真源是 `media/media_service.cpp`）、`comm/main_comm.cpp` → **`evs_comm`**（通信进程）、`upgrade/main_upgrade.cpp` → **`evs_upgrade`**（升级进程；状态机在 `upgrade/upgrade_service.cpp`）、`main.cpp` → **`EdgeVisionService`**（历史兼容壳，调同一个 `evs::media::Run()`；**该 target 当前是注释状态、不产出**，见 §1 表）。默认都编；`EVS_PROCESS` 可只选其一（见上一段）。
 
 ## 2. 目录树与职责
 
@@ -153,8 +153,54 @@ src/
 ## 8. 命名与风格约定（照抄，别创新）
 
 - 节点目录统一为 `module_*`（2026-11-30 全仓改名，见 HANDOFF §2.2 第 1 条）；新增节点沿用该规则。
-- 库名：`common_api`（与硬件无关的公共设施：崩溃/配置/预处理）/ `frame_pool_api`（帧内存池，**唯一带 MPP**）/ `pipeline_api` / `platform_api` + 子库 `capture` `decoder` `encoder` `rtsp`。
+- 库名：`common_api`（与硬件无关的公共设施：崩溃 / 配置）/ `osd_api`（预处理与叠加）/ `frame_pool_api`（帧内存池，**唯一带 MPP**）/ `pipeline_api` / `platform_api` + 子库 `capture` `decoder` `encoder` `rtsp`（拆分理由见 [common/README.md](common/README.md) §1）。
 - 头文件保护：`EVS_<模块>_<文件>_H`（如 `EVS_NODE_CONFIG_H`）。
 - 命名空间：`evs::common` / `evs::config`，节点类在全局（历史遗留，新增代码沿用现有文件的风格）。
 - **C++14**：不用 `std::any` / `if constexpr` / 结构化绑定 / `std::optional`。
 - 每个 `.h` 只放声明与少量内联；实现进 `.cpp`；`profiler` 是唯一"头文件实现"的例外（无状态模板化统计）。
+
+## 9. 各目录 README 索引（每个组件 / 节点 / 进程一份）
+
+> 约定：**凡是有实质源码的目录，都自带一份 `README.md`**，说明"这层能做什么、由哪些文件构成、
+> 实现要点在哪、配置怎么给、哪里还没做"。读完本节就能决定"要改的东西在哪个目录"。
+> 只放功能与实现要点，不放现状与红线（那些在 [../docs/HANDOFF.md](../docs/HANDOFF.md)）。
+
+| 目录 | README | 一句话 |
+| --- | --- | --- |
+| `src/` | [本文件](README.md) | 构建产物 / 分层 / 依赖方向 / 一帧怎么流动 |
+| `common/` | [README](common/README.md) | 公共设施层总览（三个库为什么拆开） |
+| `common/configmgr/` | [README](common/configmgr/README.md) | `node.json` → 不可变快照（解析 / 校验 / v0 回退） |
+| `common/crash/` | [README](common/crash/README.md) | 信号 → 可读报告 → 重抛 → core（async-signal-safe） |
+| `common/MemManager/` | [README](common/MemManager/README.md) | 帧内存池：块 / 队列 / 槽位 / 取还与归还红线 |
+| `common/profiler/` | [README](common/profiler/README.md) | 每帧每节点耗时（header-only，挂在块的槽位上） |
+| `common/preprocess/` | [README](common/preprocess/README.md) | 格式转换 / 画框贴图 / OSD 字形门面 |
+| `comm/` | [README](comm/README.md) | 通信层：`CommBase` + UDP/MQTT 后端 + `CommManager` |
+| `comm/protocol/` | [README](comm/protocol/README.md) | 协议真源 `media.json` → codegen → 命令结构 |
+| `pipeline/` | [README](pipeline/README.md) | 流水线框架：节点基类 / 工厂 / 装配 / 拓扑规则 R1–R5 |
+| `pipeline/module_vi/` | [README](pipeline/module_vi/README.md) | 采集源节点（`src` 前缀 → 后端） |
+| `pipeline/module_vpss/` | [README](pipeline/module_vpss/README.md) | 图像处理节点（转码 / 叠加，默认透传） |
+| `pipeline/module_osd/` | [README](pipeline/module_osd/README.md) | 声明式叠加节点（五类元素 + 热更 + 回写） |
+| `pipeline/module_ai/` | [README](pipeline/module_ai/README.md) | AI 检测节点（RKNN + YOLO + 跟踪 + 上报） |
+| `pipeline/module_push/` | [README](pipeline/module_push/README.md) | 编码 + RTSP 推流（编码包生产者） |
+| `pipeline/module_record/` | [README](pipeline/module_record/README.md) | 录像（fMP4 / ES / NV12 + 分段 / 清理 / 水位） |
+| `pipeline/module_print/` | [README](pipeline/module_print/README.md) | 耗时统计终点（打印报表 + 归还块） |
+| `platform/` | [README](platform/README.md) | 平台适配层总览（`platform_api` + 四个子库 + 开关） |
+| `platform/include/` | [README](platform/include/README.md) | 四个纯虚接口（上下层之间的合同） |
+| `platform/capture/` | [README](platform/capture/README.md) | 采集：工厂 + 三种 source（其中之一是空目录） |
+| `platform/capture/ffmpeg_source/` | [README](platform/capture/ffmpeg_source/README.md) | 文件 / RTSP 源 → NV12（全平台） |
+| `platform/capture/v4l2_source/` | [README](platform/capture/v4l2_source/README.md) | `/dev/videoN`（仅 rk3588，`src` 五段契约） |
+| `platform/decoder/` | [README](platform/decoder/README.md) | 解码：MPP（rk3588）/ FFmpeg（x86）二选一 |
+| `platform/encoder/` | [README](platform/encoder/README.md) | 编码：`MppEncoder`（x86 后端未启用） |
+| `platform/rtsp/` | [README](platform/rtsp/README.md) | ZLMediaKit 的 C 包装（一键起服务 + 送帧） |
+| `main/` | [README](main/README.md) | 进程入口总览（3 个可执行 + 1 个历史壳 + `EVS_PROCESS`） |
+| `main/media/` | [README](main/media/README.md) | 进程 1 媒体：编排真源 + 命令通道 |
+| `main/comm/` | [README](main/comm/README.md) | 进程 2 通信：建通道 / 打印 / 退避重试 |
+| `main/upgrade/` | [README](main/upgrade/README.md) | 进程 3 升级：一次性动作 + 常驻模式 |
+| `main/test/` | [README](main/test/README.md) | 历史验证程序（**当前不参与构建**） |
+| `upgrade/` | [README](upgrade/README.md) | 升级对象库（清单 / 验签 / 取数 / 槽位 / 探活） |
+| `upgrade/toolkit/` | [README](upgrade/toolkit/README.md) | 发布侧工具链（造包 / 沙箱演练 / MQTT 发命令） |
+| `upgrade/toolkit/tools/` | [README](upgrade/toolkit/tools/README.md) | 打包脚本的 Python 助手（清单 / requires / 渲染配置） |
+| `upgrade/toolkit/payloads/` | [README](upgrade/toolkit/payloads/README.md) | 打包产物 + 沙箱演练目录（**生成物**） |
+| `upgrade/toolkit/crash/` | —（**空目录**） | 运行时崩溃报告落点（有文件说明升级时崩过） |
+| `algorithm/` | —（**空目录**） | 预留：算法模块；`CMakeLists.txt` 里对应行是注释 |
+

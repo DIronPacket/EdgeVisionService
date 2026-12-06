@@ -1,0 +1,51 @@
+# src/platform/include —— 平台层抽象接口（上层唯一可见的契约）
+
+> 这四个头是**上下层之间的合同**：`module_*` 节点只 include 它们，实现方（`capture/` `decoder/`
+> `encoder/`）负责兑现。改这里等于改合同 —— 所有实现与所有使用者都要跟着改。
+> 目录与开关见 [../README.md](../README.md)。
+
+## 1. 四个接口
+
+| 头文件 | 接口 | 关键方法 | 实现方 |
+| --- | --- | --- | --- |
+| `capture_interface.h` | `CaptureInterface` | `open(src)` / `read_frame(FrameBuffer*)` / `set_output_size(w,h)` / `close()` / `is_opened()` | `FfmpegCapture`、`V4l2Capture` |
+| `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()` | `MppDecoder`（rk3588）/ FFmpeg 解码器（x86） |
+| `encoder_interface.h` | `EncoderInterface` + `CodingType` + `EncodeCallback` | `open(w,h,codec,fps,bitrate_kbps)` / `encode(FrameBuffer*)` / `set_encode_callback()` | `MppEncoder`（rk3588） |
+| `processor_interface.h` | `ProcessorInterface` | `process(src,dst)` | **暂无实现类**（图像处理走 `common/preprocess`） |
+
+两个回调类型的签名（C 风格函数指针，不用 `std::function`）：
+
+```cpp
+using CaptureFrameCallback = void(*)(FrameBuffer&, void* user_arg);
+using EncodeCallback       = void(*)(const uint8_t* pkt, size_t len, CodingType type,
+                                     uint64_t pts_us, void* user_arg);
+using DecodeFrameCallback  = void(*)(const FrameBuffer&, void* user_arg);
+```
+
+## 2. 三条硬约定
+
+1. **不暴露第三方类型**：MPP / FFmpeg / V4L2 的头只能出现在实现里；接口里只允许
+   `FrameBuffer` / `PixelFormat` / `CodingType` 这些自定义类型。这样 `platform_api` 的传播才不会
+   把 `libav*` 拖进所有上层编译单元。
+2. **帧内存的所有权在调用方**：`read_frame(FrameBuffer*)` 写进**调用方准备**的帧；
+   实现方不 `new`/`delete` 调用方的内存（内部临时缓冲除外）。`FrameBuffer` 的
+   `Allocate`/`BindMemory` 语义见 [../../common/README.md](../../common/README.md) §3。
+3. **禁止拷贝**：四个接口都 `= delete` 了拷贝构造与赋值 —— 实现里持有 fd / 句柄，拷一份必然双释放。
+
+## 3. 改接口的流程
+
+1. 先确认能不能用**新增虚函数 + 默认实现**解决（如 `CaptureInterface::set_output_size()`
+   默认空实现，老后端不用改）；
+2. 若是纯虚新增：所有实现方必须同步改（`grep -rn "public CaptureInterface" src/`）；
+3. 改完跑：`scripts/tests/run_t8_deps.sh`（库边界没被破坏）+ 对应节点的冒烟；
+4. 在 TESTLOG 记 L2（跨层契约变更）。
+
+## 4. 已知限制
+
+1. `processor_interface.h` 是**孤儿接口**：没有实现类，也没有工厂。别以为调它能做 RGA 加速。
+2. `decoder_interface.h` 声明了工厂 `create_decoder()`，但**没有任何 .cpp 实现它**
+   （`grep -rn create_decoder src/` 只命中头文件）—— 目前想用解码器必须自己
+   `new MppDecoder` / `new FfmpegDecoder`。工厂是待补的口子，不是已通的路。
+   另外它不带参数（H.264/H.265 由 `open(bool)` 决定）。
+3. 回调都是**裸函数指针**：要带上下文必须用 `void* user_arg`，没有类型安全。
+4. 接口没有 `dtor` 之外的生命周期保护：`close()` 之后再 `read_frame()` 是调用方的责任。

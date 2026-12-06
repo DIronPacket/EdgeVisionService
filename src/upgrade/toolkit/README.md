@@ -76,10 +76,12 @@ toolkit/
 ├── mqtt_upgrade.sh       纯 MQTT 客户端：--broker 发命令 + 收事件（不造包、不沙箱）
 ├── build_packages.sh     造包：layout → tar → manifest.json → 签名 → 公钥自检
 ├── run_upgrade.sh        升级：full / single <comp> / check / rollback / status
-├── tools/
+├── tools/                ← Python 助手（结构化 JSON 都在这里做）→ README.md
 │   ├── manifest.py       生成清单（files[] 逐文件 sha256 + mode，字段顺序稳定）
 │   ├── requires.py       单组件清单的 requires[]（另外两个组件的 ABI 戳）
-│   └── render_config.py  渲染沙箱配置（改 install_root/base_url/systemctl）
+│   ├── render_config.py  渲染沙箱配置（改 install_root/base_url/systemctl）
+│   └── README.md         三个脚本的入参 / 输出 / 硬约束（改版本号正则前必读）
+├── crash/               运行时崩溃报告目录（空目录 = 没崩过，不是源码）
 ├── payloads/             ← 生成物（git 忽略），见 §2
 └── README.md
 ```

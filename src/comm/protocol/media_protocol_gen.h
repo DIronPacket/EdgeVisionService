@@ -1,7 +1,7 @@
 // ============================================================
 // 本文件由脚本生成，**不要手改**（改了会在 --check 里被判为漂移）
 //
-//   源文件：src/comm/protocol/media.json（sha256 5f4d7832f9532a89…）
+//   源文件：src/comm/protocol/media.json（sha256 0f26d20ee0c2edc3…）
 //   重新生成：python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json
 //
 // 手工要改的东西请改 json。引擎（protocol_spec.h / CheckParam / 各线格式解码入口）
@@ -108,9 +108,10 @@ enum class MediaReport : uint16_t
   kReportHeartbeat = 0x01A3, // report.heartbeat —— 1 Hz 在线心跳；retain=1 让云端一连上就知在线（丢了不影响业务，所以 QoS0）
   kReportStats = 0x01A4, // report.stats —— 1 Hz 聚合统计：fps / 码率 / 丢帧 / 编码耗时
   kReportOffline = 0x01A5, // report.offline —— 遗嘱（LWT）：连接异常断开时由 broker 代发，所以 retain=1 且本进程不发
+  kReportDetect = 0x01A6, // report.detect —— AI 检测结果（module_ai）：ch / w·h（源分辨率，boxes 的坐标系）/ frame_ts / infer_ms / dropped / boxes[{cls,score,x,y,w,h}]
 };
 
-// 上报表：6 条的静态知识（含 topic 后缀 / qos / retain）
+// 上报表：7 条的静态知识（含 topic 后缀 / qos / retain）
 extern const ReportSpec kMediaReports[];
 extern const size_t kMediaReportsCount;
 

@@ -1,13 +1,17 @@
 #include "media_command_bridge.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
+
+#include <json.hpp>
 
 #include "cmd_protocol.h"
 #include "comm_manager.h"
 #include "comm_types.h"
 #include "media_protocol.h"
+#include "module_ai.h"   // P3：AiNode::drain_reports（上报源头）
 #include "module_osd.h"
 #include "pipeline_builder.h"
 
@@ -55,10 +59,21 @@ long long NowMs()
         .count();
 }
 
+// 上报信封里的 ts 用**墙钟**（epoch ms），与 frame_ts（帧采集时间，同样是 epoch ms）
+// 同一时间基准 —— 两个不同基准的时间戳放进一条报文，下游没法算延迟，也读不懂。
+// 注意：NowMs()（steady_clock）只用于本进程内的超时/退避比较，不能混用。
+long long NowEpochMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 } // namespace
 
 MediaCommandBridge::MediaCommandBridge(const std::vector<PipelineSet> &sets)
-    : sets_(sets), chan_(NULL), dropped_(0), next_retry_ms_(0), retry_delay_ms_(1000)
+    : sets_(sets), chan_(NULL), dropped_(0), reports_sent_(0), reports_failed_(0),
+      reports_dropped_(0), next_retry_ms_(0), retry_delay_ms_(1000)
 {
 }
 
@@ -82,6 +97,24 @@ size_t MediaCommandBridge::dropped_count() const
 {
     std::lock_guard<std::mutex> lock(mtx_);
     return dropped_;
+}
+
+size_t MediaCommandBridge::reports_sent() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return reports_sent_;
+}
+
+size_t MediaCommandBridge::reports_failed() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return reports_failed_;
+}
+
+size_t MediaCommandBridge::reports_dropped() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return reports_dropped_;
 }
 
 // ---------- 收包回调（接收线程）：只入队 ----------
@@ -220,6 +253,10 @@ size_t MediaCommandBridge::drain()
     // ★ 重连放在这里而不是只靠 start()：Start() 失败 = 接收线程没起 =
     //   MqttComm::ReceiveLoop() 里的运行期重连永远跑不到（BUG_CASES B19 的教训）。
     maybe_reconnect();
+
+    // P3：上行先把 AiNode 攒下的检测结果发出去（**在主循环里**，不在节点线程里）。
+    // 放在命令处理之前：命令可能改 OSD 参数，但上报只关心检测结果，顺序无关。
+    publish_reports();
 
     std::vector<InboundCommand> batch;
     {
@@ -428,6 +465,119 @@ void MediaCommandBridge::collect_osd(unsigned int channel, std::vector<OsdNode *
             if (osd != NULL)
                 out->push_back(osd);
         }
+    }
+}
+
+// ---------- 按类型收集 AI 节点（P3：上报源头）----------
+void MediaCommandBridge::collect_ai(std::vector<AiNode *> *out) const
+{
+    if (out == NULL)
+        return;
+    for (size_t i = 0; i < sets_.size(); ++i)
+    {
+        const PipelineSet &set = sets_[i];
+        for (size_t j = 0; j < set.nodes.size(); ++j)
+        {
+            AiNode *ai = dynamic_cast<AiNode *>(set.nodes[j].get());
+            if (ai != NULL)
+                out->push_back(ai);
+        }
+    }
+}
+
+// ---------- P3：上行 report.detect ----------
+// 一条上报 = 信封（与回执同构）+ 体：
+//   {"v":1,"component":"media","action":4102,"ts":<ms>,
+//    "msg":{"ch":0,"w":1920,"h":1080,"frame_ts":…,"infer_ms":18.2,"dropped":12,
+//           "boxes":[{"cls":0,"score":0.91,"x":412,"y":208,"w":96,"h":184}]}}
+//   · action 只编**编号**（与 EncodeResultJson 同口径：两种线格式必须同构）
+//   · ts 是进程层字段（协议层不解析，见 cmd_protocol.h）；frame_ts 是结果对应帧的
+//     采集时间 —— 两者差 1~3 帧（抽帧 + 推理），下游要算端到端延迟就用这两个
+//   · qos / retain 取自 reports 表（heartbeat 那种 retain=1 的上报靠这张表，
+//     这里不手写数字）
+void MediaCommandBridge::publish_reports()
+{
+    std::vector<AiNode *> nodes;
+    collect_ai(&nodes);
+    if (nodes.empty())
+        return; // 本进程没装 ai 节点（默认配置）：一条路都不走
+
+    std::vector<AiReport> items;
+    for (size_t i = 0; i < nodes.size(); ++i)
+        nodes[i]->drain_reports(&items);
+    if (items.empty())
+        return;
+
+    const uint16_t action = static_cast<uint16_t>(evs::cmd::MediaReport::kReportDetect);
+    const evs::cmd::ReportSpec *spec = evs::cmd::FindMediaReport(action);
+    const char *topic = evs::cmd::MediaReportTopic(action);
+    if (chan_ == NULL || spec == NULL || topic == NULL)
+    {
+        // 通道被 EVS_MEDIA_COMM=0 关掉 / 起不来：计数丢弃，不阻塞视频链路。
+        // 只打一条日志（主循环 5 次/秒，逐条打会把串口打爆）。
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            reports_dropped_ += items.size();
+            if (reports_dropped_ == items.size())
+                std::cerr << "[media/comm] 上报 detect 丢弃（命令通道未启用）："
+                          << "累计 " << reports_dropped_ << " 条" << std::endl;
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const AiReport &r = items[i];
+
+        nlohmann::json j;
+        j["v"] = evs::cmd::kProtocolVersion;
+        j["component"] = evs::cmd::ToString(evs::cmd::TargetProcess::kMedia);
+        j["action"] = action;
+        j["ts"] = static_cast<long long>(NowEpochMs());
+
+        nlohmann::json b;
+        b["ch"] = r.channel;
+        b["w"] = r.width;
+        b["h"] = r.height;
+        b["frame_ts"] = static_cast<long long>(r.ts_ms);
+        // 保留 1 位小数：日志与抓包对得上就够了，不必把 float 的尾巴全写出去
+        b["infer_ms"] = std::floor(static_cast<double>(r.infer_ms) * 10.0 + 0.5) / 10.0;
+        b["dropped"] = r.dropped;
+        nlohmann::json boxes = nlohmann::json::array();
+        for (size_t k = 0; k < r.boxes.size(); ++k)
+        {
+            const DetBox &d = r.boxes[k];
+            nlohmann::json box;
+            box["cls"] = d.cls;
+            box["score"] = std::floor(static_cast<double>(d.score) * 1000.0 + 0.5) / 1000.0;
+            box["x"] = d.x;
+            box["y"] = d.y;
+            box["w"] = d.w;
+            box["h"] = d.h;
+            boxes.push_back(box);
+        }
+        b["boxes"] = boxes;
+        j["msg"] = b;
+
+        const std::string payload = j.dump();
+        if (!chan_->SendTextTo(topic, payload, spec->qos, spec->retain ? 1 : 0))
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            ++reports_failed_;
+            // 失败逐条打会把日志打爆（没 broker 时每 200 ms 一条）→ 限流
+            if (reports_failed_ == 1 || (reports_failed_ % 100) == 0)
+                std::cerr << "[media/comm] 上报 detect 失败（累计 " << reports_failed_
+                          << "）：" << chan_->last_error() << std::endl;
+            continue;
+        }
+
+        std::lock_guard<std::mutex> lock(mtx_);
+        ++reports_sent_;
+        if (reports_sent_ == 1)
+            std::cout << "[media/comm] 上报 detect → " << topic << "（ch" << r.channel
+                      << " " << r.width << "x" << r.height << " boxes=" << r.boxes.size()
+                      << "；qos=" << static_cast<int>(spec->qos)
+                      << " retain=" << (spec->retain ? 1 : 0) << "）" << std::endl;
     }
 }
 

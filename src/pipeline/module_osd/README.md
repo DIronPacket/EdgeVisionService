@@ -20,6 +20,7 @@ vi0 → (vpss0) → osd0 → push0 → record0 → print0
 | S4 | `draw_frame()` 接五类元素（text / box / crosshair / track / pip） | **已完成**（T9 K 段 21 项 + 帧级 `.nv12` 像素采样，见 §9） |
 | S5 | PiP（RGA 两段式 `imcrop` → 私有 `pip_buf` → `improcess`，含 CPU 回退与后端计数） | **已完成**（T9 L 段 19 项 + 真实链路像素校验，见 §10） |
 | S6 | 参数对象 `OsdParams`：运行期热更（`hot_*`）+ 关机原子回写 `config/osd.json` 对应段 | **已完成**（T9 M 段 65 项，见 §11） |
+| S7 | `ai` 元素（M2-2）：从块上 `"ai"` 槽位读 AI 检测结果，画框 + 类名/置信度标签 | **已完成**（T9 O 段 51 项 + 实跑 `[osd0] ai 元素累计画框=N`，见 §12） |
 
 > ★ **当前状态：`enable=true` 就真的画**。`draw_once()` 是唯一入口（`run()` 与 T9 都走它）：
 > `enable=false` 或没有生效元素时**一个像素都不读写**（K2 用 `memcmp` 全帧 0 差异锁住）；
@@ -121,14 +122,14 @@ vi0 → (vpss0) → osd0 → push0 → record0 → print0
 
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `type` | string | — | **必填**：`text` / `box` / `crosshair` / `track` / `pip`，其它值直接拒 |
+| `type` | string | — | **必填**：`text` / `box` / `crosshair` / `track` / `pip` / `ai`，其它值直接拒 |
 | `enable` | bool | `true` | `false` = 保留在配置里但不生效（调试图层用） |
 | `color` | string / array | 白 `#FFFFFF` | 前景色，见 §3 |
 | `alpha` | int | `255` | 整体不透明度 `0~255`；255 走不透明快速覆盖，其余按 YUV 线性混合 |
 | `thickness` | int | `2` | 线宽 `0~64`；空心框/十字必须 ≥ 1，实心块可 0 |
 | `filled` | bool | `false` | `true` = 实心（隐私遮挡 / 半透明遮罩） |
 
-### 2.3 五类元素各自要什么
+### 2.3 六类元素各自要什么
 
 | type | 必填 | 可选 | 语义 |
 | --- | --- | --- | --- |
@@ -137,6 +138,7 @@ vi0 → (vpss0) → osd0 → push0 → record0 → print0
 | `crosshair` | `x`, `y` | `size`(1~4096) | 十字准星，`(x,y)` = **中心**，`size` = 单侧臂长（总跨度 `2*size+1`） |
 | `track` | `rect` | `label` | 目标框 + 左上角标签（检测结果可视化）；`label` 为空就只画框 |
 | `pip` | `src_rect`, `dst_rect` | `border_thickness`(0~64), `border_color` | 画中画：源帧内 `src_rect` **1:1** 搬到 `dst_rect`（宽高必须相等） |
+| `ai` | — | `label`(`none`/`cls`/`cls_score`/`score`), `max_labels`(1~100), `scale`, `padding`, `bg`, `bg_color`, `bg_alpha` | **动态**检测框（见 §12）：框的位置/数量来自块上 `"ai"` 槽位，配置只管怎么画 |
 
 `rect` 写法统一是 `[x, y, w, h]`，`w` / `h` 必须 > 0，坐标上限 16384。
 
@@ -384,5 +386,110 @@ MQTT/UDP 指令 → CommManager 回调（带通道名）→ 找到该通道的 O
 `enable=false` 整帧 `memcmp` 0 差异、按三种 selector 开关元素、改颜色逐分量比对、
 非法 patch 原子回滚、回写后"段内新值 + 注释保留 + 其它段不动 + 无 `.tmp` + 往返一致"、
 以及绘制线程与热更线程并发 300 次无撕裂。
+
+## 12. `ai` 元素：OSD 画 AI 检测框（M2-2，2026-12-06）
+
+一句话：**框从哪来由上游决定，画成什么样由本节点决定**。`type: "ai"` 的元素不再读
+配置里的 `rect`，而是每帧去块的 `"ai"` 槽位取 `AiResult`，对里面每个 `DetBox`
+画边框，再按 `label` 规则拼一行字（类名 / 置信度）。
+
+```
+vi → vpss → ai（推理 8 fps，每帧把 latest 挂到块的 "ai" 槽位）
+                → osd（ai 元素：读槽位 → 遍历 boxes → 框 + 标签）
+                     → push / record（编码的是叠加后的画面）
+```
+
+### 12.1 为什么走"槽位"而不是给节点之间加指针
+
+| 方案 | 代价 | 结论 |
+| --- | --- | --- |
+| `OsdNode` 持有 `AiNode*` | 两个节点互相知道对方存在；链路重建 / 热更时指针随时失效；跨通道复用要额外映射 | ✗ |
+| 全局注册表（channel → AiResult） | 多一层生命周期管理，且绕开了"块即数据载体"这个已有约定 | ✗ |
+| **块上的 `"ai"` 槽位** | 零新增结构：`AiNode` 本来就要挂（`set_ptr<AiResult*>(kAiResultSlot, …)`），`OsdNode` 只 `data<AiResult*>()` 读 | ✓ |
+
+槽位名两侧共用 `ai_types.h` 的 `kAiResultSlot`：一边写 `"ai"`、一边读 `"ai "` 这种
+拼写错误在运行期只会表现成"画不出框"，很难查 —— 用常量把这个可能性消掉。
+
+`AiNode` **每帧**都覆盖槽位（不只是发生推理的那一帧），所以 OSD 每帧都能读到
+"当前最近一次"结果；8 fps 检测 → 30 fps 画框的连续性由 M2-1 的跟踪补帧在 AI
+侧解决（本元素只是把 boxes 原样画出来）。
+
+### 12.2 配置与字段
+
+```json
+{
+  "id": "ai",
+  "type": "ai",
+  "enable": true,
+  "color": "#00FF00",      // 框与标签同色
+  "thickness": 2,
+  "label": "cls_score",    // none / cls / cls_score / score
+  "max_labels": 10,        // 最多给前 N 个框画标签（框全部画）
+  "scale": 1,
+  "bg": true,              // 标签铺黑底块（暗背景下更好读）
+  "bg_color": "#000000",
+  "bg_alpha": 160,
+  "padding": 3
+}
+```
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `label` | `cls_score` | `none` = 只画框；`cls` = `person`；`cls_score` = `person 0.87`；`score` = `0.87`。**是枚举，不是任意文本**（静态文字用 `text` 元素） |
+| `max_labels` | `10` | 20 个框各带一行字会盖住半个画面，所以"框全画、字只画前 N 个" |
+| 其余 | 同 `track` | `color` / `alpha` / `thickness` / `filled` / `scale` / `bg*` / `padding` 语义与 `box`/`track` 完全一致 |
+
+标签排版与 `track` 元素同口径：**框外上方优先**，上方放不下（贴顶目标）就挪到框内顶部。
+
+### 12.3 两类"没东西可画"，都不算错
+
+| 情况 | 行为 | 日志 |
+| --- | --- | --- |
+| 块上没有 `"ai"` 槽位（上游没接 AiNode / 接在 osd 之后） | 该元素跳过，其它元素照常 | 连续 60 帧（30 fps ≈ 2 s）都没有才告警一次 —— 冷启动头几百毫秒 AI 还没出结果，那期间空槽位是正常的 |
+| 有槽位但 `boxes` 为空（画面里没目标） | 同上，**不**触发"一个元素都没画成"的告警 | 无（这是正常业务状态） |
+
+第二条特意在 `draw_frame()` 里提前 `continue` 而不是让它返回 `false`：否则只配了
+一个 `ai` 元素的节点会在"画面里没人"时每帧误报一次告警。
+
+### 12.4 与 `config/ai.json` 的 `draw.enable` 的关系（**二选一**）
+
+同一条链路上有两处能画框：
+
+| 谁画 | 优点 | 代价 |
+| --- | --- | --- |
+| `ai.json` 的 `draw.enable=true`（`AiNode` 自己在 Y 平面画） | 不走 OSD 参数对象；能画 M2-1 的**外推框**（30 fps 平滑） | 只有框，没有文字（AI 节点不引字体） |
+| `osd.json` 的 `ai` 元素（本节） | 有类名/置信度文字；颜色/线宽/开关可热更；元素顺序可控（能压在静态文字下面） | 画的是**槽位里的检测原框**（8 fps 的位置），不平滑 |
+
+**两个都开 = 同一个框画两遍**（颜色不同时能看到双线）。所以 `config/osd.json` 里
+这个元素默认 `enable: false`，注释里写明"打开时把 `ai.json` 的 `draw.enable` 设 false"。
+
+### 12.5 已知限制（诚实记录）
+
+1. **没有 track id 标签**：`AiResult` 里不带轨迹 id（M2-1 的 `TrackManager` 只在 AI
+   节点内部用），要给框编号得先扩 `report.detect` 的协议（`media.json` codegen）。
+2. **坐标必须是同一帧的坐标系**：`DetBox` 是"AI 看到的那一帧"的像素坐标。当前
+   链路 `ai` 与 `osd` 在同一个块上（同一帧），所以直接用；将来若把 OSD 放到另一个
+   缩放分支（子码流 M2-3），必须按比例换算，**不能**让本元素去猜。
+3. **每帧一次哈希查找**：`cfg->needs_ai()` 为真时才查（不配 `ai` 元素 = 零额外开销）；
+   配了的话是一次 `unordered_map` 查找（~50 ns 量级），在 `osd0` 段的 0.05 ms 里可忽略。
+4. **字体不可用只画框**：与 `text`/`track` 一致（告警一次后跳过文字）。
+
+### 12.6 验收（T9 O 段 51 项 + 实跑）
+
+| 组 | 守什么 |
+| --- | --- |
+| O1~O5 | 解析默认值 / `label` 四取值 / 非法 `label` 被拒 / `max_labels` 边界 / 空心框线宽 |
+| O6 | 热更 `selector:"ai"` 命中（类型表从 5 项扩到 6 项时最容易漏的一处） |
+| O7 | `needs_ai()` 只看生效元素（`enable=false` 不该让节点去读槽位） |
+| O8~O9 | COCO 类名表 + 越界兜底；`OsdAiLabelText` 四种模式的字符串 |
+| O10~O11 | 无结果 / 空 boxes → **帧 0 字节改动**、返回 `false` |
+| O12~O13 | 框角像素 = 元素颜色、框内原样、几何与 `DetBox` 一致；多框计数跨帧累加 |
+| O14 | 越界框交给 `FrameDrawer` 裁剪，不崩 |
+| O15 | `enable=false` 时喂结果也不动像素 |
+
+实跑（TESTLOG §5.73）：`vi=test1.mp4(1024x576@24) → vpss → ai → osd`，
+`ai.json` 的 `draw.enable=false` + `osd.json` 的 `ai` 元素 `enable=true`，
+日志 `[OsdNode] … ai=1` → `[osd0] ai 元素累计画框=N 个（已处理 300 帧）` →
+`FreeMem 释放 50 块 / 150 槽位`、`RC=0`。
 
 

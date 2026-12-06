@@ -50,7 +50,15 @@
 | B36 | 组件版本判重生效时，`evt/done` 报 `from=0.9.0, to=0.9.0`，而设备实际早就装在 `1.00.00.201001` 上（云端据此判断全错） | `PublishDone` 直接读 `state_.from/to`，而 `state_` 是**从上一次会话的落盘文件恢复**的 —— 上一轮（哪怕失败）留下的 `from/to` 不是「设备当前版本」。真实 current 在 `current_version_`（每轮 `ReadCurrentVersion` 重读），两者从未对齐 | 工作树（2026-12-04，`upgrade_service.cpp::DoCheck` 进 `CHECKING` 前校正 `state_.from = current_version_` 并清空 `state_.to`；见 §2.36） | §2.36 |
 | B37 | 只打包一个组件（`make package ONLY=media COMP_VERSIONS="media=1.00.02"`）时，`.versions` **被整份截断成一行**、另两个组件的 `component_version` **静默消失**，设备侧判重悄悄退化成「每次都重下」 | 同一语义混淆犯两次：`COMP_VERSIONS` 是**增量**（要改哪些），Makefile 却用 `>` **全量覆盖**写回；`component_version_of` 对「没提到」返回空串，`manifest.py` 的 `if cv:` 又把「空」当「不写」。**缺省 → 缺失 → 字段消失 → 判重退化**，每一层都在自己的契约内，无人报错 | 工作树（2026-12-04，`Makefile::package` 改 awk 合并写回；`build_packages.sh` 其余组件按 `.versions` 补齐 + 一行日志；见 §2.37） | §2.37 |
 | B38 | 同一份二进制**重新打一次包版本号就变了**，设备把它当新包：下载 8.4 MB → 切链 → 重启三进程，跑起来字节完全一样；「同版本就跳过」这条判重路径**永远命中不了**（只重编 `comm` 也会让整包版本变） | 版本戳被实现成**动作的身份**而不是**产物的身份**：`BUILD_STAMP := $(shell date …)` 在 make 解析时求值 = 每次打包拿当前时刻；而设备侧 `CheckManifest` 最前面的短路 `SemverNewer(manifest.version, current)` 里 `current` 来自 `releases/<ver>` 目录名 —— 每次打包都产生新目录名，短路口径恒为「有新版本」。凡「每次执行都会变」的量（`date` / 随机数 / PID）都不由内容变化驱动，不能当内容指纹 | 工作树（2026-12-04，`Makefile` 新增 `stamp` target + `.build_stamp`，按 `out/bin/evs_*`、`out/lib/lib*.so` 的 mtime 判新旧；`build`/`media`/`comm`/`upgrade`/`proc` 编译后各调一次；`package: build` + 戳为空直接报错；见 §2.38） | §2.38 |
+| B40 | AI 预处理的 `improcess(NV12 → RGB888)` **一律 `IM_STATUS_FAILED`**（`RGA_BLIT fail: Invalid argument`），换 dst 格式 / 换缓冲（MPP、rknn mem）/ 加 `importbuffer_fd(size)` **全都不行**，看起来像"RGA3 不支持 YUV→RGB 缩放" | `wrapbuffer_fd` 的 `wstride` 是**像素/行**，不是字节/行。RGB888 按 640×3=1920 传，驱动当成"1920 像素/行"再 ×3 → 要求 `1920×640×3 = 3.6 MB` 的 dma-buf，而缓冲只有 1.2 MB → `job_commit` 里 map 失败 → 用户态只看到 `Invalid argument`。真凶在 `dmesg`：`Only get buffer 1228800 byte …, but current image required 3686400 byte` | 工作树（2026-12-06，`ai_preprocess.{h,cpp}` 改语义 + 闸门；探针 `/tmp/p2_ai/{rga_matrix,rga_size_probe,rga_imp_probe}.cpp` 逐步定位） | §2.40 |
+
 | B39 | AI 预处理要 int8(`zp=-128`) 输入，头文件里 `im_nn_t`/`imquantize` 齐全 → 以为「RGA 能顺手减 128、输入全程零拷贝」；实际 `imquantize` 返回 `status=0`，`improcess+nn` **返回成功但 offset 被静默忽略**（输出 `00 00 FF` 而非 `80 80 7F`）；同期 CPU 通过 `rknn_create_mem` 的 `virt_addr` 读到陈旧值（两次跑 `FF 00 00 FF` / `00 00 00 00`）→ **一度误判成「RGA 没写进去」** | `nn`/`imquantize` 是 **RGA2 时代**的 normalize 通路，RK3588 只有 RGA3，`imquantize` 走老 `RgaBlit` → `Invalid argument`；`improcess` 虽解析并打印了 `nn`，RGA3 的 job 组装**丢掉该字段** → 静默降级。同时 `rknn_create_mem` 是 **cacheable**（`rknn_api.h:85` 明文要求 `rknn_mem_sync`），「没生效」与「看不到」两个问题互相掩护 | 仓库外 P0 探针（2026-12-05，`/tmp/rknn_p0/rga_probe.cpp`）：纯色单值断言 + `mem_sync` 修正观测 + 用「NPU 输出随输入变化」交叉验证；**不改仓库代码**，改用 `rknn_inputs_set(UINT8)`（实测 0.332 ms） | §2.39 |
+| B41 | 4 路 AI 压测：ch0（1080p）正常，**ch1~3（1024×576）每帧 `nv12_to_rgb888: 参数越界`**，120 s 只有 ch0 的 880 次推理、`rga_fail=2846`（视频不掉帧，但那三路一个框都不会有） | 参数闸门拿**整块画布**（模型输入 640×640）跟源尺寸比大小（`dst_h > src_h` 即拒）。letterbox 真正落笔的只有中间块（1024×576 → 640×360，比源小），可画布高 640 > 源高 576 → 每帧被判越界。ch0 是 1080p（>640）所以单路验收完全掩盖了它；拉伸模式同理（640 > 576，本来就是 RGA 支持的 1.11× 放大） | 工作树（2026-12-06，`ai_preprocess.cpp` 闸门改为只校验「落笔矩形在画布内 + 宽高为正偶数」；见 §2.41） | §2.41 |
+| B42 | `report.detect` 报文里 `ts=6635927` 而 `msg.frame_ts=1796551418145`：**同一条报文两个「毫秒」差三个数量级**，下游算延迟得负数、按 `ts` 排序全落在 1970 年 | 信封 `ts` 复用了 `NowMs()`（`steady_clock`，自开机单调毫秒，本来是给重连退避用的）；`frame_ts` 来自帧时间戳（`system_clock` / epoch ms）。**两种时钟的 `time_since_epoch().count()` 类型完全相同**，编译/运行/抓包都不报错 | 工作树（2026-12-06，新增 `NowEpochMs()` 只给信封 `ts` 用；断言脚本加 `1.6e12 < ts < 2.0e12` 量级检查；见 §2.42） | §2.42 |
+| B43 | 把 `config/ai.json` 的 `model` 注释改成 `${REPO}/install/…` 后，**进程启动即退出**：`配置被拒绝 -> pipeline[0].nodes[2].config.include(整个文件)._comment[19]: 无法解析引用 ${REPO}（路径不存在）` | `config/` 的变量展开对 `include` 进来的**整个文件**做，连 `_comment` 数组里的字符串也算（JSON 没有注释语法，它只是普通字符串）。于是"写给人看的路径示例"被当成变量引用，展开失败直接拒掉整份配置；报错位置指向 `_comment[19]`，从日志很难联想到是自己写的注释 | 工作树（2026-12-06，注释改成 `<仓库根>/…`；`config/README.md` §5.7 增加规则行"`_comment` 也会被展开，示例里别写 `${...}`"；见 §2.43） | §2.43 |
+| B44 | `config/ai.json` 写 `target_fps=8`，实跑只有 **7.5 fps**：`[ai] run=150 / 20 s`，文档里却当成"做到了 8 fps" | 抽帧判据是 `now - last_submit >= 0.9*interval` + `last = now`：我们只能在**帧到达时**判断，提交时刻被帧栅格（30 fps → 33.3 ms）量化成 133 ms，每拍把"这次晚了多少"丢掉 → 稳态 7.5 fps；10% 容差只是把 7.0 抬到 7.5，抬不回 8.0 | 工作树（2026-12-06，`AiNode::ShouldSubmit` deadline 累加：`next_due += interval`，落后 >1 间隔时重新对齐不补跑；`test_ai` D7/D8 把 160 vs 150 变成断言；README §6.4 / TESTLOG §5.71） | §2.44 |
+
+
 
 
 
@@ -1835,3 +1843,325 @@ YOLOv8n 的 rknn 模型输入是 **int8 / `zp=-128` / `scale=1/255`**，而 RGA 
 **跨 CPU/设备共享内存时，"没生效"和"看不到"必须分开验证** —— 我们最后是用"NPU 输出变了"这条独立证据把两者拆开的；
 ④ 工程结论是要有**成本意识**：既然 `UINT8` 转换只 0.332 ms（1.8%），就不该为了"零拷贝"这条洁癖去维护一份改过图的模型 ——
 **优化的前提是收益大于维护成本**，这条比"能不能优化"更重要。
+
+---
+
+## 2.40 B40 · RGA 的 `wstride` 是「像素」不是「字节」：一条 `Invalid argument` 把七种猜测全试了一遍（2026-12-06）
+
+**场景**：AI 节点 P2 打通推理链时，第一步就是 `improcess(NV12 1920×1080 → RGB888 640×640)`，
+目标缓冲是 `rknn_create_mem` 给的 dma-buf（NPU 要直接读）。**每一帧都失败**。
+
+**现象（七种组合，全 FAILED，长得都像"硬件不支持"）**
+
+```
+mpp NV12 -> mpp  fd  RGB888  -> 0 (FAILED)       ← 生产路径
+mpp NV12 -> rknn fd  RGB888  -> 0 (FAILED)       ← 换成 rknn 的 dma-buf
+rknn NV12 -> rknn fd RGB888  -> 0 (FAILED)       ← 源也换 rknn（排除 MPP 的锅）
+RGBA -> RGB888（P0 复刻）    -> 0 (FAILED)       ← 连 P0 验过的那组也失败（因为 stride 同样按字节传）
+importbuffer_fd(fd, size) + wrapbuffer_handle -> 0 (FAILED)   ← 显式给 size 也没用
+stride=2048/2560（按 4bpp 试）  -> 0 (FAILED)
+320x320 的那次"成功"其实是**行宽错了**：字节 960 被当 960 像素 → 要求 921,600 B ≤ 缓冲 1,638,400 B
+                               → 通过校验但画面是错的（**静默错**，比失败更危险）
+```
+
+`improcess` 只回一个 `IM_STATUS_FAILED`，librga 的 dump 里 `rect/format/buffer` 全部"看起来正确"：
+
+```
+handl-fd-vir-phy-hnd-format[0, 13, (nil), (nil), 0, 0]
+rect[0, 0, 1920, 1080, 1920, 1080, 2560, 0]      ← 最后一个数 2560 = RK_FORMAT_YCbCr_420_SP
+handl-fd-vir-phy-hnd-format[0, 14, (nil), (nil), 0, 0]
+rect[0, 0, 640, 640, 1920, 640, 512, 0]          ← dst: w=640 h=640 ws=1920(=字节) fmt=RGB888(0x200)
+This output the user patamaters when rga call blit fail
+```
+
+**根因原理（到驱动日志）**：`im2d` 的 `wstride` 语义是**像素/行**，字节步长由 librga 按格式自己算
+（RGB888 ×3）。把字节步长（640×3=1920）当像素传进去，驱动认为一行有 1920 像素 →
+需要 `1920 × 640 × 3 = 3,686,400 B`；而 dma-buf 实际只有 `640×640×3 = 1,228,800 B` →
+`rga_job_commit` 在 **map 阶段**就失败（`failed to map buffer`），返回用户态是 `EINVAL`。
+**关键证据只在 `dmesg` 里**：
+
+```
+rga: Only get buffer 1228800 byte from dma_buf_ptr = 0xffffff852bbd2200, but current image required 4915200 byte
+rga: memory param: w = 2560, h = 640, f = RGB888(0x2), size = 0     ← 传 2560 就要求 2560*640*4
+rga: ID[6606]: dst channel map job buffer failed! / submit failed!
+```
+
+> 顺带一个反直觉点：**NV12 的 `wstride` 按像素给恰好等于字节**（1 字节/样本），所以
+> OSD 的 PiP（NV12→NV12）一直是"对的"；只有 RGB888 这种 24/32bpp 格式才会暴露 3 倍/4 倍的差异。
+> 这也是为什么"照抄 OSD 的写法"会踩坑：**同一组参数在 8bpp 上没错，在 24bpp 上错 3 倍**。
+
+
+**定位过程（可复用的三步）**
+
+1. **把变量收敛到一个数**：写"尺寸矩阵"探针，固定源、只改 dst 尺寸/格式/分配大小。
+   当 `320×320`（需要 307,200）失败、`320×320 + 4096B` 成功、`640×640` 各种都失败时，
+   "尺寸越大越容易失败"这个模式说明**问题与 buffer 大小校验有关**，与格式转换无关。
+2. **别在用户态猜，去看驱动日志**：`dmesg | tail` 直接给出 `required 3686400 vs buffer 1228800`
+   与 `memory param: w = 1920` —— 一行就说明"驱动认为一行是 1920 **像素**"。
+   （`dmesg` 在这台板子上非 root 也可读；`/sys/kernel/debug/rknpu/*` 则要 root。）
+3. **改一处、复跑矩阵**：`wstride` 改成像素后，NV12→RGB888 640×640 立刻 `status=1`，
+   再用"纯色单值断言"（探针里 `mpp NV12 -> mpp VIRT RGB888` 与 fd 版像素一致）确认**行宽真的对了**，
+   而不是"校验恰好通过"。
+
+**解决措施**：
+
+1. `AiPreprocess::nv12_to_rgb888` 的 `dst_stride` 语义显式写成**像素**，参数闸门从
+   `dst_stride < dst_w * 3` 改成 `dst_stride < dst_w`，并在头文件里写清"驱动内部会乘 bpp"。
+2. 引擎侧不传 `in_w * 3`，只传 `in_w`；letterbox 的落笔矩形另开参数（`dst_x/dst_y/dst_rect_w/h`），
+   避免"矩形"和"步长"两个概念混在一个数里。
+3. 写进 `DESIGN_AI` §8 第 9 条坑清单 + 模块 README §7 必读项：
+   **凡 fd/虚拟地址包装，`wstride` 一律给像素数**。
+4. 顺手留一条"静默错"的判别法：`improcess` 返回成功 ≠ 结果对。
+   `320×320` 那次"成功"就是因为行宽错但没超缓冲，**画面会是错的**——
+   所以验证一律用"整块像素 + 单值断言"，不用肉眼看效果。
+
+**面试怎么讲**：
+
+一句话 ——「**`EINVAL` 不一定是参数写错，而可能是"参数单位"和驱动理解的不一样；这种错在用户态看不出来，只在 `dmesg` 里有。**」
+
+展开：① `im2d` 的 `wstride` 是像素而不是字节，24bpp 格式上差 3 倍，而 8bpp（NV12）上恰好相等，
+所以"照抄能跑的代码"会踩着"看起来一样的参数"；② 定位靠**收敛变量**（固定源，只改 dst 尺寸/格式/分配大小）
++ **去驱动日志找真话**（用户态只回 `FAILED`，`dmesg` 直接说 `required 3686400 vs buffer 1228800`）；
+③ 更值钱的教训是"**返回成功也可能错**"：同一份错行宽在 320×320 上会因为缓冲够大而"通过"，
+于是画出错误的画面 —— 验证必须用可断言的值，不能用眼睛；
+④ 工程上把语义写进**函数签名旁边的注释 + 闸门**（`dst_stride < dst_w`），
+让下一个人（或下一次的我）在编译期/参数校验期就被挡住，而不是跑起来看像素。
+
+---
+
+## 2.41 B41 · 四路压测才暴露：参数闸门拿「整块画布」跟源比大小，1024×576 的三路每帧全废（2026-12-06）
+
+**场景**：P2 单路验收（ch0 = 1920×1080 摄像头）全绿：`infer=15~17 ms`、`out=840/840`、
+`rga_fail=0`。做「多路 AI 压测」时把 ch1~3（`build/file/test*.mp4`，**1024×576**）也接上
+`ai` 节点，四路共用同一份 `config/ai.json`（`input 640×640` + `letterbox: true`）。
+
+**现象（120 s，一眼看出「只有一路在干活」）**
+
+```
+[ai] ch0 infer=15.7ms det=2 dropped=0 run=800  out=800/800  rga_fail=2588 run_fail=0
+[ai] ch3 RGA 预处理失败（nv12_to_rgb888: 参数越界（fd 28→75，src 1024x576 stride 1024，
+         dst 640x640 stride 640，rect (0,140) 640x360)），本帧跳过（累计 2600）
+[ai] ch1 RGA 预处理失败（… 同上 …）
+[ai] ch2 RGA 预处理失败（… 同上 …）
+```
+
+`run` 是**全局**计数（每成功一次 +1），120 s 只到 880 ≈ 单路 7.3 fps；`rga_fail=2846`
+≈ 三路各失败 950 次。视频侧一切正常（fps 23.8~30.6、无丢帧）——只是**那三路一个框都不会有**。
+
+**根因（到行级）**：`ai_preprocess.cpp` 的参数闸门里这一句
+
+```cpp
+dst_stride < dst_w || dst_w > src_w || dst_h > src_h ||   // ← 错在这里
+```
+
+拿的是**整块目标画布**（模型输入 640×640，含 letterbox 边条）去和源尺寸比大小；
+真正落笔的是 `dst_rect`（1024×576 → 640×360，**比源小**，`ai_engine.cpp::ComputeDstRect`）。
+于是 `dst_h(640) > src_h(576)` 恒真 → 每一帧都在"参数越界"这一关被拒，连 RGA 都没进。
+ch0 是 1080p（`640 ≤ 1080`、`640 ≤ 1920`），所以单路验收时这条判据一次都没触发。
+
+**为什么单路验收抓不到（这才是重点）**
+
+1. 判据跟**源的形状**有关，而单路只验了一种形状（1080p，两个维度都 ≥ 640）；
+2. 失败被设计成"本帧跳过 + 限流日志"（DESIGN_AI §6.4 的降级语义），视频链路照样 30 fps，
+   于是所有"看视频好不好"的验收都是绿的；
+3. 唯一的反证是 `run` **增速**（880 而不是 4 路该有的 3 500+）与 `rga_fail` 不为 0 ——
+   而这两个数在单路验收里分别是"看起来正常"和"一直是 0"。
+
+**解决措施**
+
+1. 闸门改成只校验**落笔矩形与画布的关系**：`dst_rect_w/h > 0`、宽高为正偶数、
+   `dst_x + dst_rect_w ≤ dst_w`、`dst_y + dst_rect_h ≤ dst_h`；
+   **不再**拿 `dst_w/dst_h` 跟源尺寸比大小（`ai_preprocess.cpp` 修订处带注释说明原因）。
+2. 头文件/实现注释写清两种模式的预期：letterbox 落笔块**可能小于源**；拉伸模式落笔 = 整块画布，
+   **可能大于源**（1024×576 → 640×640 是 1.11× 放大，RGA 本来就支持），两者都不是错误。
+3. 验收口径补一条（写进 TESTLOG §5.68 / 模块 README §6）：**多路压测要看 `run` 的增速
+   ≈ 路数 × target_fps**，并且 `rga_fail/run_fail` 必须为 0 —— 只看"视频没花屏"抓不到这类错。
+
+**面试怎么讲**
+
+一句话 ——「**参数校验要校验"真正会写的那块区域"，而不是"外框"**；这类错只有换一种输入形状
+才暴露，所以"多路 / 异分辨率压测"不是锦上添花，是必需项。」
+
+展开：① 边界检查写错方向（比错对象）不会报错，只会**永远拒绝**——日志里写着"参数越界"，
+说的其实是"我算错了"；② 降级语义越优雅，越容易把 bug 藏起来：视频 30 fps 全绿、失败日志还限流，
+只有 `run` 计数和 `rga_fail` 能说话，所以**验收必须看计数，不能只看现象**；
+③ 修的时候顺手把"哪些是画布、哪些是落笔区"写进注释——下次改 `ComputeDstRect` 的人（很可能是我）
+才知道这两个概念不能混。
+
+## 2.42 B42 · 同一条报文里两个「毫秒」差三个数量级：`steady_clock` 混进跨系统字段（2026-12-06）
+
+**场景**：AI P3 的 `report.detect` 刚打通，`mosquitto_sub -t 'evs/v1/media/report/detect' -v`
+第一眼看着"没问题"，报文里有 `ts` 也有 `frame_ts`，都是整数、都像毫秒：
+
+```json
+{"v":1,"component":"media","action":422,"ts":6635927,
+ "msg":{"ch":1,"w":1024,"h":576,"frame_ts":1796551418145,"infer_ms":14.8,"dropped":0,"boxes":[]}}
+```
+
+**现象 / 判据**：`ts ≈ 6.6e6`、`frame_ts ≈ 1.79e12`，差 **5~6 个数量级中的三个**。
+按设计两者应是「发布时刻」与「采集时刻」，差值应落在 1~3 帧（几十毫秒）。若下游算
+`ts - frame_ts` 会得到 `-1.79e12`；按 `ts` 排云端日志会全部落到 1970 年附近。
+**本机看日志完全正常**（两个数都合法、JSON 也合法），只有跨系统消费才疼 —— 这类 bug
+只能靠\"断言量级\"或人眼核对发现，不会自己报错。
+
+**根因（到函数级）**：`media_command_bridge.cpp` 里已有的
+
+```cpp
+long long NowMs() {   // steady_clock：自**开机**起的单调毫秒
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+```
+
+本来是给 `next_retry_ms_` / `retry_delay_ms_`（重连退避）用的 —— 那类场景**要的正是单调**，
+不能被 NTP 调钟影响。我在新写的 `publish_reports()` 里图省事复用了它填信封 `ts`，
+而 `msg.frame_ts` 来自 `FrameBuffer::timestamp_ms`（`system_clock` / epoch ms）。
+→ 同一条报文里混了两种时间基准，而且**两者都叫"毫秒"**，所以编译、运行、抓包都不报错。
+
+**解决措施**
+
+1. `media_command_bridge.cpp` 新增 `NowEpochMs()`（`std::chrono::system_clock`），**只**给信封
+   `ts` 用；`NowMs()` 保留给进程内超时/退避，两者注释互相点名"不要混用"。
+2. 文档钉死口径：`ts` = 发布时刻（epoch ms）、`frame_ts` = 采集时刻（epoch ms），
+   差 1~3 帧（`DESIGN_AI` §6.3 / `module_ai/README.md` §6.3 / protocol README §4.3）。
+3. 加**结构断言**（仓库外 `/tmp/p3_rep_assert.py`）：除字段齐不齐，还断言
+   `1.6e12 < ts < 2.0e12` —— 量级不对直接失败。修复后实测 `ts=1796551769700` /
+   `frame_ts=1796551769628`（差 72 ms ≈ 2 帧），39 条报文 0 失败（TESTLOG §5.69）。
+
+**为什么容易犯**：`steady_clock` 与 `system_clock` 的 `time_since_epoch().count()` 类型完全一样
+（`int64` 毫秒），**接口层面没有任何东西阻止你拿错**；名字里的 "clock" 听起来也都能"表示时间"。
+
+**面试怎么讲**
+
+一句话 ——「**时间戳先问基准，再问精度**：`steady_clock` 保证单调但没有绝对含义（测超时用它），
+`system_clock` 有绝对含义但会被调钟（跨系统对齐用它）；两者混进同一条报文，本机自测永远不会报错，
+消费方却永远算不对差值。」
+
+展开：① 一条消息里出现两个时间字段，就必须在命名/注释/文档上钉死"各自是什么基准"，
+否则三个月后的自己一定拿错；② 这类错"单测全绿"（两个数都合法），所以要靠**跨系统视角**的断言
+（量级 / 差值范围 / 单调性）来兜；③ 同一族问题：帧 PTS vs 墙钟、设备开机时间 vs 云端时间、
+`CLOCK_MONOTONIC` vs `CLOCK_REALTIME` —— 凡是跨进程/跨设备比较时间，先对齐基准，再谈精度。
+
+## 2.43 B43 · 注释不是注释：`_comment` 里的 `${REPO}` 让整份配置被拒（2026-12-06）
+
+**场景**：排查"画面没有框"时，我把 `config/ai.json` 的注释改得更可读，写了
+
+```json
+"_comment": [
+  "1) 模型要在 model 指的路径上：",
+  "     ${REPO}/install/rk3588/model/yolov8n_rk3588.rknn   ← 仓库内副本"
+]
+```
+
+**现象**：`evs_media` **启动即退出**（`rc=1`），日志最后两行：
+
+```
+[configmgr] 配置被拒绝 -> ../config/node.json: pipelines[0].nodes[2].config.include(整个文件)._comment[19]: 无法解析引用 ${REPO}（路径不存在）
+[main] 配置加载失败: ../config/node.json: ...同上...
+```
+
+JSON 语法没问题（`python -m json.tool` 通过）、`schema` 校验也没报 —— 是**变量展开**这一层把它拒了。
+
+**根因（到机制）**：`${...}` 展开作用在 `include` 进来的**整份文件**上
+（`config/README.md` §5.7 原话："外部文件里的 `${...}` 按该文件的根展开"），它不判断"这串是不是注释"——
+JSON 本来没有注释语法，`_comment` 只是个普通字符串数组。于是 `${REPO}` 被当成"取该文件的 `REPO` 键"，
+键不存在 → 展开失败 → `include` 是全有或全无（§5.7 表格）→ 整份 `ai.json` 被丢 → 连带 `node.json` 加载失败。
+
+**为什么难联想**：报错里出现的是 `_comment[19]`——人的直觉是"注释怎么会影响加载"，
+第一反应会去查 `model` 字段和 include 路径，反而绕远。
+
+**解决措施**
+
+1. 注释里改写成 `<仓库根>/install/…`（不用 `${}`）。
+2. `config/README.md` §5.7 表格新增一行规则：**`_comment` 也会被展开，示例里别写 `${...}`**。
+3. 区分两类失败写进 `module_ai/README.md` §5.1：**配置加载失败 = 进程直接退出**；
+   **前置条件不满足 = 进程正常跑但功能空转**（`[ai0] …降级为纯透传`）。
+
+**验证**：改回 `<仓库根>` 后 `json.load` 通过、`evs_media` 正常启动，
+`[ai0] 配置已加载: enable=true … draw=on/4px(0,255,0)`（TESTLOG §5.70）。
+
+**面试怎么讲**
+
+一句话 ——「**JSON 里没有注释**：`_comment` 是普通字段，会跟着配置层一起做变量展开与校验；
+把"给人看的示例"塞进配置，就等于把它塞进了语义层。」
+
+展开：① 本质是**分层混淆**——我以为在写文档，配置层以为我在声明变量引用；
+② 判断依据不是"能不能解析成 JSON"，而是"配置层的**所有**处理（展开 → 校验 → 合并）会不会碰到它"；
+③ 修法要落在机制上（README 写出规则），否则下一个人写 `${HOME}` 还会再踩一次。
+
+---
+
+## 2.44 B44 · 用「容差」掩盖调度错误：`target_fps=8` 实际只有 7.5 fps（2026-12-06）
+
+**现象**
+
+`config/ai.json` 写 `target_fps: 8`，节点日志 `[ai] ... run=N` 换算出来只有 **7.5 fps**
+（20 s 跑 150 次）；P2 压测时四路 `run=3760 / 120 s`（标称 32 次/秒）也是同一档偏差。
+当时（TESTLOG §5.67）的结论是"加 10% 容差后稳定 7.5 fps，可接受" —— 这等于**把 bug 记成了参数**。
+
+**根因（到函数级）**
+
+`AiNode::run()` 旧判据：
+
+```cpp
+const uint64_t due_us = submit_interval_us_ - submit_interval_us_ / 10;   // 0.9 × 125 ms
+if (now_us - last_submit_us_ >= due_us) {
+  /* submit */
+  last_submit_us_ = now_us;      // ★ 把"这次晚了多少"丢掉
+}
+```
+
+1. `run()` 只在**帧到达时**被调用，`now` 只能是帧栅格上的点。30 fps 源 → 栅格 33.3 ms；
+   `target_fps=8` → 125 ms；`125 / 33.3 = 3.75` → 实际只能落在第 4 格 = **133.3 ms**。
+2. `last = now` 意味着下一次比较从"这次实际提交的时刻"重新起算，那 8.3 ms 的量化误差
+   **每一拍都重新吃一遍**，不累积也不抵消 → 稳态 `1/0.1333 = 7.5 fps`。
+3. 10% 容差（`due = 112.5 ms`）只解决"3 格 = 100 ms 差一点点不够"，把结果从 7.0 抬到 7.5；
+   它**不可能**把 4 格（133 ms）变成 3.75 格 —— 那是栅格本身的限制。
+
+**解决措施**
+
+把"什么时候该提交"从**相对差值**改成**绝对 deadline 累加**，并抽成纯函数（可单测）：
+
+```cpp
+bool AiNode::ShouldSubmit(uint64_t now_us, uint64_t interval_us, uint64_t *next_due_us) {
+  if (next_due_us == NULL || interval_us == 0) return false;
+  if (*next_due_us == 0) { *next_due_us = now_us + interval_us; return true; }  // 首帧立即
+  if (now_us < *next_due_us) return false;
+  *next_due_us += interval_us;                       // ★ 累加，不吃"这次晚了多少"
+  if (*next_due_us <= now_us) *next_due_us = now_us + interval_us;  // 落后 → 重新对齐，不补跑
+  return true;
+}
+```
+
+* `next_due += interval` 让 deadline 序列严格是 125 ms 的整数倍，误差**不累积**；
+  单次间隔在 100 / 133 ms 之间跳，长期平均严格 125 ms。
+* 落后超过一个间隔（长时间没帧 / 引擎连续拒绝）时**重新对齐**而不是补跑：补跑会把 NPU
+  瞬间打满，而且引擎的队列深度是 1（覆盖式），补跑的请求也是白丢。
+* 容差这个魔数随之删除 —— `target_fps` 改成 30（interval = 33333）也不需要重新猜参数。
+
+**验证（两层，都留了断言）**
+
+| 层 | 证据 |
+| --- | --- |
+| 纯函数（`test_ai` D7/D8） | 同一段 600 帧 × 33333 μs 栅格：deadline 累加 **160 次**（8.0 fps）；旧算法 `last=now` **150 次**（7.5 fps） |
+| 真链路（`run_t11_ai.sh --run 10`） | `[ai] ch0 infer=21.7ms det=0 dropped=0 run=80 out=80/80` → **80 次 / 10 s = 8.0 fps**（改前同口径 7.5） |
+
+**为什么值得进档案（不只是"改了个算法"）**
+
+1. **容差是症状级补丁**：当"实测值 ≠ 配置值"时，先问"是被什么量化了"，而不是把容差调大。
+   本例里量化源是**帧栅格**；同族的还有"按 1 s 定时器做的节流实际 1.02 s""心跳按帧计数漂"。
+2. **判据要能被单测**：把调度判断抽成 `static bool ShouldSubmit(now, interval, &due)`
+   之后，"旧算法差多少"可以写成一条**反向断言**（D8）—— 这类回归只有把旧行为也保留在测试里
+   才守得住，否则下一个人把 deadline 改回 `last = now` 也没人发现。
+3. **诚实边界**：8.0 fps 是"长期平均"；单次间隔仍是 100/133 交替（帧栅格决定的，不可能更平滑）。
+   要真正匀速只能改源帧率或让编码端做时间戳重采样 —— 不是抽帧这一层能解决的。
+
+**面试怎么讲**
+
+一句话 ——「**"按时间触发"的任务不要用"距上次多久"判断，要用"下一个 deadline"**：`last = now`
+会把每次的量化误差重吃一遍，误差不抵消；`next_due += interval` 只让单次抖动、长期无漂移。
+再加一条：当实测和配置对不上时，先找量化源（帧栅格 / 定时器精度 / 整数除法），别用容差去盖。」
+
+展开：① 这类问题的"难"不在改法（三行代码），在于**发现**——7.5 和 8 差 6%，混在抽帧、丢帧、
+启动耗时里看不出来，只有把"20 s / 150 次"这种口径固定下来才现形；② 我把旧算法留在测试里做
+反向断言，这样"7.5 fps 是旧行为"这件事本身也成了被测对象；③ 顺手删掉 10% 容差这个魔数，
+因为它当时的作用就是"让 bug 看起来像个参数"。

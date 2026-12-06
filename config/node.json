@@ -87,6 +87,14 @@
           }
         },
         {
+          "type": "ai",
+          "name": "ai",
+          "_comment": "AI 检测节点（RKNN + YOLOv8n）。参数**不写在这里**：config/ai.json 集中管理，本节点只 include。当前 enable=false = 纯透传（不装载模型、不碰 NPU，接进链路与不接等价）；推理在 P2 才接，改 enable=true 之前先把模型和 BUILD_AI_RKNN 准备好。位置在 vpss 之后、osd 之前：ai 画的框随后被 push 编码，osd 的静态元素叠在最上层。字段全集见 src/pipeline/module_ai/README.md §2。",
+          "config": {
+            "include": "ai.json"
+          }
+        },
+        {
           "type": "osd",
           "name": "osd",
           "_comment": "声明式叠加节点。叠加内容**不写在这里**：config/osd.json 集中管理，本节点只 include。按通道取配置：channels[\"<本节点 channel>\"] 存在就用它（整段替换），否则用 general；两者都没有 = 空配置（enable 默认 false，纯透传）。改叠加只改 config/osd.json。必须放在 push 之前（push 编码的是叠加后的画面）。字段全集见 src/pipeline/module_osd/README.md §2。",

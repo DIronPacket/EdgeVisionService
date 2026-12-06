@@ -1,0 +1,59 @@
+# src/platform/encoder —— 编码子库（`encoder`）
+
+> 定位：把 NV12 帧编成 H.264/H.265 码流（Annex-B），通过回调交给上层。
+> 上层只认 `EncoderInterface`（[../include/README.md](../include/README.md)）；
+> 使用者是 `PushNode`（[../../pipeline/module_push/README.md](../../pipeline/module_push/README.md)）。
+
+## 1. 构成
+
+| 文件 | 平台 | 内容 |
+| --- | --- | --- |
+| `rk_mpp_encoder.h` / `.cpp` | rk3588（**唯一真正编进来的**） | `MppEncoder : EncoderInterface`：`MppCtx` / `MppApi` / `MppEncCfg` + `switchCodingType()` 双向转换 |
+| `ffmpeg_encoder.h` / `.cpp` | x86 | FFmpeg 软编实现；**CMakeLists 里那行 `target_sources` 是注释状态** → 当前不参与构建 |
+| `CMakeLists.txt` | — | `$<$<STREQUAL:${TARGET_PLATFORM},rk3588>:rk_mpp_encoder.cpp>`；rk3588 额外 PRIVATE 链接 MPP |
+
+## 2. 接口
+
+```cpp
+bool open(int w, int h, CodingType type, int fps, int bitrate_kbps);  // 打开编码器
+bool encode(FrameBuffer *frame);                                      // 送一帧（NV12）
+void set_encode_callback(EncodeCallback cb, void* user_arg);           // 出码流回调
+void close();  bool is_opened() const;
+```
+
+回调签名：`void(*)(const uint8_t* pkt_data, size_t len, CodingType type, uint64_t pts_us, void* user_arg)`
+—— 一次回调给**一帧完整码流**（可能含 VPS/SPS/PPS/IDR 多个 NAL）。
+
+`CodingType`（定义在 `encoder_interface.h`）：`VIDEO_CodingH264 = 0` / `VIDEO_CodingH265 = 1`。
+
+## 3. 实现要点（`MppEncoder`）
+
+1. **编码类型双向映射**：`switchCodingType(MppCodingType)` / `switchCodingType(CodingType)`
+   两个重载，避免在业务代码里散落 `MPP_VIDEO_CodingAVC` 常量。
+2. **码率单位是 kbps**：接口收 `bitrate_kbps`，MPP 侧按 bps 设置（换算在这一层收口）。
+3. **`encode()` 是同步送帧**：出流在 MPP 的编码线程里回调，`PushNode::sendFrame()`
+   在回调里完成"送 ZLM + 攒录制包"。
+4. **`close()` 要能重复调用**（`m_opened` 标志），析构里会调一次。
+5. MPP 头（`rockchip/*.h`）只出现在本模块的 `.h/.cpp` 里，**没有通过接口头漏给上层**
+   —— 这是"库边界"能守住的前提（`run_t8_deps.sh` 查 `DT_NEEDED`）。
+
+## 4. 用法
+
+```cpp
+#include "rk_mpp_encoder.h"
+
+MppEncoder enc;
+enc.set_encode_callback(PushNode::sendFrame, this);
+if (!enc.open(1920, 1080, VIDEO_CodingH265, 30, 4096)) { /* 报错 */ }
+enc.encode(&frame);      // 每帧一次
+enc.close();
+```
+
+## 5. 已知限制
+
+1. **x86 上没有可用编码器**：`ffmpeg_encoder.cpp` 那行被注释，也没有 `CreateEncoder` 工厂。
+   想在 x86 全链路调试需要先取消注释并补链接 FFmpeg。
+2. **GOP 不可配**：`EncoderInterface::open()` 没有 GOP 参数，`PushNode` 里 `gop` 字段是预留。
+3. 不支持 ROI / 变码率策略 / 多档码流（子码流是 M2-3 的事）。
+4. 没有音频编码。
+5. 只在 rk3588 上实测；其它平台即使编进来也要自己确认 MPP 版本兼容（依赖 `install/<平台>`）。

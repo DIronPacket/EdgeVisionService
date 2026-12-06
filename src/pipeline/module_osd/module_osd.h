@@ -65,6 +65,11 @@
 #include <thread>
 #include <vector>
 
+// AI 检测结果（M2-2 的 "ai" 元素要用）：只前置声明 —— 本文件的接口只出现
+// `const AiResult *`，完整定义在 module_osd.cpp（include "osd_ai_draw.h"）里用到。
+// 这样"只是接了 OSD、没接 AI"的使用者不必顺着包含链去读 ai_types.h。
+struct AiResult;
+
 // 叠加元素 / 字体 / 引擎 / 整份配置的数据结构搬到了 osd_params.h ——
 // 参数对象 OsdParams 要在同一层做「解析 → 校验 → 热更 → 回写」，
 // struct 与它放在同一个文件才不会出现两份定义。这里 include 进来，外部用法不变
@@ -95,6 +100,18 @@ public:
   // 语义与 run() 的透传分支一致：未启用或没有生效元素 → 返回 false 且**原帧一个
   // 字节都不动**；否则逐元素画，返回 true 表示至少画上了一个。
   bool draw_once(FrameBuffer &fb);
+
+  // 同一入口的带检测结果版本（M2-2）：ai != NULL 时 "ai" 元素才有东西可画。
+  //   为什么不做成"节点从槽位自己取"：draw_once 是**纯帧 + 配置**的接口，
+  //   不持有块；T9 断言像素时构造一个 AiResult 就够，不必伪造内存池和 MemMeta。
+  //   run() 里才是"从块上取槽位 → 调这个重载"（见 module_osd.cpp）。
+  bool draw_once(FrameBuffer &fb, const AiResult *ai);
+
+  // ---- "ai" 元素（M2-2）的累计产出 ----
+  // 为什么单独暴露：画面上"有没有框"只能靠肉眼/抓帧，但"OSD 到底画了几个框"
+  //   必须有数字证据（实跑日志 + 测试断言都靠它），否则无法区分
+  //   "AI 没检测到目标"与"OSD 没读到槽位"。
+  unsigned long ai_box_total() const { return ai_box_total_; }
 
   // ---- PiP 后端统计（S5）----
   // 为什么要暴露：PiP 有"硬件 / 回退 CPU / 走 CPU"三条路，日志只打印第一次失败的原因，
@@ -145,12 +162,14 @@ public:
 private:
   void run();
 
-  // 在一帧上画完所有元素（cfg 是本帧的快照）。返回 false 表示本帧一个元素都没画成
+  // 在一帧上画完所有元素（cfg 是本帧的快照，ai 是本帧的检测结果或 NULL）。
+  // 返回 false 表示本帧一个元素都没画成
   // （调用方只记日志，帧照常往下游走 —— 叠加失败不该掐断视频）。
-  bool draw_frame(FrameBuffer &fb, const OsdConfig &cfg);
+  bool draw_frame(FrameBuffer &fb, const OsdConfig &cfg, const AiResult *ai);
 
   // 单个元素分发（配置 → pre:: 结构体 → S2 原语）。返回 true = 真的画上了
-  bool draw_element(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &e);
+  bool draw_element(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &e,
+                    const AiResult *ai);
 
   // 文本类元素（TEXT / TRACK 的标签）。字体不可用时告警一次并返回 false
   bool draw_text_element(FrameBuffer &fb, const OsdElement &e, int x, int y,
@@ -194,6 +213,9 @@ private:
   unsigned long pip_cpu_count_ = 0;
   unsigned long pip_rga_count_ = 0;
   unsigned long pip_fallback_count_ = 0;
+  unsigned long ai_box_total_ = 0;  // "ai" 元素累计画上的框数（M2-2，诊断用）
+  unsigned long ai_miss_ = 0;       // 连续多少帧块上没有 "ai" 槽位（宽限期用）
+  unsigned long frame_no_ = 0;      // 已处理帧数（AI 诊断行按它定节奏）
   bool font_ready_ = false;         // 字体可用且确实有文字类元素
   bool warned_no_src_ = false;      // 块上没有源帧槽位
   bool warned_bad_frame_ = false;   // 帧不是可写的 NV12
@@ -203,6 +225,7 @@ private:
   bool warned_pip_rga_fail_ = false; // RGA 两段式失败（打印一次原因后回退 CPU）
   bool warned_pip_buf_ = false;     // 中转缓冲分配失败
   bool warned_pip_src_ = false;     // PiP 源区域越界
+  bool warned_no_ai_ = false;       // 有 ai 元素但块上没有 "ai" 槽位（上游没接 AiNode）
 };
 
 #endif // MODULE_OSD_H

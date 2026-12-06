@@ -23,6 +23,7 @@ const int kMaxThickness = 64;
 const int kMaxPadding = 64;
 const int kMaxScale = 8;
 const int kMaxCrosshairSize = 4096;
+const int kMaxLabels = 100;       // AI 元素最多给多少个框画标签（框本身不限）
 
 // 取整数并做区间校验：JSON 里的数字可能是 float / string，这里只接受整数类型
 bool IntField(const json &v, int &out, std::string &err, const std::string &field,
@@ -190,7 +191,7 @@ bool ParseElement(const json &e, size_t idx, OsdElement &out, std::string &err)
   }
   if (!e.contains("type"))
   {
-    err = base + ".type: 缺失（可用：text / box / crosshair / track / pip）";
+    err = base + ".type: 缺失（可用：text / box / crosshair / track / pip / ai）";
     return false;
   }
 
@@ -208,10 +209,12 @@ bool ParseElement(const json &e, size_t idx, OsdElement &out, std::string &err)
     out.type = OsdElementType::TRACK;
   else if (type == "pip")
     out.type = OsdElementType::PIP;
+  else if (type == "ai")
+    out.type = OsdElementType::AI;
   else
   {
     err = base + ".type: 未知类型 \"" + type +
-          "\"（可用：text / box / crosshair / track / pip）";
+          "\"（可用：text / box / crosshair / track / pip / ai）";
     return false;
   }
 
@@ -407,6 +410,61 @@ bool ParseElement(const json &e, size_t idx, OsdElement &out, std::string &err)
       return false;
     break;
   }
+
+  case OsdElementType::AI:
+  {
+    // 框的位置 / 宽高来自块上 "ai" 槽位的检测结果，配置里**不写** rect：
+    //   写了也忽略（多余字段按"没用到"处理，与其他类型的口径一致）。
+    if (!out.filled && out.thickness <= 0)
+    {
+      err = base + ".thickness: ai 框线宽必须 >= 1（实心请用 filled=true）";
+      return false;
+    }
+
+    // label 是**枚举**而不是任意文本：AI 元素的标签内容由检测结果生成
+    //   （写 "person" 这种静态文本是 text 元素的事，别混）
+    if (e.contains("label"))
+    {
+      std::string lm;
+      if (!StrField(e["label"], lm, err, base + ".label"))
+        return false;
+      if (lm == "none")
+        out.label_mode = 0;
+      else if (lm == "cls")
+        out.label_mode = 1;
+      else if (lm == "cls_score")
+        out.label_mode = 2;
+      else if (lm == "score")
+        out.label_mode = 3;
+      else
+      {
+        err = base + ".label: 取值 \"" + lm +
+              "\" 无效（可用：none / cls / cls_score / score）";
+        return false;
+      }
+    }
+
+    if (e.contains("max_labels") &&
+        !IntField(e["max_labels"], out.max_labels, err, base + ".max_labels", 1,
+                  kMaxLabels))
+      return false;
+    if (e.contains("scale") &&
+        !IntField(e["scale"], out.scale, err, base + ".scale", 1, kMaxScale))
+      return false;
+    if (e.contains("padding") &&
+        !IntField(e["padding"], out.padding, err, base + ".padding", 0, kMaxPadding))
+      return false;
+    if (e.contains("bg") && !BoolField(e["bg"], out.draw_bg, err, base + ".bg"))
+      return false;
+    if (e.contains("bg_color") &&
+        !ParseColor(e["bg_color"], out.bg_color, true, out.bg_alpha, err,
+                    base + ".bg_color"))
+      return false;
+    if (e.contains("bg_alpha") &&
+        !ParseAlpha(e["bg_alpha"], out.bg_alpha, err, base + ".bg_alpha"))
+      return false;
+    break;
+  }
   }
 
   return true;
@@ -426,6 +484,7 @@ const char *OsdElementTypeName(OsdElementType t)
   case OsdElementType::CROSSHAIR: return "crosshair";
   case OsdElementType::TRACK: return "track";
   case OsdElementType::PIP: return "pip";
+  case OsdElementType::AI: return "ai";
   }
   return "?";
 }
@@ -910,8 +969,9 @@ bool OsdParams::SelectorToJson(const std::string &selector, json &sel,
   }
 
   // ② 类型名（该类型可能有多条 → 批量生效，日志里会打印命中数）
-  static const char *kTypes[5] = {"text", "box", "crosshair", "track", "pip"};
-  for (int i = 0; i < 5; ++i)
+  static const char *kTypes[6] = {"text",  "box", "crosshair",
+                                  "track", "pip", "ai"};
+  for (int i = 0; i < 6; ++i)
   {
     if (selector == kTypes[i])
     {
@@ -935,7 +995,7 @@ bool OsdParams::SelectorToJson(const std::string &selector, json &sel,
 
   err = "selector: \"" + selector +
         "\" 既不是元素 id（含自动 id 如 crosshair#1）也不是类型名"
-        "（text / box / crosshair / track / pip）";
+        "（text / box / crosshair / track / pip / ai）";
   return false;
 }
 

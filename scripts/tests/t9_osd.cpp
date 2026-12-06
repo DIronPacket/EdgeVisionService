@@ -34,6 +34,7 @@
 #include "frame_drawer.h"
 #include "module_osd.h"
 #include "node_factory.h"
+#include "osd_ai_draw.h" // O 段（M2-2）：AI 元素的两个纯函数直接单测
 
 namespace
 {
@@ -1455,6 +1456,263 @@ int main()
     Check(ok == 300, "M9 绘制线程并行时 300 次热更全部成功");
     Check(node.config().elements.size() == 1 && node.element_count() == 1,
           "M9 并发后参数仍然完整（元素数没被撕裂）");
+  }
+
+  // ============================================================
+  // O. AI 元素（M2-2）：OSD 从块上 "ai" 槽位读检测结果画框 + 标签
+  //
+  // 为什么单列一段：K 段证明"配置 → 像素"这条链对静态元素成立；AI 元素的
+  // 输入多了一个维度 —— 检测结果是**运行期才知道的数据**，于是多了三条
+  // 必须钉住的行为：
+  //   · 没有结果时零像素改动（否则没接 AiNode 的链路会被画糊 / 崩）；
+  //   · 有结果时框的几何与 DetBox 逐像素一致（差 1 px 就是框偏）；
+  //   · 标签内容可断言语义（无字体环境靠 OsdAiLabelText 纯函数兜住）。
+  // 本轮不测"高帧率下 20 个框的开销"（属于实跑范畴，证据见 TESTLOG §5.73）。
+  // ============================================================
+  std::cout << "\n===== O. AI 元素（M2-2） =====" << std::endl;
+  {
+    // O1 只写 type 就合法，默认值逐条钉住（默认值就是文档里的默认值）
+    {
+      OsdConfig cfg;
+      std::string err;
+      Check(OsdNode::ParseConfig(
+                Osd(R"json({"enable":true,"elements":[{"type":"ai"}]})json"), cfg, err),
+            "O1 只有 type=ai 的段合法");
+      Check(cfg.elements.size() == 1 && cfg.elements[0].type == OsdElementType::AI,
+            "O1 元素类型解析为 AI");
+      Check(cfg.elements[0].id == "ai#0", "O1 自动 id = ai#0");
+      Check(cfg.elements[0].label_mode == 2, "O1 默认 label_mode=2（类名 + 置信度）");
+      Check(cfg.elements[0].max_labels == 10, "O1 默认 max_labels=10");
+      Check(cfg.elements[0].thickness == 2, "O1 默认 thickness=2");
+      Check(!cfg.elements[0].draw_bg, "O1 默认不铺文字底块（与 track 一致）");
+      Check(cfg.needs_ai(), "O1 needs_ai()=true（run() 据此去读 \"ai\" 槽位）");
+    }
+
+    // O2 label 的四个合法取值 → label_mode 0/1/2/3
+    {
+      const char *names[4] = {"none", "cls", "cls_score", "score"};
+      bool ok = true;
+      for (int i = 0; i < 4; ++i)
+      {
+        OsdConfig cfg;
+        std::string err;
+        const std::string seg =
+            Osd(std::string("{\"enable\":true,\"elements\":[{\"type\":\"ai\","
+                            "\"label\":\"") + names[i] + "\"}]}");
+        if (!OsdNode::ParseConfig(seg, cfg, err))
+          ok = false;
+        else if (cfg.elements.empty() || cfg.elements[0].label_mode != i)
+          ok = false;
+      }
+      Check(ok, "O2 label=none/cls/cls_score/score → label_mode=0/1/2/3");
+    }
+
+    // O3 非法 label 被拒，且错误串里带可用取值（否则用户不知道该写什么）
+    CheckReject(
+        Osd(R"json({"enable":true,"elements":[{"type":"ai","label":"person"}]})json"),
+        "可用：none / cls / cls_score / score",
+        "O3 label 写成静态文本（person）被拒，并提示可用取值");
+
+    // O4 max_labels 边界：0 与 101 都拒（1~100）
+    CheckReject(
+        Osd(R"json({"enable":true,"elements":[{"type":"ai","max_labels":0}]})json"),
+        "max_labels", "O4 max_labels=0 被拒");
+    CheckReject(
+        Osd(R"json({"enable":true,"elements":[{"type":"ai","max_labels":101}]})json"),
+        "max_labels", "O4 max_labels=101 被拒");
+    CheckAccept(
+        Osd(R"json({"enable":true,"elements":[{"type":"ai","max_labels":1}]})json"),
+        "O4 max_labels=1 合法");
+
+    // O5 空心框线宽必须 >= 1（filled=true 才允许 0）
+    CheckReject(
+        Osd(R"json({"enable":true,"elements":[{"type":"ai","thickness":0}]})json"),
+        "thickness", "O5 ai 空心框 thickness=0 被拒");
+    CheckAccept(Osd(R"json({"enable":true,"elements":[{"type":"ai","thickness":0,
+        "filled":true}]})json"), "O5 filled=true + thickness=0 合法（实心框）");
+
+    // O6 热更按类型名命中 "ai"（SelectorToJson 的类型表从 5 项扩到 6 项，
+    //    这里就是防止"加了类型但选择器表忘了加"）
+    {
+      OsdNode node;
+      node.create(0, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[{"type":"ai"}]})json"));
+      std::string err;
+      Check(node.hot_set_element_enabled("ai", false, &err),
+            "O6 热更 selector=\"ai\" 命中（err=\"" + err + "\"）");
+      Check(node.element_count() == 0, "O6 关掉后生效元素数 = 0");
+      Check(!node.config().needs_ai(), "O6 关掉后 needs_ai()=false（不再读槽位）");
+
+      // 再打开：ai 元素回到生效集合（热更不该把它从数组里删掉）
+      Check(node.hot_set_element_enabled("ai", true, &err), "O6 再打开成功");
+      Check(node.config().needs_ai(), "O6 再打开后 needs_ai()=true");
+    }
+
+    // O7 needs_ai() 只看"生效的" AI 元素：enable=false 的元素不该让节点去查槽位
+    {
+      OsdConfig cfg;
+      std::string err;
+      Check(OsdNode::ParseConfig(Osd(R"json({"enable":true,"elements":[
+                {"type":"text","text":"X","x":0,"y":0}]})json"), cfg, err) &&
+                !cfg.needs_ai(),
+            "O7 只有 text 元素 → needs_ai()=false");
+      Check(OsdNode::ParseConfig(Osd(R"json({"enable":true,"elements":[
+                {"type":"ai","enable":false}]})json"), cfg, err) &&
+                !cfg.needs_ai(),
+            "O7 只有 enable=false 的 ai 元素 → needs_ai()=false");
+    }
+
+    // O8 COCO 类名表（yolov8n 的输出顺序）+ 越界兜底
+    Check(std::string(OsdAiClassName(0)) == "person", "O8 cls=0 → person");
+    Check(std::string(OsdAiClassName(2)) == "car", "O8 cls=2 → car");
+    Check(std::string(OsdAiClassName(79)) == "toothbrush",
+          "O8 cls=79 → toothbrush（表尾）");
+    Check(std::string(OsdAiClassName(80)) == "cls80",
+          "O8 cls=80 越界 → cls80（不返回 NULL）");
+    Check(std::string(OsdAiClassName(-1)) == "cls-1", "O8 cls=-1 越界 → cls-1");
+
+    // O9 标签文本：四种模式的**字符串**（无字体环境唯一能断言的形态）
+    {
+      DetBox b;
+      b.cls = 0;
+      b.score = 0.87f;
+      b.x = 10;
+      b.y = 20;
+      b.w = 30;
+      b.h = 40;
+      Check(OsdAiLabelText(b, 0).empty(), "O9 mode=0 → 空串（不画标签）");
+      Check(OsdAiLabelText(b, 1) == "person", "O9 mode=1 → 类名");
+      Check(OsdAiLabelText(b, 2) == "person 0.87",
+            "O9 mode=2 → 类名 + 两位小数置信度");
+      Check(OsdAiLabelText(b, 3) == "0.87", "O9 mode=3 → 只有置信度");
+      Check(OsdAiLabelText(b, 9).empty(), "O9 未知 mode → 空串（防御性兜底）");
+    }
+
+    const pre::YuvColor green = pre::FrameDrawer::rgb_to_yuv(0, 255, 0);
+
+    // O10 没有检测结果（ai=NULL）：帧一个字节都不许动、返回 false
+    {
+      TestFrame f(32, 16, PixelFormat::FMT_NV12, 16, 128);
+      const std::vector<uint8_t> before = f.buf;
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[{"type":"ai"}]})json"));
+      Check(!node.draw_once(f.fb, NULL), "O10 ai=NULL → draw_once 返回 false");
+      Check(std::memcmp(before.data(), f.buf.data(), f.buf.size()) == 0,
+            "O10 ai=NULL → 帧一个字节都不变");
+      Check(node.ai_box_total() == 0, "O10 ai=NULL → 累计画框数仍为 0");
+    }
+
+    // O11 boxes 为空（有结果但画面里没目标）：同上；"没目标"不是画错
+    {
+      TestFrame f(32, 16, PixelFormat::FMT_NV12, 16, 128);
+      const std::vector<uint8_t> before = f.buf;
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[{"type":"ai"}]})json"));
+      AiResult empty;
+      empty.ts_ms = 1;
+      Check(!node.draw_once(f.fb, &empty), "O11 空 boxes → 返回 false");
+      Check(std::memcmp(before.data(), f.buf.data(), f.buf.size()) == 0,
+            "O11 空 boxes → 帧不变");
+    }
+
+    // O12 一个框：框角 = 元素颜色（Y 与色度都写）、框内原值、框外不动
+    {
+      TestFrame f(64, 40, PixelFormat::FMT_NV12, 16, 128);
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[
+          {"type":"ai","color":"#00FF00","thickness":1}]})json"));
+      AiResult r;
+      r.ts_ms = 1234;
+      DetBox b;
+      b.cls = 0;
+      b.score = 0.91f;
+      b.x = 8;
+      b.y = 8;
+      b.w = 20;
+      b.h = 16;
+      r.boxes.push_back(b);
+
+      Check(node.draw_once(f.fb, &r), "O12 有检测结果 → draw_once 返回 true");
+      Check(f.Y(8, 8) == green.y && f.U(8, 8) == green.u && f.V(8, 8) == green.v,
+            "O12 框左上角 (8,8) = rgb_to_yuv(0,255,0)");
+      Check(f.Y(27, 23) == green.y,
+            "O12 框右下角 (x+w-1, y+h-1) 同色（几何与 DetBox 一致）");
+      Check(f.Y(18, 16) == 16, "O12 框内像素保持原值（空心框没填满）");
+      Check(f.Y(2, 2) == 16, "O12 框外像素保持原值");
+      Check(node.ai_box_total() == 1, "O12 ai_box_total=1");
+    }
+
+    // O13 多个框：每个都画，计数按框累加（实跑诊断行靠这个数）
+    {
+      TestFrame f(64, 40, PixelFormat::FMT_NV12, 16, 128);
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[
+          {"type":"ai","color":"#00FF00","thickness":1,"label":"none"}]})json"));
+      AiResult r;
+      for (int i = 0; i < 3; ++i)
+      {
+        DetBox b;
+        b.cls = i;
+        b.score = 0.5f;
+        b.x = 4 + i * 16;
+        b.y = 4;
+        b.w = 12;
+        b.h = 12;
+        r.boxes.push_back(b);
+      }
+      Check(node.draw_once(f.fb, &r), "O13 三个框 → 都画上了");
+      Check(f.Y(4, 4) == green.y && f.Y(20, 4) == green.y && f.Y(36, 4) == green.y,
+            "O13 三个框的左上角都是指定颜色");
+      Check(node.ai_box_total() == 3, "O13 ai_box_total=3（按框累加）");
+      node.draw_once(f.fb, &r); // 第二帧再来一遍
+      Check(node.ai_box_total() == 6, "O13 再画一帧 → 累计 6（跨帧累加）");
+    }
+
+    // O14 越界框：裁剪后照画不崩（裁剪是 FrameDrawer 的职责，OSD 不自己判断）
+    {
+      TestFrame f(32, 16, PixelFormat::FMT_NV12, 16, 128);
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[
+          {"type":"ai","color":"#00FF00","thickness":1,"label":"none"}]})json"));
+      AiResult r;
+      DetBox b;
+      b.cls = 0;
+      b.score = 0.7f;
+      b.x = -4; // 左上角在帧外
+      b.y = -4;
+      b.w = 20;
+      b.h = 20;
+      r.boxes.push_back(b);
+      Check(node.draw_once(f.fb, &r), "O14 越界框 → 仍返回 true（裁剪后画边缘）");
+      Check(f.Y(0, 0) == green.y, "O14 帧内可见部分被画上（(0,0) 上色）");
+    }
+
+    // O15 关掉 ai 元素后再喂检测结果：一个像素都不许动（enable 语义要一致）
+    {
+      TestFrame f(64, 40, PixelFormat::FMT_NV12, 16, 128);
+      OsdNode node;
+      node.create(1, "osdo");
+      Apply(node, Osd(R"json({"enable":true,"elements":[
+          {"type":"ai","enable":false,"color":"#00FF00"}]})json"));
+      AiResult r;
+      DetBox b;
+      b.cls = 0;
+      b.score = 0.9f;
+      b.x = 8;
+      b.y = 8;
+      b.w = 16;
+      b.h = 16;
+      r.boxes.push_back(b);
+      const std::vector<uint8_t> before = f.buf;
+      Check(!node.draw_once(f.fb, &r), "O15 ai 元素 enable=false → 返回 false");
+      Check(std::memcmp(before.data(), f.buf.data(), f.buf.size()) == 0,
+            "O15 ai 元素 enable=false → 帧不变");
+    }
   }
 
   std::cout << "\n===== 汇总 =====" << std::endl;

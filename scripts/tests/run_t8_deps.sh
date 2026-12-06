@@ -240,6 +240,42 @@ else
   skip "16. evs_media 不存在（EVS_PROCESS 未含 media？）"
 fi
 
+# ---------------------------------------------------------------- 断言 17~19
+# AI / RKNN 边界（2026-12-06 · T11 配套）：
+#   BUILD_AI_RKNN 决定 pipeline_api 要不要带 librknnrt。两件事都守：
+#   ① 开关与产物一致 —— 不一致就是"config/ai.json 配了 enable=true 却永远没框"
+#      的根源（日志只会说"本构建未启用 RKNN"，不报错）；
+#   ② librknnrt 不许漏到 common_api / evs_comm —— NPU 运行时是重依赖，和
+#      MPP / RGA / FreeType 同一条纪律：谁用谁带，不用的一律别加载。
+AI_BUILD="$(sed -n 's/^BUILD_AI_RKNN:BOOL=//p' "${BUILD}/CMakeCache.txt" 2>/dev/null || true)"
+if [ -f "${LIB_DIR}/libpipeline_api.so" ]; then
+  HAS_RKNN=0
+  readelf -d "${LIB_DIR}/libpipeline_api.so" 2>/dev/null | grep -q 'librknnrt' && HAS_RKNN=1
+  if [ "${AI_BUILD:-OFF}" = "ON" ]; then
+    if [ "$HAS_RKNN" = "1" ]; then
+      ok "17. BUILD_AI_RKNN=ON：libpipeline_api.so 正确 DT_NEEDED librknnrt"
+    else
+      bad "17. BUILD_AI_RKNN=ON 但 libpipeline_api.so 没有 librknnrt（NPU 通路静默失效）"
+    fi
+  else
+    if [ "$HAS_RKNN" = "1" ]; then
+      bad "17. BUILD_AI_RKNN=${AI_BUILD:-OFF} 但 libpipeline_api.so 仍带 librknnrt（开关没生效）"
+    else
+      ok "17. BUILD_AI_RKNN=${AI_BUILD:-OFF}：libpipeline_api.so 无 librknnrt（AiNode 只剩骨架）"
+    fi
+  fi
+else
+  skip "17. libpipeline_api.so 不存在（EVS_PROCESS 未含 media？）"
+fi
+
+if readelf -d "${LIB_DIR}/libcommon_api.so" 2>/dev/null | grep -q 'librknnrt'; then
+  bad "18. libcommon_api.so 不应 DT_NEEDED librknnrt（NPU 运行时属于 pipeline_api）"
+else
+  ok "18. libcommon_api.so 无 librknnrt 的 DT_NEEDED"
+fi
+
+check_bin_absent "evs_comm" "19." "RKNN（NPU 运行时）" 'rknnrt'
+
 # ---------------------------------------------------------------- 汇总
 echo "----------------------------------------"
 echo "PASS=${PASS}  FAIL=${FAIL}  SKIP=${SKIP}"

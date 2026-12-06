@@ -255,10 +255,25 @@ if (!cmd::CheckTopicComponent(frame.topic.data(), frame.topic.size(),
 | `0x01A3` | `report.heartbeat` | `heartbeat` | 0 | **是** | 1 Hz 在线心跳（云端一连上就知在线） |
 | `0x01A4` | `report.stats` | `stats` | 0 | 否 | 1 Hz 聚合：fps / 码率 / 丢帧 / 编码耗时 |
 | `0x01A5` | `report.offline` | `offline` | 1 | **是** | 遗嘱（LWT），由 broker 代发 |
+| `0x01A6` | `report.detect` | `detect` | 0 | 否 | AI 检测结果（`module_ai`）：`ch` / `w`·`h` / `frame_ts` / `infer_ms` / `dropped` / `boxes[]` |
 
 **为什么 suffix 必须在协议里**：它决定 **QoS 与 retain 策略** —— `heartbeat` / `offline`
 必须 `retain=1`，`stats` 必须 `retain=0`。这不是运维随手拍的部署细节，是上报语义的一部分，
 所以和上报编号放在同一张表里、由同一个脚本生成。
+
+`0x01A6 report.detect` 是 **2026-12-06（AI P3）新增**，也是目前**唯一有生产者**的上报：
+媒体主循环 `MediaCommandBridge::publish_reports()` 把 `AiNode` 攒的检测结果发出去（发布走
+`CommBase::SendTo()`，QoS/retain 直接取本表的 `qos`/`retain`）。报文示例（信封与回执同构，
+`action` 只编编号）：
+
+```json
+{"v":1,"component":"media","action":422,"ts":1796551769700,
+ "msg":{"ch":0,"w":1920,"h":1080,"frame_ts":1796551769628,"infer_ms":15.4,"dropped":0,
+        "boxes":[{"cls":62,"score":0.589,"x":209,"y":287,"w":1060,"h":773}]}}
+```
+
+`ts` = 发布时刻（墙钟 epoch ms），`frame_ts` = 结果对应帧的采集时间（同样是 epoch ms，
+与 `ts` 差 1~3 帧 = 抽帧 + 推理）。字段语义与验收见 `src/pipeline/module_ai/README.md` §6.3。
 
 取完整 topic 用 `MediaReportTopic(action)`（返回 `"evs/v1/media/report/heartbeat"`，静态字符串，
 运行期不拼字符串）；未知编号返回 `NULL`。
@@ -269,7 +284,8 @@ if (!cmd::CheckTopicComponent(frame.topic.data(), frame.topic.size(),
 
 > **方向边界**：`Decode(JsonWire/HexWire/BinWire)` 只解 **cmd 方向**，它查的是 `ParamSpec`
 > 表，所以 `action=0x01A3` 在 cmd 方向上会被组件层判 `kUnknownCmd` —— 上报不是命令。
-> `report` 方向的收发器本轮未实现，见 §6.9。
+> `report` 方向**发**已通（2026-12-06：`CommBase::SendTo` + `publish_reports()` 发 `detect`），
+> 但**收**（分发器）仍未实现，见 §6.9。
 
 ## 5. 接线（**2026-12-03 已落地**，实现在 `src/main/media/media_command_bridge.{h,cpp}`）
 
@@ -360,13 +376,16 @@ seq >= 1  →  发到 evs/v1/media/rpy，回执里带回同一个 seq
    `transport.directions` 的键也必须正好是这三个）：新增"分片""流式上报"
    之类**不得**加第四个方向 —— 它们在语义上仍属于这三类（分片归 `report` 或走 UDP）。
    生成器会拒绝方向段重名、拒绝 `directions` 多键/少键（`validate_transport()`）。
-9. **`report` 方向只有表，没有收发器**：`MediaReportTopic` / `FindMediaReport` /
+9. **`report` 方向只有"发"，没有"收"**：`MediaReportTopic` / `FindMediaReport` /
    `ParseMediaReport` / `MediaReport` 齐全（编号、后缀、QoS、retain 都在 `media.json` 里），
-   但**没有"发上报"的发布函数**，也**没有 `ParseTopic` + `report` 的后缀→上报匹配器**。
+   发布入口是 `CommBase::SendTo(topic, data, size, qos, retain)`（2026-12-06 加，MQTT 实现；
+   UDP 没有主题概念，返回 false）；`detect` 已有生产者（AI 节点 → `publish_reports()`）。
+   缺的是**收**：没有 `ParseTopic` + `report` 的后缀 → 上报匹配器，也没有 `report` 分发器
+   （`FindMediaDirection("report")->table == "reports"` 已就位，分发器按 `table` 选表即可）。
    `Decode*` 三个入口只解 cmd 方向（查 `ParamSpec`），拿 `action=0x01A3` 进去会被判
    `kUnknownCmd` —— 上报不是命令，这是**设计如此**，不是 bug。
-   下一轮要补的是：`report` 分发器 + `suffix → ReportSpec` 反查 + `CommManager` 的发布路径。
-   （`FindMediaDirection("report")->table == "reports"` 已经就位，分发器按 `table` 选表即可。）
+   其余 6 类上报（started / stopped / error / heartbeat / stats / offline）仍**没有生产者**：
+   表里有 ≠ 有人在发。
 10. **`media.json` 的 `notes` 是纯注释键，`--check` 不保护它**：`grep -n notes
     scripts/protocol/gen_protocol.py` **零命中** —— 生成器既不读它也不输出它，所以往
     `notes` 里写的任何"协议事实"**不会**进生成物，写错了 `--check` 照样是绿的。

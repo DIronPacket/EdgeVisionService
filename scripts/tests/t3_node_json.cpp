@@ -195,15 +195,18 @@ int main(int argc, char **argv)
         check(p.channel == static_cast<int>(i), tag + " channel = 数组下标");
         check(p.enable, tag + " enable = true");
     }
-    check(mgr.pipelines()[0].nodes.size() == 6,
-          "ch0 有 6 个节点（vi/vpss/osd/push/record/print）");
+    check(mgr.pipelines()[0].nodes.size() == 7,
+          "ch0 有 7 个节点（vi/vpss/ai/osd/push/record/print）");
     check(mgr.pipelines()[1].nodes.size() == 4, "ch1 有 4 个节点（vi/osd/push/print）");
     for (int i = 2; i < 4; ++i)
         check(mgr.pipelines()[i].nodes.size() == 3,
               "ch" + std::to_string(i) + " 有 3 个节点（vi/push/print）");
     check(mgr.pipelines()[0].nodes[1].type == "vpss", "ch0 第 2 个节点是 vpss");
-    // osd 必须在 push 之前：push 编码的是叠加之后的画面（顺序错了要等出片才发现）
-    check(mgr.pipelines()[0].nodes[2].type == "osd", "ch0 第 3 个节点是 osd（在 push 之前）");
+    // ai 必须在 osd 之前（ai 画的框要被 osd 的静态元素盖住），且都在 push 之前
+    // （push 编码的是叠加之后的画面；顺序错了要等出片才发现）
+    check(mgr.pipelines()[0].nodes[2].type == "ai" &&
+              mgr.pipelines()[0].nodes[3].type == "osd",
+          "ch0 第 3/4 个节点是 ai -> osd（都在 push 之前）");
     check(mgr.pipelines()[1].nodes[1].type == "osd", "ch1 第 2 个节点是 osd（在 push 之前）");
 
     // osd 的内容不写在 node.json 里，而是 include config/osd.json：

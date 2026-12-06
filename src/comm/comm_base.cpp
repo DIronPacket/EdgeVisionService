@@ -132,6 +132,49 @@ bool CommBase::SendText(const std::string &text) {
   return Send(text.data(), text.size());
 }
 
+bool CommBase::SendTo(const std::string &topic, const void *data, size_t size, int qos,
+                      int retain) {
+  if (topic.empty()) {
+    SetLastError("SendTo: 主题不能为空");
+    return false;
+  }
+  if (data == nullptr && size > 0) {
+    SetLastError("SendTo: data 为空但 size>0");
+    return false;
+  }
+  if (!running_.load()) {
+    SetLastError("SendTo 之前必须先 Start");
+    return false;
+  }
+
+  std::string err;
+  if (!DoSendTo(topic, data, size, qos, retain, &err)) {
+    SetLastError(err.empty() ? "SendTo 失败（后端未给出原因）" : err);
+    return false;
+  }
+  return true;
+}
+
+bool CommBase::SendTextTo(const std::string &topic, const std::string &text, int qos,
+                          int retain) {
+  return SendTo(topic, text.data(), text.size(), qos, retain);
+}
+
+bool CommBase::DoSendTo(const std::string &topic, const void *data, size_t size, int qos,
+                        int retain, std::string *err) {
+  // 默认「后端不支持」：UDP 是数据报，没有主题这个概念，也没有 QoS/retain。
+  // 写成默认实现而不是纯虚，是为了不给 UdpComm 塞一个永远返回 false 的钩子。
+  (void)topic;
+  (void)data;
+  (void)size;
+  (void)qos;
+  (void)retain;
+  if (err != nullptr) {
+    *err = std::string("该后端（") + ToString(type_) + "）不支持按主题发布（只有 MQTT 有主题）";
+  }
+  return false;
+}
+
 std::string CommBase::last_error() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return last_error_;

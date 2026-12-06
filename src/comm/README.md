@@ -38,7 +38,7 @@ out/bin/test_comm             ← T6 验收程序（源码在 scripts/tests/t6_c
 
 > **库边界**：`libcomm_api.so` **不链** `frame_pool_api` / MPP / FFmpeg / ZLM（通信进程不需要视频栈）。这条由 T8（`scripts/tests/run_t8_deps.sh`）用 `readelf`/`ldd` 断言守住，改依赖后必须重跑。
 
-## 2. 设计：一个基类 + 五个钩子
+## 2. 设计：一个基类 + 五个钩子（+ 一个可选的"按主题发"）
 
 `CommBase` 把「生命周期 + 接收线程 + 状态 + 错误串」收敛掉，子类只回答 5 个问题：
 
@@ -47,8 +47,20 @@ out/bin/test_comm             ← T6 验收程序（源码在 scripts/tests/t6_c
 | `DoInit(cfg, err)` | `socket` + `SO_REUSEADDR` +（server）`bind` | `mosquitto_lib_init` 计数 + `mosquitto_new` + 设 user/pass/回调 |
 | `DoStart(err)` | client：`connect`；server：无（监听已就绪） | `mosquitto_connect` + `mosquitto_subscribe` |
 | `DoStop()` | `shutdown(fd, SHUT_RDWR)` 唤醒 `poll` | `mosquitto_disconnect` 让 `mosquitto_loop` 返回 |
-| `DoSend(data,size,err)` | server：发给最近对端；client：`send` | `mosquitto_publish(topic_pub)` |
+| `DoSend(data,size,err)` | server：发给最近对端；client：`send` | `mosquitto_publish(topic_pub)`（= `DoSendTo(pub_topic, …, -1, -1)`） |
 | `ReceiveLoop()` | `poll` → `recvfrom` → `EmitFrame` | `mosquitto_loop(timeout)` → 消息回调 → `EmitFrame` |
+
+**第 6 个是「可选钩子」`DoSendTo(topic, …, qos, retain, err)`**（2026-12-06 加）：
+基类给了一个**默认实现 = 不支持**（UDP 没有主题概念，返回 false + 原因），只有 MQTT 覆盖它。
+对外入口是 `SendTo()` / `SendTextTo()`，`qos` / `retain` 传 `-1` = 用通道配置。
+
+为什么需要它：上行 report 的设计是「**一条通道装全部上报**」（完整主题 =
+`<root>/<component>/report/<suffix>`，见 `protocol/media.json` 的 notes），而一个 `CommBase`
+只配一个 `topic_pub`。要么给每类上报各建一条通道（多 N 个 MQTT 连接 + 自己订阅自己的上报），
+要么在通道上开这个口 —— 后者与协议设计一致，且 QoS/retain 能按 `reports[]` 表逐条传
+（`heartbeat` 那种必须 `retain=1`，不能被通道默认值覆盖）。
+**发布主题里不允许出现 `#` / `+`**：通配符只能用于订阅，broker 会直接断开连接 ——
+这一条在 `MqttComm::DoSendTo` 里提前拦，免得把"配错主题"表现成"连接莫名掉线"。
 
 **`Stop()` 的顺序不能改**（改了就是卡死或 UAF）：
 
@@ -223,7 +235,9 @@ MQTT 分支需要本机 broker：
    运行期重连**不打日志**（避免刷屏），可观测性靠 `last_error()`（每次失败会写「重连 broker 失败 …（X ms 后重试）」）、broker 侧 `$SYS/broker/clients/connected` 或 `journalctl -u evs-broker`。
 9. **命令路由只接了一半**：`evs_media` 侧已经通了（订阅 → 解码 → `OsdNode::hot_*` → 回执 `/rpy`，
    见 `src/main/media/media_command_bridge.{h,cpp}` 与 `protocol/README.md` §5/§5.1；**`seq=0` 不回执**）；
-   但 **`evs_comm` 仍只打印收包**（没有转发 / 确认 / 重发），**`report` 上报仍没有发布路径**
-   （`MediaReportTopic` / `FindMediaReport` 等表齐全，缺"发"的函数），`evs_upgrade` 未接。
+   但 **`evs_comm` 仍只打印收包**（没有转发 / 确认 / 重发），`evs_upgrade` 未接。
+   **上报已有发布路径（2026-12-06，P3）**：`CommBase::SendTo()` + `MediaCommandBridge::publish_reports()`
+   发 `evs/v1/media/report/detect`（AI 检测结果）；其余 6 类上报（started / stopped / error /
+   heartbeat / stats / offline）仍然**只登记在表里、没有生产者**——表齐全 ≠ 有人在发。
 
 

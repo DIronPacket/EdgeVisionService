@@ -1,6 +1,6 @@
 // ============================================================
 // 本文件由脚本生成，**不要手改**
-//   源文件：src/comm/protocol/media.json（sha256 5f4d7832f9532a89…）
+//   源文件：src/comm/protocol/media.json（sha256 0f26d20ee0c2edc3…）
 // ============================================================
 
 #include "media_protocol_gen.h"
@@ -126,6 +126,8 @@ const ReportSpec kMediaReports[] = {
   {0x01A4, "report.stats", "kReportStats", "stats", 0, false, "1 Hz 聚合统计：fps / 码率 / 丢帧 / 编码耗时"},
   // report.offline：遗嘱（LWT）：连接异常断开时由 broker 代发，所以 retain=1 且本进程不发
   {0x01A5, "report.offline", "kReportOffline", "offline", 1, true, "遗嘱（LWT）：连接异常断开时由 broker 代发，所以 retain=1 且本进程不发"},
+  // report.detect：AI 检测结果（module_ai）：ch / w·h（源分辨率，boxes 的坐标系）/ frame_ts / infer_ms / dropped / boxes[{cls,score,x,y,w,h}]
+  {0x01A6, "report.detect", "kReportDetect", "detect", 0, false, "AI 检测结果（module_ai）：ch / w·h（源分辨率，boxes 的坐标系）/ frame_ts / infer_ms / dropped / boxes[{cls,score,x,y,w,h}]"},
 };
 
 const size_t kMediaReportsCount = sizeof(kMediaReports) / sizeof(kMediaReports[0]);
@@ -152,6 +154,8 @@ const char *MediaReportTopic(uint16_t id)
     return "evs/v1/media/report/stats";
   case 0x01A5: // report.offline
     return "evs/v1/media/report/offline";
+  case 0x01A6: // report.detect
+    return "evs/v1/media/report/detect";
   default:
     return NULL;
   }
@@ -211,7 +215,7 @@ bool ValidateMediaReportTable(std::string *err)
   if (!ValidateReportTable(kMediaReports, kMediaReportsCount, err))
     return false;
   // 表项数必须等于生成时 json 里的上报条数（防手改生成物造成漏项/多项）
-  const size_t kDeclared = 6;
+  const size_t kDeclared = 7;
   if (kMediaReportsCount != kDeclared)
   {
     if (err != NULL)

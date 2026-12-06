@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T9 验收脚本：OsdNode 的配置解析 / 校验（JSON → 结构体，含五类元素的边界）
+# T9 验收脚本：OsdNode 的配置解析 / 校验（JSON → 结构体，含六类元素的边界）
 #
 # 用法：./scripts/tests/run_t9_osd.sh
 #   环境变量 BUILD 可改构建目录（默认 out，与仓库当前默认一致）

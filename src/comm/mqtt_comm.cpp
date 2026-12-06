@@ -235,6 +235,13 @@ void MqttComm::DoStop() {
 }
 
 bool MqttComm::DoSend(const void *data, size_t size, std::string *err) {
+  // 默认发布主题（cfg.topic_pub，空则按 §3.2 的三条规则推出来）——
+  // 走同一条实现，保证「按主题发」与「按通道发」的校验、QoS 解析完全一致。
+  return DoSendTo(impl_->pub_topic, data, size, -1, -1, err);
+}
+
+bool MqttComm::DoSendTo(const std::string &topic, const void *data, size_t size, int qos,
+                        int retain, std::string *err) {
   if (impl_->handle == nullptr) {
     *err = "mqtt 句柄未初始化";
     return false;
@@ -247,11 +254,30 @@ bool MqttComm::DoSend(const void *data, size_t size, std::string *err) {
     *err = "MQTT 单条消息过大";
     return false;
   }
+  if (topic.empty()) {
+    *err = "发布主题为空";
+    return false;
+  }
+  // 通配符只能用于订阅：往 evs/v1/# 发布是协议错误（broker 直接断开）。
+  // 这里提前拦，免得把「配错主题」表现成「连接莫名掉线」。
+  if (topic.find('#') != std::string::npos || topic.find('+') != std::string::npos) {
+    *err = "发布主题不能含通配符（# / + 只能用于订阅）: " + topic;
+    return false;
+  }
 
-  const int rc = mosquitto_publish(impl_->handle, nullptr, impl_->pub_topic.c_str(),
-                                   static_cast<int>(size), data, cfg().qos, cfg().retain);
+  // -1 = 用通道配置：reports 表里每条上报自带 qos/retain（heartbeat 要 retain=1），
+  // 所以按主题发布时由调用方传表里的值；不传就退回通道默认。
+  const int q = (qos < 0) ? cfg().qos : qos;
+  if (q < 0 || q > 2) {
+    *err = "发布 qos 只能是 0/1/2（当前 " + std::to_string(q) + "）";
+    return false;
+  }
+  const bool rt = (retain < 0) ? cfg().retain : (retain != 0);
+
+  const int rc = mosquitto_publish(impl_->handle, nullptr, topic.c_str(),
+                                   static_cast<int>(size), data, q, rt);
   if (rc != MOSQ_ERR_SUCCESS) {
-    *err = "publish 到 " + impl_->pub_topic + " 失败: " + MqttErr(rc);
+    *err = "publish 到 " + topic + " 失败: " + MqttErr(rc);
     return false;
   }
   return true;

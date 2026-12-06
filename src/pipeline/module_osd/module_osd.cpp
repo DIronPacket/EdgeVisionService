@@ -2,6 +2,7 @@
 
 #include "block_profiler.h" // profile::get_profiler / NodeProfiler::begin/end
 #include "frame_drawer.h"   // pre::FrameDrawer（像素原语的具体类型）
+#include "osd_ai_draw.h"    // ai 元素（M2-2）：遍历检测框 + 标签排版（纯函数）
 
 #include <cstdio>
 #include <cstring>
@@ -9,19 +10,22 @@
 
 using json = nlohmann::json;
 
-
-
 namespace
 {
 
-// PiP 走硬件的两个实测下限（S5 探针，TESTLOG §5.39 / docs/design/DESIGN_OSD.md §3.5）：
-//   kRgaMinRectWidth    —— rect 宽 < 68 时 imcrop 一律 IM_STATUS_FAILED（66/64 失败、
-//                           68 起成功；与 rect 高、与帧尺寸、与 stride 都无关）；
-//                           小于该宽度就直接走 CPU，免得每帧往驱动里塞一个必失败的 job。
-//   kPipBufStrideAlign  —— 中转缓冲的 stride 必须 16 对齐：stride=68（不 padding）
-//                           时 imcrop 失败，stride=80 + 逻辑宽 68 时成功且像素一致。
-const int kRgaMinRectWidth = 68;
-const int kPipBufStrideAlign = 16;
+  // PiP 走硬件的两个实测下限（S5 探针，TESTLOG §5.39 / docs/design/DESIGN_OSD.md §3.5）：
+  //   kRgaMinRectWidth    —— rect 宽 < 68 时 imcrop 一律 IM_STATUS_FAILED（66/64 失败、
+  //                           68 起成功；与 rect 高、与帧尺寸、与 stride 都无关）；
+  //                           小于该宽度就直接走 CPU，免得每帧往驱动里塞一个必失败的 job。
+  //   kPipBufStrideAlign  —— 中转缓冲的 stride 必须 16 对齐：stride=68（不 padding）
+  //                           时 imcrop 失败，stride=80 + 逻辑宽 68 时成功且像素一致。
+  const int kRgaMinRectWidth = 68;
+  const int kPipBufStrideAlign = 16;
+
+  // "ai" 元素等上游结果的宽限期（帧）：AI 引擎冷启动 + 首帧推理 ≈ 0.3~0.5 s，
+  // 那期间块上还没有 "ai" 槽位是正常的。连续超过这个帧数（30 fps 下 ≈ 2 s）
+  // 仍然没有，才判定"上游没接 AiNode / 接在 osd 之后"并告警一次。
+  const unsigned long kAiMissWarnFrames = 60;
 
 } // namespace
 
@@ -86,29 +90,49 @@ void OsdNode::set_data(const char *config_str)
     return;
 
   // 统计各类型数量：日志里一眼能核对"配置写了几项、实际生效几项"
-  size_t n_text = 0, n_box = 0, n_cross = 0, n_track = 0, n_pip = 0;
+  size_t n_text = 0, n_box = 0, n_cross = 0, n_track = 0, n_pip = 0, n_ai = 0;
   for (size_t i = 0; i < cfg->elements.size(); ++i)
   {
     if (!cfg->elements[i].enable)
       continue;
     switch (cfg->elements[i].type)
     {
-    case OsdElementType::TEXT: ++n_text; break;
-    case OsdElementType::BOX: ++n_box; break;
-    case OsdElementType::CROSSHAIR: ++n_cross; break;
-    case OsdElementType::TRACK: ++n_track; break;
-    case OsdElementType::PIP: ++n_pip; break;
+    case OsdElementType::TEXT:
+      ++n_text;
+      break;
+    case OsdElementType::BOX:
+      ++n_box;
+      break;
+    case OsdElementType::CROSSHAIR:
+      ++n_cross;
+      break;
+    case OsdElementType::TRACK:
+      ++n_track;
+      break;
+    case OsdElementType::PIP:
+      ++n_pip;
+      break;
+    case OsdElementType::AI:
+      ++n_ai;
+      break;
     }
   }
-  const size_t active = n_text + n_box + n_cross + n_track + n_pip;
+  const size_t active = n_text + n_box + n_cross + n_track + n_pip + n_ai;
 
   std::cout << "[OsdNode] 叠加配置已加载: enable=" << (cfg->enable ? "true" : "false")
             << " src_slot=" << cfg->src_slot << " 元素=" << active
             << "（text=" << n_text << " box=" << n_box << " crosshair=" << n_cross
-            << " track=" << n_track << " pip=" << n_pip << "）"
-            << " font=" << (cfg->font.path.empty() ? std::string("<未配置>")
-                                                   : cfg->font.path)
+            << " track=" << n_track << " pip=" << n_pip << " ai=" << n_ai << "）"
+            << " font=" << (cfg->font.path.empty() ? std::string("<未配置>") : cfg->font.path)
             << " blend=" << cfg->engine.blend << std::endl;
+
+  // AI 元素依赖上游节点往块上挂 "ai" 槽位：链路顺序写反（osd 在 ai 之前）时
+  // 画面上不会有框，而配置看起来完全正常 —— 所以这里提前说一句，省得去翻代码。
+  if (cfg->enable && n_ai > 0)
+    std::cout << "[OsdNode] ai 元素: 从块上 \"" << kAiResultSlot
+              << "\" 槽位读检测结果（要求上游接 AiNode 且在 osd 之前），"
+                 "没有该槽位时本元素不画、其它元素照常"
+              << std::endl;
 
   // 回写目标：只说一次，免得后面热更回写时有人以为写到了 node.json
   if (!params_.include_file().empty())
@@ -119,7 +143,8 @@ void OsdNode::set_data(const char *config_str)
 
   if (cfg->enable && active == 0)
     std::cout << "[OsdNode] enable=true 但没有任何生效元素（elements 为空或全 "
-                 "enable=false），本节点等价透传" << std::endl;
+                 "enable=false），本节点等价透传"
+              << std::endl;
 
   // PiP 后端在配置加载期就报一次：排障时"PiP 到底走没走硬件"不必等日志刷帧
   if (cfg->enable && n_pip > 0)
@@ -227,7 +252,8 @@ void OsdNode::open_font(const OsdFontCfg &font)
     warned_no_font_ = true;
     std::cerr << "[" << get_full_name()
               << "] 没有可用字体：text / track 元素的文字部分会被跳过（框、十字、PiP "
-                 "照常画）" << std::endl;
+                 "照常画）"
+              << std::endl;
   }
 }
 
@@ -286,7 +312,8 @@ void OsdNode::run()
         warned_no_src_ = true;
         std::cerr << "[" << get_full_name() << "] 块上没有 \"" << cfg->src_slot
                   << "\" 槽位的帧（上游不是 ViNode/VpssNode，或 src_slot 配错），"
-                     "本帧跳过" << std::endl;
+                     "本帧跳过"
+                  << std::endl;
       }
       m_queue.release(block);
       continue;
@@ -297,13 +324,47 @@ void OsdNode::run()
     if (profiler)
       profiler->begin(m_name);
 
-    const bool drawn = draw_frame(*fb, *cfg);
+    // ---- 本帧的检测结果（M2-2）----
+    // 只在"配置里真有生效的 ai 元素"时才去查槽位：不配 ai 元素时连本次哈希
+    // 查找都不做，保持"不接 AI = 与接本节点前完全一致"。
+    // 槽位里放的是 `new AiResult(...)`（所有权随槽位），所以 data 拿到的是
+    // AiResult*，本帧只读、不删 —— 不碰所有权是 OSD 的职责边界。
+    const AiResult *ai = NULL;
+    if (cfg->needs_ai() && block->_memMeta)
+    {
+      ai = block->_memMeta->data<AiResult *>(kAiResultSlot);
+      if (ai)
+      {
+        ai_miss_ = 0;
+      }
+      else if (++ai_miss_ > kAiMissWarnFrames && !warned_no_ai_)
+      {
+        // 冷启动的头几百毫秒 AI 还没出第一个结果（引擎 init + 首帧推理 ≈ 0.3~0.5 s），
+        // 那期间槽位当然是空的 —— 只有"连续 kAiMissWarnFrames 帧都没有"才说明
+        // 上游真的没接 AiNode（或者接在了 osd 之后），此时告警才有意义。
+        warned_no_ai_ = true;
+        std::cerr << "[" << get_full_name() << "] 配置里有 ai 元素，但连续 "
+                  << ai_miss_ << " 帧块上都没有 \"" << kAiResultSlot
+                  << "\" 槽位（上游没接 AiNode 或接在 osd 之后）："
+                     "该元素不画，其它元素照常（后续同样情况不再重复打印）"
+                  << std::endl;
+      }
+    }
+
+    const bool drawn = draw_frame(*fb, *cfg, ai);
 
     if (profiler)
       profiler->end(m_name);
 
     // 叠加失败不掐断视频：帧照常往下游走（视频断流的代价远大于少画几笔）
     (void)drawn;
+
+    // AI 元素的产出节奏（每 300 帧 ≈ 10 s 一条）：
+    //   "画了框"与"检测到目标"是两件事 —— AI 那侧有 `draw=N 帧` 日志，
+    //   这里给的是 OSD 侧的数字，两个一对就能分清是哪一段没通。
+    if (cfg->needs_ai() && ++frame_no_ % 300 == 0)
+      std::cout << "[" << get_full_name() << "] ai 元素累计画框=" << ai_box_total_
+                << " 个（已处理 " << frame_no_ << " 帧）" << std::endl;
 
     push_input_pipe(block);
     m_queue.release(block);
@@ -321,13 +382,15 @@ void OsdNode::run()
 //
 // 热更后同一个帧缓冲的行为也一样：重新调一次 draw_once 就用新参数画（T9 M 段靠它断言）。
 // ==========================================
-bool OsdNode::draw_once(FrameBuffer &fb)
+bool OsdNode::draw_once(FrameBuffer &fb) { return draw_once(fb, NULL); }
+
+bool OsdNode::draw_once(FrameBuffer &fb, const AiResult *ai)
 {
   std::shared_ptr<const OsdConfig> cfg = params_.snapshot();
   if (!cfg || !cfg->enable || cfg->active_count() == 0)
     return false;
   maybe_reload_font(*cfg);
-  return draw_frame(fb, *cfg);
+  return draw_frame(fb, *cfg, ai);
 }
 
 // ==========================================
@@ -336,7 +399,7 @@ bool OsdNode::draw_once(FrameBuffer &fb)
 // 逐帧路径的两条硬约束：不分配帧内存、不打日志（日志只允许"每种失败一次"）。
 // 返回 false = 本帧一个元素都没画成（调用方不重试、不丢帧，只记一次日志）。
 // ==========================================
-bool OsdNode::draw_frame(FrameBuffer &fb, const OsdConfig &cfg)
+bool OsdNode::draw_frame(FrameBuffer &fb, const OsdConfig &cfg, const AiResult *ai)
 {
   if (fb.fmt != PixelFormat::FMT_NV12 || fb.width <= 0 || fb.height <= 0 ||
       (fb.height & 1) != 0 || (fb.width & 1) != 0 || !fb.data[0] || !fb.data[1])
@@ -354,6 +417,7 @@ bool OsdNode::draw_frame(FrameBuffer &fb, const OsdConfig &cfg)
 
   size_t drawn = 0;
   size_t skipped = 0;
+  size_t no_ai = 0; // ai 元素本帧没有检测结果：正常情况，不算"画失败"
   for (size_t i = 0; i < cfg.elements.size(); ++i)
   {
     // enable=false 的元素保留在数组里（这样才能"再打开"），绘制时跳过
@@ -362,17 +426,30 @@ bool OsdNode::draw_frame(FrameBuffer &fb, const OsdConfig &cfg)
       ++skipped;
       continue;
     }
-    if (draw_element(fb, cfg, cfg.elements[i]))
+    // ai 元素在没有检测结果时**不是失败**：链路里没人往 "ai" 槽位挂结果
+    //   （上游没接 AiNode），或者这一刻画面里真没有目标，两种都属正常。
+    //   提前 continue 而不是让它返回 false，是为了不触发下面的"一个都没画成"
+    //   告警 —— 否则只配了一个 ai 元素的节点会每帧误报一次。
+    if (cfg.elements[i].type == OsdElementType::AI && (!ai || ai->boxes.empty()))
+    {
+      ++no_ai;
+      continue;
+    }
+    if (draw_element(fb, cfg, cfg.elements[i], ai))
       ++drawn;
   }
 
   if (drawn == 0 && !warned_no_draw_)
   {
-    warned_no_draw_ = true;
-    std::cerr << "[" << get_full_name() << "] 本帧 "
-              << (cfg.elements.size() - skipped)
-              << " 个生效元素一个都没画成（缺字体 / 元素全在帧外 / PiP 源越界），"
-                 "原因见上面各元素的告警" << std::endl;
+    const size_t attempted = cfg.elements.size() - skipped - no_ai;
+    if (attempted > 0)
+    {
+      warned_no_draw_ = true;
+      std::cerr << "[" << get_full_name() << "] 本帧 " << attempted
+                << " 个生效元素一个都没画成（缺字体 / 元素全在帧外 / PiP 源越界），"
+                   "原因见上面各元素的告警"
+                << std::endl;
+    }
   }
 
   return drawn > 0;
@@ -384,7 +461,8 @@ bool OsdNode::draw_frame(FrameBuffer &fb, const OsdConfig &cfg)
 // 本函数只做"配置 → pre:: 结构体"的翻译，不自己写 YUV 循环：
 // 否则会出现第二套绘图代码，两边裁剪 / 色度口径必然漂移。
 // ==========================================
-bool OsdNode::draw_element(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &e)
+bool OsdNode::draw_element(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &e,
+                           const AiResult *ai)
 {
   switch (e.type)
   {
@@ -456,11 +534,37 @@ bool OsdNode::draw_element(FrameBuffer &fb, const OsdConfig &cfg, const OsdEleme
 
   case OsdElementType::PIP:
     return draw_pip(fb, cfg, e);
+
+  case OsdElementType::AI:
+  {
+    // 框从哪来：块上的 "ai" 槽位（AiNode 每帧挂的 latest 结果）。
+    //   ai == NULL 的两种情况都**不是错误**：上游没接 AiNode（链路里没有该节点），
+    //   或者这一帧 AI 还没出结果（刚启动 / 模型加载失败降级）。两者都只是"本元素
+    //   本帧没东西可画"，由 draw_frame 统一按"没画成"处理。
+    if (!ai || ai->boxes.empty())
+      return false;
+
+    OsdAiStyle st;
+    st.color = e.color;
+    st.alpha = e.alpha;
+    st.thickness = e.thickness;
+    st.filled = e.filled;
+    st.label_mode = e.label_mode;
+    st.max_labels = e.max_labels;
+    st.scale = e.scale;
+    st.draw_bg = e.draw_bg;
+    st.bg_color = e.bg_color;
+    st.bg_alpha = e.bg_alpha;
+    st.padding = e.padding;
+
+    const int n = OsdAiDraw(fb, *ai, st, drawer_, text_renderer_);
+    ai_box_total_ += static_cast<unsigned long>(n > 0 ? n : 0);
+    return n > 0;
+  }
   }
 
   return false;
 }
-
 
 // ==========================================
 // 文本类元素（TEXT / TRACK 标签）
@@ -869,4 +973,3 @@ bool OsdNode::hot_save_now(std::string *err)
     *err = e;
   return false;
 }
-

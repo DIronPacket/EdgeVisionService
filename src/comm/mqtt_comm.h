@@ -32,6 +32,8 @@ protected:
   bool DoStart(std::string *err) override;
   void DoStop() override;
   bool DoSend(const void *data, size_t size, std::string *err) override;
+  bool DoSendTo(const std::string &topic, const void *data, size_t size, int qos, int retain,
+                std::string *err) override;
   void ReceiveLoop() override;
 
 private:

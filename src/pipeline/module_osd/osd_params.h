@@ -50,7 +50,8 @@ enum class OsdElementType
   BOX = 1,       // "box"
   CROSSHAIR = 2, // "crosshair"
   TRACK = 3,     // "track"
-  PIP = 4        // "pip"
+  PIP = 4,       // "pip"
+  AI = 5         // "ai"（M2-2 动态检测框：读块上 "ai" 槽位，框 + 标签由 AI 结果驱动）
 };
 
 // 一个叠加元素。字段按类型分组，只有该类型用到的字段会被读：
@@ -59,6 +60,8 @@ enum class OsdElementType
 //   CROSSHAIR : rect.x/y、size、color、alpha、thickness
 //   TRACK     : rect、label(=text)、color、alpha、thickness、filled、文字相关字段
 //   PIP       : src_rect、dst_rect、border_thickness、border_color
+//   AI        : color、alpha、thickness、filled、label_mode、max_labels、文字相关字段
+//               （框的位置/宽高来自块上 "ai" 槽位的检测结果，配置里不写 rect）
 struct OsdElement
 {
   OsdElementType type = OsdElementType::TEXT;
@@ -87,6 +90,10 @@ struct OsdElement
 
   // CROSSHAIR
   int size = 40;                // 单侧臂长（像素）：总跨度 = 2*size+1
+
+  // AI（M2-2）：框来自块上 "ai" 槽位的 AiResult，配置只管"怎么画"
+  int label_mode = 2;           // 标签内容：0=none 1=类名 2=类名+置信度 3=置信度
+  int max_labels = 10;          // 最多给前 N 个框画标签（框本身全部画）
 
   // PIP
   pre::Rect src_rect;           // 源帧内的裁剪区域
@@ -137,6 +144,18 @@ struct OsdConfig
       if (elements[i].enable)
         ++n;
     return n;
+  }
+
+  // 有没有生效的 AI 元素（需要从块上读 "ai" 槽位）。
+  //   run() 用它决定"要不要去查槽位"：没有 ai 元素时连 data("ai") 都不调，
+  //   保持"不配 AI 元素 = 与接本节点前完全一致"（零额外锁）。
+  //   只看 enable=true 的元素：关掉的 AI 元素不该让节点去读槽位。
+  bool needs_ai() const
+  {
+    for (size_t i = 0; i < elements.size(); ++i)
+      if (elements[i].enable && elements[i].type == OsdElementType::AI)
+        return true;
+    return false;
   }
 };
 

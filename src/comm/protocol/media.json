@@ -241,6 +241,15 @@
       "qos": 1,
       "retain": true,
       "note": "遗嘱（LWT）：连接异常断开时由 broker 代发，所以 retain=1 且本进程不发"
+    },
+    {
+      "id": "0x01A6",
+      "cxx": "kReportDetect",
+      "name": "report.detect",
+      "suffix": "detect",
+      "qos": 0,
+      "retain": false,
+      "note": "AI 检测结果（module_ai）：ch / w·h（源分辨率，boxes 的坐标系）/ frame_ts / infer_ms / dropped / boxes[{cls,score,x,y,w,h}]"
     }
   ]
 }

@@ -22,6 +22,7 @@
 | 准备面试（怎么讲、内核问到哪、C 语言落点） | [interview/INTERVIEW.md](interview/INTERVIEW.md) | `interview/` |
 | 想弄清**哪个库带 MPP / 某个进程为什么不该加载视频栈** | [../src/README.md](../src/README.md)（库清单 + 依赖图）· [../scripts/tests/README.md](../scripts/tests/README.md) 的 T8 | 根 / `scripts/tests/` |
 | 想看**代码之外**的目录怎么组织（脚本 / 依赖查找 / 配置 / 源码） | [../scripts/README.md](../scripts/README.md) · [../cmake/README.md](../cmake/README.md) · [../config/README.md](../config/README.md) · [../src/README.md](../src/README.md) | 仓库根各目录 |
+| **改某个组件 / 节点 / 进程前想知道"这目录是干什么的"** | [../src/README.md](../src/README.md) **§9 目录索引**（34 份 README：目录 → README → 一句话职责） | 根 |
 
 ## 2. 目录结构与定位
 
@@ -44,7 +45,7 @@ docs/
 │   ├── DESIGN_PROCESS_SPLIT.md   ← 单进程 → 媒体/通信/升级 三进程（三个进程均已落地）
 │   ├── DESIGN_UPGRADE.md         ← 应用级升级 evs_upgrade（A/B + 签名清单 + 自动回滚 + 单组件升级；解包/逐文件校验/systemctl 停起/帧率已落地，见 src/upgrade/README.md §6）
 │   ├── DESIGN_OSD.md             ← 声明式叠加节点 module_osd（五类元素 + RGA 探针结论；S0–S6 全部落地并 enable，配置外置到 config/osd.json，PiP 走 RGA 两段式，S6 参数对象热更 + 关机回写）
-│   ├── DESIGN_AI.md               ← AI 检测节点 module_ai（RKNN 2.3.0 + YOLOv8n；**P0 取证已完成、代码未落地**，见其 §7 P0–P4）
+│   ├── DESIGN_AI.md               ← AI 检测节点 module_ai（RKNN 2.3.0 + YOLOv8n；**P1 骨架 + P2 推理打通 + P3 画框/上报 + P4 前半（四路压测 / 故障隔离）已完成（2026-12-06）**，见其 §7 P0–P4）
 │   └── DESIGN_IPC.md             ← 三进程通信：控制面 MQTT / 高频 UDP 或 shm 环 / 大块 fd 传递（设计稿，未落代码）
 │
 ├── history/               ← 记录与证据（"发生过什么"时来这）
