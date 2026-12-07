@@ -36,6 +36,7 @@ grep -nE '^#{1,2} ' docs/HANDOFF.md     # 一次拿全部章节行号（行号�
 | 敲命令（构建/运行/内存/探针/git） | `docs/ops/COMMANDS.md` |
 | **终端怎么用 / 关掉多余的集成终端** | **`.clinerules/01-terminal.md`**（单 agent 单终端 · 命令自证结束 · 收尾不留后台进程 · 存量清理 5 步）+ `docs/ops/COMMANDS.md` §13 |
 | 全量接手 / 换人 | `docs/HANDOFF.md` 全文 |
+| **对外交付 / 甲方评审 / 外场调试**（把项目当交付项目讲） | **`docs/delivery/README.md`**（总览 `DELIVERY_OVERVIEW.md` · 专题 `TOPIC_PIPELINE/AI/UPGRADE.md` · 排障 `FIELD_DEBUG.md` · 边界 `ACCEPTANCE.md`） |
 
 ## 硬约束（违反即错误交付；完整版见 `docs/HANDOFF.md` §2）
 

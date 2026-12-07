@@ -63,6 +63,7 @@ make package ONLY=media  # 打包发版：版本 = 语义版本 + **编译戳**�
 | `docs/history/` | [README.md](docs/history/README.md) | `TESTLOG.md`（测试证据）+ `WORKLOG.md`（实现细节流水）+ `BUG_CASES.md`（bug 原理复盘） |
 | `docs/ops/` | [README.md](docs/ops/README.md) | `COMMANDS.md`（命令手册）+ `CRASH_DUMP.md`（崩溃链路） |
 | `docs/interview/` | [README.md](docs/interview/README.md) | 面试问答（高频 / 核心 / 深入 + 内核边界 + C 落点） |
+| `docs/delivery/` | [README.md](docs/delivery/README.md) | **交付文档集**（2026-12-07）：总览 + 三个技术专题（流水线节点优化 / 算法预处理与异步 / 升级进程优化）+ 外场调试手册 + 验收边界；面向甲方评审与现场运维 |
 | 仓库根（AI 入口） | [AGENTS.md](AGENTS.md) · [.clinerules/00-handoff.md](.clinerules/00-handoff.md) · [.clinerules/01-terminal.md](.clinerules/01-terminal.md) | 自动加载的接手卡（指向 `docs/HANDOFF.md`）+ **终端纪律**（单 agent 单终端 · 命令自证结束 · 不留后台进程 · 存量清理） |
 
 ## 4. 四篇必读（按这个顺序）

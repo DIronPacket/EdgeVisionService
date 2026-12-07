@@ -15,6 +15,7 @@
 | bug 原理 + 面试说法 | `docs/history/BUG_CASES.md` / `docs/interview/INTERVIEW.md` §4 |
 | 命令怎么敲（构建 / 运行 / 看内存 / 临时探针 / git） | `docs/ops/COMMANDS.md` |
 | 崩溃 / 卡死 / core | `docs/ops/CRASH_DUMP.md` + `docs/ops/COMMANDS.md` §11 |
+| **对外交付 / 甲方评审 / 外场调试** | `docs/delivery/README.md`（总览 + 三个技术专题 + 外场排查手册 + 验收边界） |
 | **终端怎么用 / 关掉多余的集成终端** | **`.clinerules/01-terminal.md`**（单 agent 单终端 · 命令自证结束 · 不留后台进程 · 存量清理）+ `docs/ops/COMMANDS.md` §13 |
 
 行号会漂移：先 `grep -nE '^#{1,2} ' docs/HANDOFF.md` 拿行号，再定向读区间。

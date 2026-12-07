@@ -20,6 +20,7 @@
 | 复盘某个 bug 为什么发生 / 面试怎么讲 | [history/BUG_CASES.md](history/BUG_CASES.md) | `history/` |
 | 看**未来做什么**、三进程拆分、多链路设计、进程通信协议、叠加节点、AI 检测节点 | [design/ROADMAP.md](design/ROADMAP.md) · [design/DESIGN_MULTI_PIPELINE.md](design/DESIGN_MULTI_PIPELINE.md) · [design/DESIGN_PROCESS_SPLIT.md](design/DESIGN_PROCESS_SPLIT.md) · [design/DESIGN_IPC.md](design/DESIGN_IPC.md) · [design/DESIGN_OSD.md](design/DESIGN_OSD.md) · [design/DESIGN_AI.md](design/DESIGN_AI.md) | `design/` |
 | 准备面试（怎么讲、内核问到哪、C 语言落点） | [interview/INTERVIEW.md](interview/INTERVIEW.md) | `interview/` |
+| **对外交付 / 甲方评审 / 现场调试**（把项目当交付项目讲：总览 + 三条主线 + 排障手册 + 验收边界） | [delivery/README.md](delivery/README.md) | `delivery/` |
 | 想弄清**哪个库带 MPP / 某个进程为什么不该加载视频栈** | [../src/README.md](../src/README.md)（库清单 + 依赖图）· [../scripts/tests/README.md](../scripts/tests/README.md) 的 T8 | 根 / `scripts/tests/` |
 | 想看**代码之外**的目录怎么组织（脚本 / 依赖查找 / 配置 / 源码） | [../scripts/README.md](../scripts/README.md) · [../cmake/README.md](../cmake/README.md) · [../config/README.md](../config/README.md) · [../src/README.md](../src/README.md) | 仓库根各目录 |
 | **改某个组件 / 节点 / 进程前想知道"这目录是干什么的"** | [../src/README.md](../src/README.md) **§9 目录索引**（34 份 README：目录 → README → 一句话职责） | 根 |
@@ -54,9 +55,18 @@ docs/
 │   ├── WORKLOG.md         ← 实现细节流水（按时间正序，一条一个日期标题；L-B 起才写）
 │   └── BUG_CASES.md       ← bug 原理档案（现象→位置→根因→修复→为何难发现→面试说法）
 │
-└── interview/             ← 输出型文档
-    ├── README.md
-    └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 46 + 内核边界 + C 落点）
+├── interview/             ← 输出型文档
+│   ├── README.md
+│   └── INTERVIEW.md       ← 面试问答手册（高频 20 · 核心 15 · 深入 46 + 内核边界 + C 落点）
+│
+└── delivery/              ← 交付视角（对外评审 / 现场运维，2026-12-07 新增）
+    ├── README.md          ← 交付文档索引：按角色选读 + 口径纪律 + 维护触发条件
+    ├── DELIVERY_OVERVIEW.md  ← 总览：背景 / 交付形态 / 指标对照 / 交付物 / 里程碑 / 七条差距
+    ├── TOPIC_PIPELINE.md  ← 专题一：流水线节点优化（配置装配 · 零拷贝 · 可观测 · 库边界）
+    ├── TOPIC_AI.md        ← 专题二：算法预处理与异步（RGA 直通 · 覆盖槽 · 抽帧 · 三层隔离）
+    ├── TOPIC_UPGRADE.md   ← 专题三：升级进程优化（A/B 闭包 · 六步激活 · ABI 门禁 · 下载自愈）
+    ├── FIELD_DEBUG.md     ← 外场调试：体检 8 步 + 九类判定树 + core 7 段 + 五个案例复盘
+    └── ACCEPTANCE.md      ← 验收矩阵 / 实测对照 / 遗留风险分级 / 降级开关 / 交付清单
 ```
 
 **分区判据（新增文档按这个对号入座）**：
@@ -68,6 +78,7 @@ docs/
 | `design/` | 设计提案、路线图 | 内容主体是「**取舍 / 方案 / 排期**」，回答"为什么不那样做" |
 | `history/` | 测试记录、bug 档案 | 内容**只追加不改写**（每条的日期与结论是证据，事后不能改） |
 | `interview/` | 面试问答 | 面向**对外表达**，同一份事实换一种讲法 |
+| `delivery/` | 交付总览、技术专题、现场排障、验收边界 | 读者是**外部**（甲方 / 评审 / 售后）；只写通用技术内容，不含涉密信息；数字必须有 TESTLOG 锚点 |
 
 ## 3. 建议阅读顺序
 
@@ -78,6 +89,7 @@ docs/
 | 要抓崩溃 | [ops/CRASH_DUMP.md](ops/CRASH_DUMP.md) → [ops/COMMANDS.md §11](ops/COMMANDS.md) → [history/BUG_CASES.md](history/BUG_CASES.md) B12/B13 |
 | 要上线部署 | [ops/COMMANDS.md §12](ops/COMMANDS.md)（systemd）→ [ops/CRASH_DUMP.md](ops/CRASH_DUMP.md) §5（`LimitCORE`） |
 | 要面试 | [interview/INTERVIEW.md](interview/INTERVIEW.md) §0 三段话 → §9 速查表 → [history/BUG_CASES.md](history/BUG_CASES.md) 挑 3 个案例 |
+| 要交付 / 评审 / 现场接手 | [delivery/README.md](delivery/README.md)（按角色选读）→ [delivery/DELIVERY_OVERVIEW.md](delivery/DELIVERY_OVERVIEW.md) → 对应专题 → [delivery/ACCEPTANCE.md](delivery/ACCEPTANCE.md) §4 缺口 |
 
 ## 4. 维护规则（改文档前必读）
 
