@@ -113,6 +113,8 @@
 | 2026-12-06 | **AI 检测节点 P3：画框（Y 平面）+ `report.detect` 上报** | OFF/ON 构建 0 warning + 协议 codegen `--check` 绿；像素探针 **17/17 PASS**；四路 16 s：`[ai0] draw=439 帧 上报入队=13 条（丢弃 0）`、`mosquitto_sub -t evs/v1/media/report/detect` 收 **36 条**（结构断言 0 失败）、`ai0=0.042 ms`、fps 29.63 / 23.83~23.99、`FreeMem 50 块/150 槽位`；RTSP 抓帧在上报框坐标处见 **20 行连亮块**（x≈338 长 955 / x=1273 长 397）；回归 T2 ALL PASS / T3 116 / T5 65 / T6（**带 broker**）/ T8 17 / T9 ALL PASS；默认配置冒烟只有 3 行 `[ai0]`（见 5.69） | ✅ 通过（判 **L-B**：新能力（画框 + 上报 + `CommBase::SendTo` + 协议表一行）+ 文档口径订正；未改基线行为，`enable=false` 与 P1 等价） |
 | 2026-12-06 | **"配好了却没框"三层静默降级：定位 + 修复** | 复现：默认 `make` 产物 → `[ai0] 本构建未启用 RKNN` → 全程透传（`out/` 是 `BUILD_AI_RKNN=OFF`，且 `make CMAKE_FLAGS=...ON` 对已 configure 目录**不生效**）；改 ON 后 → `model=/opt/edgevision/models/…` **文件不存在** → 仍降级；再修路径 → `AiEngine 就绪 api 2.3.0 drv 0.9.8` + `infer=16.0ms rga_fail=0` 但 `det=0` → 画面无人。修复：`make info` 打印 `BUILD_AI_RKNN`、`config/ai.json`（model 指真实副本 / thickness 2→4 / 注释写死 reconfigure 与"只有 ch0 有 ai 节点"）、`module_ai/README §5.1` 四步排查表、`config/README §5.7` 加"`_comment` 也会展开"规则；期间自引入 B43（`_comment` 里 `${REPO}` 让整份配置被拒）已修。闭环验证：`record(nv12)` 原帧落盘扫 Y 平面 → 3 帧命中 `bbox x=0..319 y=141..493`、**上下各 4 行 / 左右各 4 列**（= `thickness=4`） | ✅ 通过（判 **L-B**：改默认配置值 + 构建辅助输出 + 排查文档；画框逻辑本身未动。档案 `BUG_CASES` §2.43 / `INTERVIEW` §4.52，明细 §5.70） |
 | 2026-12-06 | **AI P4：抽帧 deadline 累加（7.5→8.0 fps）+ `run_t11_ai.sh` 落地** | 旧判据 `now - last >= 0.9*interval` + `last = now` 在 30 fps 栅格上把 125 ms 量化成 133 ms → 稳定 7.5 fps（§5.67 当时记为"接受"）。改 `AiNode::ShouldSubmit()`（纯函数，`next_due += interval`，落后 >1 间隔时重新对齐、不补跑）；新增 `scripts/tests/t11_ai.cpp`（76 项：配置 36 / 亮度 6 / 画框 15 / 调度 11 / 节点 8）+ `run_t11_ai.sh`（5 步：编译 → 离线断言 → 构建开关 → 配置自检 → `--run` 实跑）；T8 加 3 条 RKNN 边界断言（17/18/19）。证据：模拟 600 帧栅格 **新 160 / 旧 150**；实跑 `[ai] run=80 / 10 s = 8.0 fps` + `[ai0] draw=3`；`run_t11_ai.sh --run 10` **93 PASS / 0 FAIL / 0 SKIP**；T8 **20 PASS**；构建 0 warning | ✅ 通过（判 **L-C**：改抽帧基线行为 + 新构建 target；档案 `INTERVIEW` §4.53，明细 §5.71） |
+| 2026-12-07 | **全项审计后的批量修复**：① T3 断言漂移（`elements.size()==3` 而 `config/osd.json` 的 ch0 段自 `b683b69` 起是 4 个元素）② T5 根本没有 target（`src/main/test` 被注释掉，`test_builder` 不在构建图里）③ `config/node.json` ch1~3 与 `config/ai.json` 写死本机绝对路径 ④ `run_t1/t5` 写死 `build/` 与 `make` 的 `out/` 分叉 | `make` RC=0 / 0 warning；**`make test` RC=0 全绿**（T11 101+19 / T1 / T2 / **T3 116-0-0** / **T5 65-0-2** / T6 / T7 / T8 20-0 / T9 ALL PASS）；相对路径生效证据 `[configmgr] pipelines[1].nodes[0].config.src: 相对路径按配置目录解析 "file:2.mp4" -> "config/2.mp4"`；`ffprobe config/2.mp4` = `h264 1920x1080 @30`；4 路冒烟 fps/内存见 §5.76 | ✅ 通过（判 **L-C**：改配置基线（素材源 + 三路宽高 fps）+ 构建开关 + 测试构建树；档案 `BUG_CASES` §2.45·§2.46 / `INTERVIEW` §4.55·§4.56，明细 §5.76） |
+
 
 
 
@@ -3618,6 +3620,47 @@ for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
 - **自检**：`grep -c '工作树未入库' docs/HANDOFF.md docs/STATUS.md` → `0` / `0`；`git status --short` 只剩本轮文档改动；无残留后台进程。
 - **未做（保留为缺口）**：`BUILD_AI_RKNN` 默认仍 OFF（`module_ai` 未进默认构建）、`create_decoder()` 仍只有声明无实现、`desktop_source/` 后端未实现、`global.pool.quota_per_channel` 无人读取（T10a）。
 
+
+### 5.76 L2 · 全项审计后的批量修复：T3 断言 / T5 target / 配置绝对路径 / 测试构建树（2026-12-07）
+
+**背景**：对 HEAD `570992c` 做了一次全量审计（构建 / `make test` / 逐脚本 / 静态扫描 / 冒烟），
+四条 P1 全部是本轮修掉的；审计同时确认**大量"疑似问题"其实健康**（C++14 合规、7 处取放全配平、
+零 `strcpy/sprintf`、`AiNode::active_` 非竞态），不列在此。
+
+**① T3 断言漂移 + `make test` 级联中止**（`BUG_CASES` §2.45）
+
+- `t3_node_json.cpp` 期望值 3 → 4，并加断言 `elements[2]=="pip"` / `elements[3]=="ai"`。
+- 修完先验：`passes=116 fails=0 skips=0`（与文档基线 116 对齐）。★ 期间发现 **E 段被 SKIP**：
+  `run_t3_node_json.sh` 用 ffprobe 探 `vi.src` 指向的素材，改相对路径后探不到 → `skip()`（总数 108 仍 `fails=0`）。
+  已把探测逻辑也按"配置文件目录"解析 → E 段 9 条真实执行。
+- `BUILD_LEGACY_TEST`（默认 OFF）恢复 `test_builder`；`testnode` 另加 `BUILD_TESTNODE`（默认 OFF）。
+
+**② T5 真的跑起来了**：`passes=65 fails=0 skips=2`（与 TESTLOG §5.66 基线一致），
+`build 4 条 / 失败 0 / 跳过 0`。
+
+**③ 配置去绝对路径**（`BUG_CASES` §2.46，`config/README.md` §5.9）
+
+- 新规则：`vi.src` 的 `file:` 部分与 `ai.model` 的相对路径 = 相对**主配置文件目录**（`ResolveAssetPath()`）；
+  `record.dir` 不动。实测日志：`[configmgr] pipelines[1].nodes[0].config.src: 相对路径按配置目录解析 "file:2.mp4" -> "../config/2.mp4"`。
+- `config/node.json` ch1~ch3 → `"file:2.mp4"` + `1920x1080@30`（vi/push 四点同步）；`config/ai.json` `model` → `../install/rk3588/…`。
+- `grep -rn '/mnt/nvme' config/` → 0 命中。
+
+**④ 测试构建树统一**：`run_t1` / `run_t5` 去掉写死的 `build/`，改 `BUILD="${BUILD:-out}"`（与 `make` 同一棵树）；
+`Makefile` 的 `test` / `test-t5` 注释同步。现在 9 个脚本 + `make` 全部只看 `out/`。
+
+**验收（本轮全部实测）**
+
+| 命令 | 结果 |
+| --- | --- |
+| `make -j8`（含 reconfigure） | RC=0；`touch` 两个改动文件后重编 **0 warning** |
+| `make test` | **RC=0**：T11 101+19 PASS / T1 ALL PASS / T2 ALL PASS / **T3 116-0-0** / **T5 65-0-2** / T6 / T7 / T8 20-0 / T9 ALL PASS |
+| 25 s 冒烟（`out/`，`../config/node.json`） | 4 路全部 `successfully open stream ../config/2.mp4`（output 1920x1080）；fps ch0 **29.5~30.5** / ch1~3 **29.1~30.7**；`[ai] ch0 infer=14.6~17.4ms det=0~1 run=160 out=160/160 rga_fail=0 run_fail=0`、`[ai0] draw=341 帧`；`FreeMem: 释放 50 块 / 150 个槽位`；`RC=0` |
+| `python3 -m json.tool` × 2 | `config/node.json` / `config/ai.json` OK |
+
+**未做 / 保留为缺口**（审计已列，本轮**不**顺手改）：`VpssNode` 仍是桩（`return true` + TODO）、
+18 处 `ERR_NOT_IMPL` 预处理路径无生产调用方、`pool.blocks / quota_per_channel` 未接线（T10a）、
+`src/algorithm/` 与 `platform/capture/desktop_source/` 空目录、`src/main/test/main_testpool.cpp` 等旧文件与当前头文件不同步
+（本轮只给这些 target 加了开关，没删代码）、混合 `printf/cout/cerr` 无日志级别。
 
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 

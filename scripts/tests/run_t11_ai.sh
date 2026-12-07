@@ -236,11 +236,12 @@ else
       rm -rf "$CFG_DIR"
       mkdir -p "$CFG_DIR"
       cp "${ROOT}"/config/*.json "$CFG_DIR"/ 2>/dev/null
-      python3 - "$CFG_DIR" "$MP4" <<'PY'
+      python3 - "$CFG_DIR" "$MP4" "$ROOT" <<'PY'
 import json
+import os
 import sys
 
-cfgdir, mp4 = sys.argv[1], sys.argv[2]
+cfgdir, mp4, root = sys.argv[1], sys.argv[2], sys.argv[3]
 path = cfgdir + "/node.json"
 with open(path) as f:
     node = json.load(f)
@@ -263,6 +264,20 @@ for n in p.get("nodes", []):
 node["pipelines"] = [p]
 with open(path, "w") as f:
     json.dump(node, f, ensure_ascii=False, indent=2)
+
+# ai.json 的 model 是相对 **config/** 的路径（configmgr 按配置文件目录解析）；
+# 这份临时配置在 /tmp/t11_cfg 下 → 基准变了，模型路径要改回仓库内绝对路径，
+# 否则 [ai0] 装载模型失败、画框断言全 SKIP（2026-12-07 起）。
+aipath = cfgdir + "/ai.json"
+if os.path.exists(aipath):
+    with open(aipath) as f:
+        ai = json.load(f)
+    model = ai.get("model")
+    if isinstance(model, str) and model and not model.startswith("/"):
+        ai["model"] = os.path.join(root, "install", "rk3588", "model", os.path.basename(model))
+        with open(aipath, "w") as f:
+            json.dump(ai, f, ensure_ascii=False, indent=2)
+        print("   ai.json model -> " + ai["model"])
 PY
       echo "   确定性配置：ch0 = test1.mp4（1024x576@24）→ ${CFG_DIR}"
     else

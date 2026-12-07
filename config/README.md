@@ -87,7 +87,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `src` | string | **必填**。前缀决定后端：`dev:/dev/videoN` → V4L2；`file:` / `rtsp://` / `rtmp://` / `http://` / `udp://` → FFmpeg |
+| `src` | string | **必填**。前缀决定后端：`dev:/dev/videoN` → V4L2；`file:` / `rtsp://` / `rtmp://` / `http://` / `udp://` → FFmpeg。`file:` 后面写**相对路径时以本目录（`config/`）为基准**（2026-12-07 起，见 §5.9），绝对路径原样使用 |
 | `width` / `height` | int | **必须等于素材实际分辨率**（FFmpeg 采集当前不缩放，不一致会花屏），且要与该路 `push.width/height` 一致 |
 | `fps` | int | **必须接近素材实际帧率**（mp4 实测 23.976 → 写 24），偏高会让播放端时间戳走快 |
 | `loop` | bool | 文件源**必须 `true`**，否则 mp4 播完该路静默停摆；`dev:` 不需要 |
@@ -202,7 +202,7 @@
 | --- | --- | --- |
 | `enable` | `false` | false = 纯透传（不装载模型、不碰 NPU）。**上线默认关** |
 | `src_slot` | `"nv12"` | 上游帧槽位名 |
-| `model` | — | `.rknn` 绝对路径；读不到 → 降级透传 + error 日志（不重试） |
+| `model` | — | `.rknn` 路径；**相对路径以 `config/` 为基准**（§5.9），绝对路径原样使用；读不到 → 降级透传 + error 日志（不重试） |
 | `input.{width,height}` | `640` | 必须 **32 的倍数**（YOLOv8 stride=32）；320 可省一半推理时间 |
 | `input.fmt` | `"rgb888"` | 目前只支持 rgb888 |
 | `input.letterbox` | `true` | 保持长宽比 + 居中填边（边条由引擎预填 114，RGA 只写中间那块）；false = 直接拉伸 |
@@ -237,6 +237,22 @@
 | （隐含） | 采集源 | **`vi` 段不在本文件里**：`ParseV0` 从 `push` 段复制 `width`/`height`/`fps` 合成 `vi` 节点，采集源不写 → `ViNode` 走缺省 `/dev/video0`（V4L2）。这也是要迁移到 v1 的原因（T8 后删除本文件） |
 
 注意：`push.json` 里的 `port` 与 `node.json` 的 `global.media.rtsp.port` 是**两套来源**，不要同时改两处而只改一个。
+
+## 5.9 相对路径（2026-12-07）
+
+配置里指向**磁盘资产**的两个字段支持相对路径，基准 = **主配置文件（`node.json`）所在目录**（与 `include` 同一条规则）：
+
+| 字段 | 相对路径示例 | 解析结果 |
+| --- | --- | --- |
+| `vi.src` 的 `file:` 部分 | `"file:2.mp4"` | `config/2.mp4` |
+| `ai.model` | `"../install/rk3588/model/yolov8n_rk3588.rknn"` | `<仓库根>/install/rk3588/model/…` |
+
+- 实现：`NodeConfigManager` 的 `ResolveAssetPath()`（`src/common/configmgr/node_config_manager.cpp`），在
+  `include` / `${...}` 展开之后、节点校验之前执行；只认 `file:` 前缀的 `src` 与 `ai` 的 `model`，其余字段（尤其
+  `record.dir`）**不碰** —— `record.dir` 仍按进程 cwd 解析（`out/recordings`）。
+- 不静默：解析后打印 `[configmgr] <where>.src: 相对路径按配置目录解析 "file:2.mp4" -> "config/2.mp4"`，
+  换机后一眼看出实际用了哪个文件。
+- 绝对路径、`dev:` / `rtsp://` 等其它前缀 → 原样使用（行为与以前完全一致）。
 
 ## 7. 拓扑规则（`PipelineBuilder` 校验，违反则该链构建失败）
 
@@ -283,11 +299,13 @@ scripts/run/out/start.sh
 
 ## 10. 素材（ch1~ch3 的 mp4）
 
-- 当前指向 `/mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4 ~ test3.mp4`（**绝对路径、`build/` 不入库**）。
-- `ffprobe` 实测：`hevc 1024x576 @23.976fps`，因此配置写 `1024x576 / fps 24`。
+- 当前三路文件源都指向 **`config/2.mp4`**（**已入库 32.6 MB**，`h264 1920x1080 @30fps`），写法 `"src": "file:2.mp4"`。
+  三条链路各自独立 seek/解码，**重 clone 后不用补任何素材就能四路出图**。
+- 2026-12-07 之前写的是绝对路径 `/mnt/nvme/.../build/file/test1~3.mp4`：`build/` 不入库、路径还带本机目录，
+  换机器后三路 `open` 失败（日志一行 `open failed`）而其余链路照跑 → 看起来"跑起来了但没图"。相对路径规则见 §5.9。
 - 换机器 / 换素材：先 `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0 <文件>`，
-  再**同时**改该路 `vi.width/height/fps` 与 `push.width/height/fps`（四处必须一致）。
-- 素材缺失时程序不会崩：该链 `open` 失败、其余链继续跑（构建阶段失败只告警）。
+  把文件放进 `config/`，改该路 `src`，再**同时**改 `vi.width/height/fps` 与 `push.width/height/fps`（四处必须一致）。
+- 素材缺失时程序不会崩：该链 `open` 失败、其余链继续跑；现在失败日志会明确写出"该链路不会再出帧"并提示查解析后路径。
 
 ## 11. `comm.json`（通信进程 `evs_comm` 的通道配置）
 

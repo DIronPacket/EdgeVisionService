@@ -11,10 +11,12 @@
     "      各自拥有一个 vi 节点（= 一个采集实例）。所以「3 路 mp4」= ch1/ch2/ch3 三条链路，",
     "      不是一个 vi 节点去读 3 个文件。",
     "",
-    "== 素材（本机绝对路径，换机器 / 换素材必须同步改）==",
-    "ch1~ch3 = /mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4 ~ test3.mp4",
-    "          ffprobe 实测：hevc 1024x576 @23.976fps，时长 8888s。",
-    "          build/ 不入库，重 clone 后这三个文件不存在，跑之前要自己放同名文件或改成本机路径。",
+    "== 素材（相对路径按**本文件所在目录** config/ 解析，2026-12-07 起）==",
+    "ch1~ch3 = config/2.mp4（h264 1920x1080 @30fps，含人员画面，已入库 32 MB）。",
+    "          三条链路开同一个文件，各自独立 seek/解码；重 clone 后不用补任何素材就能四路出图",
+    "          （以前写的是 /mnt/nvme/.../build/file/testN.mp4 —— build/ 不入库，换机三路静默不出图）。",
+    "          换自己的素材：放进 config/，把 src 改成 \"file:<文件名>\"，并按下面第 1 条同步改该路",
+    "          vi/push 的宽高与 fps。绝对路径也支持（原样使用），但不便于换机。",
     "",
     "== 填的时候必须遵守 ==",
     "1) vi.width / vi.height 要与 mp4 文件的实际分辨率一致，并同步改该路的 push.width / push.height。",
@@ -149,17 +151,17 @@
       "name": "ch1",
       "channel": 1,
       "enable": true,
-      "_comment": "文件源第 1 路。源 = build/file/test1.mp4（hevc 1024x576 @23.976fps）。vi/push 的宽高与 fps 都按该文件写，换素材要重新 ffprobe 后同步改两处。",
+      "_comment": "文件源第 1 路。源 = config/2.mp4（h264 1920x1080 @30fps，已入库）。vi/push 的宽高与 fps 都按该文件写，换素材要重新 ffprobe 后同步改两处。src 的相对路径以本文件所在目录（config/）为基准。",
       "nodes": [
         {
           "type": "vi",
           "name": "vi",
           "config": {
-            "src": "file:/mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4",
+            "src": "file:2.mp4",
             "loop": true,
-            "width": 1024,
-            "height": 576,
-            "fps": 24
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
           }
         },
         {
@@ -175,13 +177,13 @@
           "name": "rtsp",
           "config": {
             "enable": true,
-            "width": 1024,
-            "height": 576,
+            "width": 1920,
+            "height": 1080,
             "codec": "h265",
             "protocol": "rtsp",
             "transport": "tcp",
-            "fps": 24,
-            "bitrate_kbps": 2048,
+            "fps": 30,
+            "bitrate_kbps": 4096,
             "gop": 30,
             "stream": "ch1"
           }
@@ -200,17 +202,17 @@
       "name": "ch2",
       "channel": 2,
       "enable": true,
-      "_comment": "文件源第 2 路。源 = build/file/test2.mp4（hevc 1024x576 @23.976fps）。",
+      "_comment": "文件源第 2 路。源 = config/2.mp4（h264 1920x1080 @30fps）。",
       "nodes": [
         {
           "type": "vi",
           "name": "vi",
           "config": {
-            "src": "file:/mnt/nvme/workspace/EdgeVisionService/build/file/test2.mp4",
+            "src": "file:2.mp4",
             "loop": true,
-            "width": 1024,
-            "height": 576,
-            "fps": 24
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
           }
         },
         {
@@ -218,13 +220,13 @@
           "name": "rtsp",
           "config": {
             "enable": true,
-            "width": 1024,
-            "height": 576,
+            "width": 1920,
+            "height": 1080,
             "codec": "h265",
             "protocol": "rtsp",
             "transport": "tcp",
-            "fps": 24,
-            "bitrate_kbps": 2048,
+            "fps": 30,
+            "bitrate_kbps": 4096,
             "gop": 30,
             "stream": "ch2"
           }
@@ -243,17 +245,17 @@
       "name": "ch3",
       "channel": 3,
       "enable": true,
-      "_comment": "文件源第 3 路。源 = build/file/test3.mp4（hevc 1024x576 @23.976fps）。",
+      "_comment": "文件源第 3 路。源 = config/2.mp4（h264 1920x1080 @30fps）。",
       "nodes": [
         {
           "type": "vi",
           "name": "vi",
           "config": {
-            "src": "file:/mnt/nvme/workspace/EdgeVisionService/build/file/test3.mp4",
+            "src": "file:2.mp4",
             "loop": true,
-            "width": 1024,
-            "height": 576,
-            "fps": 24
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
           }
         },
         {
@@ -261,13 +263,13 @@
           "name": "rtsp",
           "config": {
             "enable": true,
-            "width": 1024,
-            "height": 576,
+            "width": 1920,
+            "height": 1080,
             "codec": "h265",
             "protocol": "rtsp",
             "transport": "tcp",
-            "fps": 24,
-            "bitrate_kbps": 2048,
+            "fps": 30,
+            "bitrate_kbps": 4096,
             "gop": 30,
             "stream": "ch3"
           }

@@ -69,6 +69,46 @@ std::string JoinPath(const std::string &dir, const std::string &rel)
     return dir + "/" + rel;
 }
 
+// ---------- 相对路径归一化 ----------
+//
+// 规则（与 include 的第 1 条相同）：配置里写的**相对路径**以**主配置文件所在目录**为基准。
+// 以前 config/node.json 写的是本机绝对路径
+//   file:/mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4
+// → 换机器 / 换仓库目录后三条文件链路 open 失败，只在日志里留一行，看起来像"跑起来了但没图"。
+//
+// 只处理"指向磁盘资产"的两个字段，别的一概不碰（尤其 record.dir 仍按 cwd 解析）：
+//   · vi.src 的 file: 部分（dev: / rtsp:// / rtmp:// / http:// / udp:// 前缀原样保留）
+//   · ai.model
+// 绝对路径 / 空值 / 非上述前缀 → 原样不动（不是错误，保持兼容）。
+void ResolveAssetPath(json &cfg, const char *key, const std::string &file_prefix,
+                      const std::string &base_dir, const std::string &where)
+{
+    if (!cfg.is_object() || !cfg.contains(key) || !cfg[key].is_string())
+        return;
+
+    const std::string raw = cfg[key].get<std::string>();
+    std::string rest = raw;
+    if (!file_prefix.empty())
+    {
+        // 只认 <前缀><路径> 形式；前缀不匹配说明是别的采集类型（dev: / rtsp:// …）
+        if (raw.size() <= file_prefix.size() ||
+            raw.compare(0, file_prefix.size(), file_prefix) != 0)
+            return;
+        rest = raw.substr(file_prefix.size());
+    }
+    if (rest.empty() || rest[0] == '/')
+        return; // 绝对路径（或空）不需要处理
+
+    const std::string resolved = JoinPath(base_dir, rest);
+    if (resolved == rest)
+        return;
+
+    cfg[key] = file_prefix + resolved;
+    // 不静默：换机后靠这一行就能看出"实际用了哪个文件"
+    std::printf("[configmgr] %s.%s: 相对路径按配置目录解析 \"%s\" -> \"%s\"\n",
+                where.c_str(), key, raw.c_str(), resolved.c_str());
+}
+
 // 取整数并做范围校验；字段缺失视为"不校验"，返回 true。
 bool GetIntInRange(const json &obj, const char *key, const std::string &where,
                    long long lo, long long hi, int &out, std::string &err)
@@ -741,6 +781,14 @@ bool ParseV1(const json &root, GlobalDesc &global, std::vector<PipelineDesc> &ou
             // 内联配置才在这里展开 ${...}（外部文件已在 ExpandInclude 里按该文件的根展开）
             if (!from_include && !ExpandRefs(cfg, root, nw + ".config", err))
                 return false;
+
+            // 相对路径归一化（见 ResolveAssetPath）：vi 的 file: 源 + ai 的模型。
+            // 必须在 expand 之后、CheckNodeNumbers 之前：前者可能改出相对路径（${...}），
+            // 后者只校验数值，与路径无关。
+            if (nd.type == "vi")
+                ResolveAssetPath(cfg, "src", "file:", base_dir, nw + ".config");
+            else if (nd.type == "ai")
+                ResolveAssetPath(cfg, "model", "", base_dir, nw + ".config");
 
             // 端口只允许在 global 配（D3）：节点写了且不一致 → 拒绝
             if (cfg.contains("port"))

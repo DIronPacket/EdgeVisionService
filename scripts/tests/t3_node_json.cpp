@@ -226,10 +226,12 @@ int main(int argc, char **argv)
                                           : std::string();
             check(text0 == "CAM0 1920x1080",
                   "ch0 用通道专属配置（首个元素文本 = CAM0 1920x1080，实际 \"" + text0 + "\"）");
-            // ch0 专属段当前 = text + crosshair + pip（pip 是 S5 的画中画，坐标按 1080p 写）
-            const bool elems_ok = seg["elements"].size() == 3 &&
-                                  seg["elements"][2].value("type", std::string()) == "pip";
-            check(elems_ok, "ch0 osd 元素数 = 3（text + crosshair + pip，不与 general 合并）");
+            // ch0 专属段当前 = text + crosshair + pip + ai（pip = S5 画中画，
+            // 坐标按 1080p 写；ai = M2-2 动态检测框，2026-12-06 `b683b69` 起接在 pip 之后）。
+            const bool elems_ok = seg["elements"].size() == 4 &&
+                                  seg["elements"][2].value("type", std::string()) == "pip" &&
+                                  seg["elements"][3].value("type", std::string()) == "ai";
+            check(elems_ok, "ch0 osd 元素数 = 4（text + crosshair + pip + ai，不与 general 合并）");
         }
         else
             bad("ch0 osd config_json 结构异常");

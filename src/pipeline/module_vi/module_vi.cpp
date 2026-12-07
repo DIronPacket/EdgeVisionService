@@ -255,7 +255,12 @@ void ViNode::run()
           // 取块必有归还（§2.4）：open 失败这条分支以前直接 break，已取的块没还，
           // 池子会少一块（长跑里反复重建链路就会累积成 P0-9 那类"越跑越少"）。
           m_queue.release(block);
-          std::cerr << "[" << get_full_name() << "] open failed: " << m_src << std::endl;
+          // 说清楚后果：本链路到此为止，其它链路照常（N3：失败不拖垮全局）。
+          // 最常见原因 = 配置文件里的路径在本机不存在（素材没放 / 绝对路径换机失效）。
+          std::cerr << "[" << get_full_name() << "] open failed: " << m_src
+                    << "（该链路不会再出帧，其余链路继续；先查 src 指向的文件是否存在，"
+                       "再看启动日志里 [configmgr] 打出的解析后绝对路径）"
+                    << std::endl;
           break;
         }
         std::cout << "[" << get_full_name() << "] successfully open stream:" << m_src

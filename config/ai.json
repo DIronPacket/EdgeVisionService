@@ -18,8 +18,8 @@
     "  mosquitto_sub -t 'evs/v1/media/report/detect' -v",
     "",
     "== 开启步骤（三步缺一不可；任何一步没做 → 节点静默透传、画面上不会有框）==",
-    "1) 模型要在 model 指的路径上（当前填的是**本机能用的副本**）：",
-    "     <仓库根>/install/rk3588/model/yolov8n_rk3588.rknn   ← 仓库内，install/ 不入库，重 clone 后不存在",
+    "1) 模型要在 model 指的路径上（相对路径以**本文件所在目录** config/ 解析，2026-12-07 起）：",
+    "     model = \"../install/rk3588/model/yolov8n_rk3588.rknn\"  ← 仓库内副本，install/ 不入库，重 clone 后不存在",
     "   上线部署用 /opt/edgevision/models/yolov8n.rknn（数据根，不进 A/B 槽位；本机该目录是 root 所有）。",
     "   模型必须与 librknnrt 同版本（当前 2.3.0），否则 rknn_init 直接失败、节点降级透传",
     "   （日志 [ai0] AiEngine 初始化失败: 模型文件读不到或为空 … / rknn_init failed(ret=…)）。",
@@ -65,7 +65,7 @@
 
   "enable": true,
   "src_slot": "nv12",
-  "model": "/mnt/nvme/workspace/EdgeVisionService/install/rk3588/model/yolov8n_rk3588.rknn",
+  "model": "../install/rk3588/model/yolov8n_rk3588.rknn",
   "input": {
     "width": 640,
     "height": 640,

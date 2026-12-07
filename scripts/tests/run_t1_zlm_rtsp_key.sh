@@ -14,21 +14,27 @@ cd "$ROOT"
 PORT="${1:-18550}"
 PLATFORM="${TARGET_PLATFORM:-rk3588}"
 OUT_DIR="${OUT_DIR:-$(mktemp -d)}"
+BUILD="${BUILD:-out}"
 
 if [ ! -d "install/${PLATFORM}/include" ]; then
     echo "缺少 install/${PLATFORM}/include（ZLMediaKit 依赖），无法编译验收程序" >&2
     exit 1
 fi
 
-echo "== 1/3 构建 rtsp 目标 =="
-cmake --build build --target rtsp -j"$(nproc)"
+# 构建目录默认 out/（与 make 一致；build/ 是历史目录，2026-12-07 起不再使用）
+if [ ! -f "${BUILD}/CMakeCache.txt" ]; then
+    cmake -S . -B "${BUILD}" > /dev/null
+fi
+
+echo "== 1/3 构建 rtsp 目标（BUILD=${BUILD}）=="
+cmake --build "${BUILD}" --target rtsp -j"$(nproc)"
 
 echo "== 2/3 编译验收程序 =="
 g++ -std=c++14 -O2 "scripts/tests/t1_zlm_rtsp_key.cpp" \
     -I src/platform/rtsp -I "install/${PLATFORM}/include" \
-    -L build/lib -lrtsp \
+    -L "${BUILD}/lib" -lrtsp \
     -L "install/${PLATFORM}/lib" -lmk_api \
-    -Wl,-rpath,"$ROOT/build/lib" -Wl,-rpath,"$ROOT/install/${PLATFORM}/lib" \
+    -Wl,-rpath,"$ROOT/${BUILD}/lib" -Wl,-rpath,"$ROOT/install/${PLATFORM}/lib" \
     -lpthread -ldl \
     -o "$OUT_DIR/t1_zlm_rtsp_key"
 

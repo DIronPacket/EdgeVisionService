@@ -57,6 +57,8 @@
 | B42 | `report.detect` 报文里 `ts=6635927` 而 `msg.frame_ts=1796551418145`：**同一条报文两个「毫秒」差三个数量级**，下游算延迟得负数、按 `ts` 排序全落在 1970 年 | 信封 `ts` 复用了 `NowMs()`（`steady_clock`，自开机单调毫秒，本来是给重连退避用的）；`frame_ts` 来自帧时间戳（`system_clock` / epoch ms）。**两种时钟的 `time_since_epoch().count()` 类型完全相同**，编译/运行/抓包都不报错 | 工作树（2026-12-06，新增 `NowEpochMs()` 只给信封 `ts` 用；断言脚本加 `1.6e12 < ts < 2.0e12` 量级检查；见 §2.42） | §2.42 |
 | B43 | 把 `config/ai.json` 的 `model` 注释改成 `${REPO}/install/…` 后，**进程启动即退出**：`配置被拒绝 -> pipeline[0].nodes[2].config.include(整个文件)._comment[19]: 无法解析引用 ${REPO}（路径不存在）` | `config/` 的变量展开对 `include` 进来的**整个文件**做，连 `_comment` 数组里的字符串也算（JSON 没有注释语法，它只是普通字符串）。于是"写给人看的路径示例"被当成变量引用，展开失败直接拒掉整份配置；报错位置指向 `_comment[19]`，从日志很难联想到是自己写的注释 | 工作树（2026-12-06，注释改成 `<仓库根>/…`；`config/README.md` §5.7 增加规则行"`_comment` 也会被展开，示例里别写 `${...}`"；见 §2.43） | §2.43 |
 | B44 | `config/ai.json` 写 `target_fps=8`，实跑只有 **7.5 fps**：`[ai] run=150 / 20 s`，文档里却当成"做到了 8 fps" | 抽帧判据是 `now - last_submit >= 0.9*interval` + `last = now`：我们只能在**帧到达时**判断，提交时刻被帧栅格（30 fps → 33.3 ms）量化成 133 ms，每拍把"这次晚了多少"丢掉 → 稳态 7.5 fps；10% 容差只是把 7.0 抬到 7.5，抬不回 8.0 | 工作树（2026-12-06，`AiNode::ShouldSubmit` deadline 累加：`next_due += interval`，落后 >1 间隔时重新对齐不补跑；`test_ai` D7/D8 把 160 vs 150 变成断言；README §6.4 / TESTLOG §5.71） | §2.44 |
+| B45 | `make test` 一直是红的，且**只跑到第 4 个脚本就停**：T3 `elements.size()==3` 断言过时 → `set -e` 让 T5~T11 全部没执行（T5 另有 `test_builder` target 缺失） | 断言与配置形状耦合（`config/osd.json` 加 `ai` 元素后变 4），且 `set -e` + 字母序 glob 把"第一个失败"变成"唯一可见的失败" | 工作树（2026-12-07，`t3_node_json.cpp` 期望值 4 + 元素类型断言；`BUILD_LEGACY_TEST` 开关；见 §2.45） | §2.45 |
+| B46 | 换机器后 ch1~ch3 **静默不出图**（进程正常退出 0、内存配平、其余三路正常），`config/ai.json` 的模型也读不到 | 配置把本机绝对路径（`/mnt/nvme/.../build/file/test1~3.mp4`、`.../install/.../yolov8n_rk3588.rknn`）焊死；`build/` 不入库 + `open` 失败只 `break` 掉该链路、无汇总 | 工作树（2026-12-07，`NodeConfigManager::ResolveAssetPath()` 按配置目录解析相对路径；ch1~3 改 `file:2.mp4` + 1080p30；见 §2.46） | §2.46 |
 
 
 
@@ -2165,3 +2167,121 @@ bool AiNode::ShouldSubmit(uint64_t now_us, uint64_t interval_us, uint64_t *next_
 启动耗时里看不出来，只有把"20 s / 150 次"这种口径固定下来才现形；② 我把旧算法留在测试里做
 反向断言，这样"7.5 fps 是旧行为"这件事本身也成了被测对象；③ 顺手删掉 10% 容差这个魔数，
 因为它当时的作用就是"让 bug 看起来像个参数"。
+
+
+
+## 2.46 B46 · 配置里写死本机绝对路径：换机器后三路视频静默不出图（2026-12-07）
+
+**现象**（审计时发现，HEAD `570992c`）
+
+```jsonc
+// config/node.json（改前）
+"src": "file:/mnt/nvme/workspace/EdgeVisionService/build/file/test1.mp4"   // ch1~ch3 三处
+// config/ai.json
+"model": "/mnt/nvme/workspace/EdgeVisionService/install/rk3588/model/yolov8n_rk3588.rknn"
+```
+
+* `build/` 在 `.gitignore` 里 → **重 clone 后那三个 mp4 根本不存在**；
+* 路径里还焊死了本机工作目录 `/mnt/nvme/workspace/EdgeVisionService`；
+* 失败**不是崩溃**：`ViNode::run()` 里 `open` 失败 → `release(block)` → `break`，
+  该链路线程直接结束，**其余三路照常跑**，`FreeMem` 也正常收口 —— 日志里只有一行
+  `[vi1] open failed: …`，混在几百行 `frame#N` 统计里，看起来完全像"跑起来了但画面是黑的"。
+
+**根因原理**
+
+1. **配置值把"环境"编码进去了**：绝对路径 = 用一次性的机器状态描述长期配置。
+   同一条 `node.json` 在别人机器上必然是错的，而 JSON 里没有"相对谁"的语义。
+2. **失败粒度选错了**：`N3「失败不拖垮全局」`在**多链路**层面是对的（一路坏不该带死三路），
+   但在**进度可见性**层面缺一环 —— 没有任何"这条链路已死"的汇总，
+   于是"少 3 路"要靠人去数日志。
+3. **为什么之前没被发现**：本机 `build/file/*.mp4` 一直在（历史遗留），
+   `make run-media` 每次都能四路出图 → **缺陷只在别人的机器上复现**。
+
+**解决措施**
+
+| 层次 | 做法 |
+| --- | --- |
+| 规则（配置契约） | 相对路径 = 相对**主配置文件所在目录**（与 `include` 同一条规则），实现 `NodeConfigManager::ResolveAssetPath()`；只处理 `vi.src` 的 `file:` 部分与 `ai.model`，**不动** `record.dir`（那是"输出到 cwd"的既有语义，改了会把录像写到 `config/` 下） |
+| 不静默 | 解析后打印 `[configmgr] <where>.src: 相对路径按配置目录解析 "file:2.mp4" -> "config/2.mp4"`；`open` 失败日志补上后果与排查方向（"该链路不会再出帧，其余链路继续；先查文件是否存在，再看上面的解析结果"） |
+| 配置本身 | ch1~ch3 改成 `"file:2.mp4"` + 宽高 fps 按 `config/2.mp4` 实测（`h264 1920x1080 @30`）改 `1920x1080 / 30`（vi 与 push 四处同步）；`ai.model` 改成 `"../install/rk3588/model/yolov8n_rk3588.rknn"` |
+| 验收脚本跟着对齐 | `run_t3_node_json.sh` 的 ffprobe 探测也按"配置文件目录"解析相对路径 —— 否则 E 段 9 条"vi 与素材实测一致"会因探不到文件而 **静默 SKIP**（比红更危险：总数从 116 掉到 108 但结论仍显示 `fails=0`）；`run_t11_ai.sh` 的临时配置落到 `/tmp` 后基准变了，脚本里把 `model` 改回仓库绝对路径 |
+
+**验证**（`make test` RC=0 + 25 s 冒烟）
+
+| 层 | 证据 |
+| --- | --- |
+| 规则生效 | `[configmgr] pipelines[1].nodes[0].config.src: 相对路径按配置目录解析 "file:2.mp4" -> "../config/2.mp4"`（`out/` 里跑，基准自动变成 `../config/`）；T3 **116/0/0**（E 段真的在跑） |
+| 运行 | 四路 `successfully open stream`，fps ch0 **29.5~30.5** / ch1~3 **29.1~30.7**；`[ai] ch0 infer=14.6~17.4ms det=0~1 run=160 out=160/160 rga_fail=0`、`[ai0] draw=341 帧`；`FreeMem: 释放 50 块 / 150 个槽位`、`RC=0` |
+| 换机等价性 | 目录结构里除了 `install/`（模型，本来就不入库）之外**没有任何本机路径**；`grep -rn '/mnt/nvme' config/` 为空 |
+
+**为什么值得进档案**
+
+* **"没崩"不等于"没问题"**：这条缺陷的所有可观测症状都是正常的（退出码 0、内存配平、三路有图），
+  只有"三路没图"这一个事实，而且它在开发机上不可复现。
+* **相对路径要先定义"相对谁"**：cwd（`make run-media` 会 `cd out/`）、配置文件目录、仓库根，
+  三种都"看起来合理"。选配置文件目录是因为它与已有的 `include` 一致 —— **同一个文件里不能有两套路径基准**，
+  否则解释 `"file:2.mp4"` 时还得先问"你从哪启动的"。
+* **反向依赖的教训**：改配置后**必须**回头改验收脚本的探测逻辑，否则测试会"用 SKIP 保持绿灯"。
+
+**面试怎么讲**
+
+一句话 ——「**配置里出现绝对路径，等于把'我的机器'写进了产品**：换台机器就三路不出图，
+而且它不崩、不报错、内存还配平，看起来一切正常。修法是给配置一个明确的路径基准
+（相对配置文件目录，和 include 同规则）、在加载时把解析结果打出来，并把'某个链路死了'
+这件事写进失败日志 —— 因为**静默降级在多链路系统里比崩溃更难查**。」
+展开：① 这类"环境泄漏进配置"的问题往往在 CI / 别人的机器上才现形，所以验收脚本必须能在
+"没有你本机资产"的环境下跑通；② 顺带发现测试自己的坑：探测不到素材时 `skip()` 而不是 `fail()`，
+断言总数掉了 8 条却仍然全绿 —— **测试的 SKIP 也要有预算**。
+
+## 2.45 B45 · 一条测试断言红了两周没人管：`make test` 因 `set -e` 连带不跑后 8 个脚本（2026-12-07）
+
+**现象**（审计时抓到，HEAD `570992c`）
+
+```
+==== T3 node.json 自检结果: passes=115 fails=1 skips=0 ====
+FAIL : ch0 osd 元素数 = 3（text + crosshair + pip，不与 general 合并）
+make: *** [Makefile:344: test] Error 1
+```
+
+看起来只是"一条断言旧了"，实际损失是：`Makefile` 的 `test` 目标是
+`set -e; for s in scripts/tests/run_t*.sh; do bash "$s"; done` —— T3 是字母序第 4 个，
+它一红，**后面 8 个脚本（T5/T6/T7/T8/T9/T11 等）一个都没跑**。连续多天"CI 红"被读成
+"就是那条老断言"，真正的回归没人看得见。
+
+**根因原理**
+
+1. 断言直接绑定了**配置的形状**：`t3_node_json.cpp` 写死 `seg["elements"].size() == 3`。
+   `b683b69` 给 `config/osd.json` 的 `channels["0"]` 追加了 `ai` 元素（M2-2 检测框），
+   元素数变 4 —— 代码改得没错，**测试的期望值没跟着改**。
+2. 为什么两周没修：T3 的失败信息只说"元素数 = 3 失败"，不打印实际数组长度；
+   而 `make test` 的输出在 `set -e` 下**截断在第一个失败点**，读日志的人看到的是
+   "T3 红了"而不是"后面 8 个没跑"。两个不显眼叠加成"红灯免疫"。
+3. 同类的第二处埋在同一批脚本里：`run_t5_builder.sh` 直接 `cmake --build build --target test_builder`，
+   而 `src/main/CMakeLists.txt` 的 `add_subdirectory(test)` 早被注释 → 就算 T3 修好，
+   T5 也会以 `No rule to make target 'test_builder'` 再把整条链停在这里。
+
+**解决措施**
+
+| 改动 | 位置 |
+| --- | --- |
+| 期望值改成 4，并**同时断言第 3/4 个元素类型**（`pip` / `ai`），顺序错也能抓到 | `scripts/tests/t3_node_json.cpp:229-234` |
+| T5 的 target 恢复成**默认不编、脚本显式打开**：`option(BUILD_LEGACY_TEST OFF)` 包住 `add_subdirectory(test)`；`testnode`（早期手写链路）另加 `BUILD_TESTNODE=OFF` 单独把着，避免它把默认构建带红 | `src/main/CMakeLists.txt:103-111`、`src/main/test/CMakeLists.txt:34-54` |
+| `run_t5_builder.sh` 自己 `-DBUILD_LEGACY_TEST=ON` generate（不要求人工改 CMake）、构建目录改用 `BUILD`（默认 `out/`） | `scripts/tests/run_t5_builder.sh:14-23` |
+
+**验证**：T3 `passes=116 fails=0 skips=0`（数量与文档基线 116 对齐 —— 修复顺带确认
+E 段 9 条"vi 与素材实测一致"真的在跑，见 B46）、T5 `passes=65 fails=0 skips=2`、`make test` **RC=0**。
+
+**为什么值得进档案**
+
+* 测试失败**自身也会级联**：`set -e` + 字母序 glob 让"第一个失败"变成"唯一能看到的失败"。
+  只修断言不解决"下一次仍然只跑 4 个脚本"的问题 —— 真正的教训是**红的那一刻就要修**，
+  因为被掩盖的不是一条断言，是后面 8 个脚本的覆盖面。
+* 断言与配置耦合时，**把"为什么是这个值"写进注释**（本次在断言上方注明 pip / ai 各自哪次提交进来），
+  下一个改配置的人才知道要同步改这里。
+
+**面试怎么讲**
+
+一句话 ——「**红灯本身不可怕，'红灯被当成常态'才可怕**：`set -e` + 字母序脚本让一个过时断言
+静默停掉 8 个验收脚本，我以为 CI 红是在提醒我那条老断言，其实整个回归已经空转。
+修法有两层：断言跟上配置（并把元素类型也断言死），以及给'历史调试 target'一个显式开关
+（默认 OFF、脚本里 ON），别让它成为构建图里的隐形地雷。」

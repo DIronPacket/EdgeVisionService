@@ -60,11 +60,9 @@ OUT_DIR=/tmp/t3 bash scripts/tests/run_t3_node_json.sh
 
 **已修**：`run_t2_node_config.sh` / `run_t3_node_json.sh` 于 2026-12-02 改为 `BUILD="${BUILD:-out}"`（默认 `out/lib`）。原因见下方「假绿灯」，记录见 TESTLOG §5.38。
 
-**仍待办**：`run_t1_zlm_rtsp_key.sh` / `run_t5_*.sh` 还硬编码历史构建目录 `build/`（`cmake --build build`、`-L build/lib`、`-rpath "$ROOT/build/lib"`），而仓库默认构建目录是 `out/`。
+**已修（2026-12-07）**：`run_t1_zlm_rtsp_key.sh` / `run_t5_builder.sh` 已统一成 `BUILD=\"${BUILD:-out}\"`（`-L "${BUILD}/lib"`、`-rpath "$ROOT/${BUILD}/lib"`、`./${BUILD}/bin/xxx`），仓库里**不再有**脚本指向 `build/`，`make test` 与手工跑脚本验的是**同一棵构建树**。
 
-- 后果：全新 clone 后直接跑会失败（`build/lib` 不存在）。
-- 临时办法：先 `cmake -S . -B build && cmake --build build -j"$(nproc)"` 造出 `build/`，再跑脚本。
-- 正确做法（待办）：脚本内统一成 `BUILD_DIR="${BUILD_DIR:-out}"` 并替换 `build` 字样，属独立小任务，改完需重跑并更新 TESTLOG。
+- T5 另有一处历史坑：`test_builder` 在 `src/main/test/`，该目录默认**不进构建**（`BUILD_LEGACY_TEST=OFF`）；`run_t5_builder.sh` 自己加 `-DBUILD_LEGACY_TEST=ON` generate，所以不需要人工改 CMakeLists。`testnode`（`main_node.cpp`，早期手写链路）另有 `BUILD_TESTNODE=OFF` 单独把着，默认不编。
 
 > ⚠️ **假绿灯（2026-12-02 实际踩到）**：`build/` 是**旧**构建树，里面的 `libcommon_api.so` 是几周前的产物。T3 当时硬编码 `-L build/lib`，于是「源码已改、自检仍按旧行为跑」——新增的 8 条 include 断言全 FAIL，而真程序 `out/bin/evs_media` 行为完全正确。**判定原则**：验收脚本必须链接**正在构建的目录**（默认 `out/`），跑之前先 `make`。反查手法：`ldd $OUT_DIR/t2_node_config | grep common_api` 看 rpath 指到哪。
 

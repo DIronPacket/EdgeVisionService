@@ -958,4 +958,53 @@ ai 元素关 → `ai=0` 且无计数行；均 `FreeMem 50 块 / 150 槽位` + `R
 
 档案：模块 `README` §12 · `DESIGN_AI` §6.1 注 / §7 M2-2 · `TESTLOG` §5.73。
 
+## 2026-12-07 · 全项审计后的批量修复（T3 断言 / T5 target / 配置相对路径 / 测试构建树）
+
+> 判级 **L-C**（改配置基线 + 构建开关 + 测试构建树）。证据 `TESTLOG` §5.76，原理 `BUG_CASES` §2.45·§2.46，
+> 面试口径 `INTERVIEW` §4.55·§4.56。
+
+**起因**：对 `570992c` 做全量审计（构建 / `make test` / 逐脚本单跑 / 静态扫描 / 25 s 冒烟 / 文档漂移），
+四条 P1 都属"不崩但不对"的类型，一起修掉。
+
+### 1. T3 断言漂移 + `make test` 级联中止（B45）
+
+* `scripts/tests/t3_node_json.cpp`：`elements.size() == 3` → `4`，并断言 `[2]=="pip"` / `[3]=="ai"`
+  （`b683b69` 给 `config/osd.json` 的 `channels["0"]` 加了 `ai` 元素，测试期望值没跟上）。
+* 连带发现 **E 段假 SKIP**：`run_t3_node_json.sh` 的 ffprobe 探测按 cwd 取 `vi.src`，
+  改成相对路径后探不到 → `skip()`；总数 116→108 却仍 `fails=0`。已让探测也按**配置文件目录**解析。
+
+### 2. T5 恢复可运行（B45 的第二半）
+
+* `src/main/CMakeLists.txt`：注释掉的 `add_subdirectory(test)` → `option(BUILD_LEGACY_TEST OFF)` 开关。
+* `src/main/test/CMakeLists.txt`：`testnode`（`main_node.cpp`，早期手写链路，与当前头文件未必同步）
+  单独 `option(BUILD_TESTNODE OFF)`，避免它把默认构建带红。
+* `scripts/tests/run_t5_builder.sh`：`-DBUILD_LEGACY_TEST=ON` generate + `BUILD="${BUILD:-out}"`。
+
+### 3. 配置去绝对路径 + 相对路径规则（B46）
+
+* `src/common/configmgr/node_config_manager.cpp`：新增 `ResolveAssetPath()`（匿名命名空间，
+  紧邻 `JoinPath`），在 `ExpandInclude` / `ExpandRefs` 之后、`CheckNodeNumbers` 之前调用，
+  只处理 `vi.src` 的 `file:` 部分与 `ai.model`；基准 = **主配置文件所在目录**（与 `include` 同一规则）。
+  **不碰 `record.dir`**（那是"相对 cwd"的既有语义，改了录像会落到 `config/` 下）。解析后打印实测路径。
+* `config/node.json`：ch1~ch3 → `"file:2.mp4"` + `1920x1080@30`（vi/push 四点同步，bitrate 4096），
+  头注释与逐链路 `_comment` 按新规则重写（素材已入库、重 clone 即可四路出图）。
+* `config/ai.json`：`model` → `"../install/rk3588/model/yolov8n_rk3588.rknn"`；注释同步。
+* `src/pipeline/module_vi/module_vi.cpp`：`open` 失败日志补"该链路不会再出帧，其余链路继续 + 先查解析后路径"。
+* `scripts/tests/run_t11_ai.sh`：临时配置在 `/tmp` 时把 `ai.json.model` 改回仓库绝对路径（基准变了）。
+
+### 4. 测试构建树统一到 `out/`
+
+* `run_t1_zlm_rtsp_key.sh` / `run_t5_builder.sh`：写死的 `build/` → `BUILD="${BUILD:-out}"`
+  （`-L "${BUILD}/lib"`、rpath、`./${BUILD}/bin/…`）；`run_t1` 缺 cache 时自己 generate。
+* `Makefile`：`test` / `test-t5` 的"⚠ 脚本写死 build/"注释改成"统一用 BUILD"。
+* `scripts/tests/README.md` §3：把"仍待办"改成"已修（2026-12-07）"并写明 T5 的开关做法。
+
+### 5. 文档
+
+`config/README.md` §5.1 `src` 行 / §5.8 `model` 行 / **新增 §5.9 相对路径规则** / §10 素材段重写。
+
+**验收**：`make` RC=0 / 0 warning；`make test` **RC=0**（9 个脚本全执行，T3 116-0-0、T5 65-0-2、T8 20-0、T9 ALL PASS）；
+25 s 冒烟四路 29.1~30.7 fps、`[ai] infer=14.6~17.4ms det=0~1 out=160/160 rga_fail=0`、
+`FreeMem 50 块/150 槽位`、`RC=0`。
+
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

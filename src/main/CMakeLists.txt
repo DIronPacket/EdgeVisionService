@@ -100,4 +100,12 @@ add_subdirectory(media)
 add_subdirectory(comm)
 add_subdirectory(upgrade)
 
-# add_subdirectory(test)   # 历史调试入口（testnode / test_builder），当前有意关闭
+# ---------- 历史调试入口（testnode / test_builder）----------
+# 默认不编：testnode(main_node.cpp) 是早期手写链路的调试程序，与当前头文件未必同步。
+# T5 验收需要 test_builder（scripts/tests/t5_builder.cpp），脚本用
+#   cmake -S . -B out -DBUILD_LEGACY_TEST=ON
+# 打开；只编 test_builder，testnode 另有 BUILD_TESTNODE 单独控制。
+option(BUILD_LEGACY_TEST "编译 src/main/test（历史调试验收程序，如 test_builder）" OFF)
+if (BUILD_LEGACY_TEST)
+    add_subdirectory(test)
+endif()

@@ -31,6 +31,10 @@ find_package(ZLMediaKit REQUIRED)
 #     ${FFMPEG_LIBRARIES}
 #     ${ZLM_LIBRARIES}
 # )
+# testnode = 早期手写单链路的调试程序（main_node.cpp），与当前 NodeConfigManager /
+# PipelineBuilder 的接口未必同步，默认不编；要恢复调试入口见 BUILD_LEGACY_TEST。
+option(BUILD_TESTNODE "编译历史调试程序 testnode（main_node.cpp）" OFF)
+if (BUILD_TESTNODE)
 add_executable(testnode 
     main_node.cpp
 )
@@ -47,6 +51,7 @@ PRIVATE
     ${FFMPEG_LIBRARIES}
     ${ZLM_LIBRARIES}
 )
+endif()
 
 # ---------------------------------------------------------------
 # T5 验收：NodeFactory + PipelineBuilder 单测（源码在 scripts/tests/，

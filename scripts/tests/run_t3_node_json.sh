@@ -25,14 +25,21 @@ EXPECT="$(python3 - "$FFPROBE" "$FFMPEG_LIB" <<'PY'
 import json, os, subprocess, sys
 
 ffprobe, fflib = sys.argv[1], sys.argv[2]
-cfg = json.load(open('config/node.json'))
+NODE_JSON = 'config/node.json'
+cfg = json.load(open(NODE_JSON))
+# 相对路径的基准 = 配置文件所在目录（与 configmgr 的 ResolveAssetPath 同一规则，
+# 2026-12-07 起 config/node.json 里 ch1~ch3 都写 file:2.mp4）
+cfgdir = os.path.dirname(NODE_JSON) or '.'
 srcs = []
 for p in cfg['pipelines']:
     for n in p['nodes']:
         if n['type'] == 'vi':
             s = n['config'].get('src', '')
             if s.startswith('file:'):
-                srcs.append(s[len('file:'):])
+                path = s[len('file:'):]
+                if not os.path.isabs(path):
+                    path = os.path.join(cfgdir, path)
+                srcs.append(path)
 if not srcs:
     sys.exit(0)
 

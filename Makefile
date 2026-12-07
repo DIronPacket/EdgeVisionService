@@ -336,18 +336,17 @@ package: build
 	@$(PKG_SH) --version "$(PKG_VERSION)" --build $(if $(ONLY),--only "$(ONLY)") $(if $(COMP_VERSIONS),--component-versions "$(COMP_VERSIONS)") $(PKG_ARGS)
 
 # ------------------------------------------------------------------ 测试
-# ⚠ 已知不一致：scripts/tests/run_t*.sh 内部写死 build/（-B build、--build build、
-#   -L build/lib、./build/bin/xxx），与默认 BUILD=out 不同；统一路径属待办
-#   （见 docs/history/TESTLOG.md §5.18「未做/受限」）。因此 test 会操作 build/。
+# ⚠ 脚本统一用 BUILD（默认 out/），与 make 同一棵构建树（2026-12-07 起；
+#   以前 run_t1/t5 写死 build/，导致"make 过 out 但测试验 build"）。
+#   T5 需要 test_builder（默认不编）→ run_t5_builder.sh 自己加 -DBUILD_LEGACY_TEST=ON。
 test: build
-	@echo "⚠ 验收脚本写死 build/（非 $(BUILD)/），见 docs/history/TESTLOG.md §5.18 未做项"
+	@echo "验收脚本构建目录 = $(BUILD)（与 make 一致）"
 	@set -e; for s in scripts/tests/run_t*.sh; do \
 		echo "=== $$s ==="; \
 		bash "$$s"; \
 	done
 
 test-t5: build
-	@echo "⚠ 同上：run_t5_builder.sh 写死 build/，且需先取消 add_subdirectory(test) 注释"
 	@./scripts/tests/run_t5_builder.sh config/node.json
 
 # ------------------------------------------------------------------ 信息
