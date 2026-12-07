@@ -178,9 +178,10 @@ void PushNode::set_data(const char *config_str) {
                 << std::endl;
     }
 
-    // 6. 推流时间戳按配置帧率推进（原来是写死 30fps）
-    frame_interval_us_ = (fps_ > 0) ? (1000000u / static_cast<uint64_t>(fps_))
-                                    : 33333u;
+    // 6. 推流时间轴不再预先算"帧间隔微秒"（原 frame_interval_us_）：
+    //    ZLM 的 mk_media_input_h264/h265 要的是**毫秒**，预存微秒步长再传过去
+    //    会被当成毫秒（实测流里时间轴只走 1 ms/帧）。时间轴改由
+    //    push_frame_to_rtsp() 用 fps_ 现算：pts_ms = 帧号 × 1000 / fps。
     config_loaded_ = true;
 
     std::cout << "[PushNode] 推流配置已加载: " << width_ << "x" << height_
@@ -201,35 +202,52 @@ void PushNode::sendFrame(const uint8_t *pkt_data, size_t pkt_len,
                          CodingType type, uint64_t pts_us, void *user_arg) {
   // user_arg 传的是 PushNode 实例：句柄与时间戳步长都要按实例取，不能放全局
   PushNode *self = static_cast<PushNode *>(user_arg);
-  // printf("send frame:  handle:%p  pkt_len:%d \n",handle,pkt_len);
   if (!self || pkt_len == 0)
     return;
 
-  // 先攒本帧码流：一帧可能由多个 MPP packet 组成，录制节点要的是完整一帧
-  if (self->publish_encoded_)
-  {
-    self->pending_encoded_.insert(self->pending_encoded_.end(), pkt_data,
-                                  pkt_data + pkt_len);
-    self->pending_codec_ = type;
-    self->pending_pts_us_ = pts_us;
-  }
+  // 【只累积，不在这里推流】MPP 一帧可能吐多个 packet（切片 / SPS-PPS 分离）。
+  // 按包推给 RTSP 的后果：同一个画面被拆成两个"帧"分别带时间戳送出去，
+  // 播放端会先把上半幅、再把下半幅当成两帧渲染 —— 表现就是「底部横条纹闪烁」
+  // （镜头/画面运动时上下两半来自不同时刻，静止时看不出来）。
+  // 帧边界在 enc_->encode() 返回处，见 run() 里对 push_frame_to_rtsp() 的调用。
+  self->pending_encoded_.insert(self->pending_encoded_.end(), pkt_data,
+                                pkt_data + pkt_len);
+  self->pending_codec_ = type;
+  self->pending_pts_us_ = pts_us;
+}
 
-  // 没有 RTSP 服务（enable=false / 端口被占）时只发布不上推
-  if (!self->m_handle)
+// ==========================================
+// 每帧推一次（run() 在 enc_->encode() 之后、publish_encoded_packet() 之前调）
+//
+// 时间戳：ZLM 的 mk_media_input_h264/h265 的 dts/pts 单位是**毫秒**。
+// 这里用帧号精确换算 pts_ms = frame_index * 1000 / fps（整数运算，30fps →
+// 0,33,66,100,133...，严格单调且长期不累积误差）；不用系统时钟，避免
+// CLOCK_REALTIME 跳变导致时间轴回退。
+//
+// 原实现的两个问题（2026-12-08 修，见 BUG_CASES §2.51）：
+//   ① 传的是**微秒**（frame_index * 1000000/fps），被 ZLM 当毫秒用 ——
+//      录下来的流实测相邻帧只差 90 tick(1ms)，且出现重复 dts；
+//   ② frame_index_ 在 sendFrame 里**按 packet** 自增，一旦一帧多包，
+//      后半幅会被当成新的一帧，时间轴也一跳两格。
+// ==========================================
+void PushNode::push_frame_to_rtsp() {
+  // 没有 RTSP 服务（enable=false / 端口被占）时不上推
+  if (!m_handle || pending_encoded_.empty())
     return;
-  ZlmFrameCodec codingType = (type == CodingType::VIDEO_CodingH264)
-                                 ? ZLM_FRAME_VIDEO_H264
-                                 : ZLM_FRAME_VIDEO_H265;
-  // 【核心修复】抛弃外部传进来的系统时间戳，强制使用平滑递增的帧号时间戳
-  uint64_t smooth_pts_us = self->frame_index_ * self->frame_interval_us_;
-  self->frame_index_++;
-  int ret = zlm_rtsp_input_encodeData(self->m_handle, codingType, pkt_data,
-                                      pkt_len, smooth_pts_us, smooth_pts_us);
+
+  const ZlmFrameCodec codingType = (pending_codec_ == VIDEO_CodingH264)
+                                       ? ZLM_FRAME_VIDEO_H264
+                                       : ZLM_FRAME_VIDEO_H265;
+  const uint64_t fps = (fps_ > 0) ? static_cast<uint64_t>(fps_) : 30ull;
+  const uint64_t pts_ms = (frame_index_ * 1000ull) / fps;
+  ++frame_index_;
+
+  const int ret = zlm_rtsp_input_encodeData(
+      m_handle, codingType, pending_encoded_.data(),
+      static_cast<int>(pending_encoded_.size()), pts_ms, pts_ms);
   if (ret != ZLM_ERR_OK) {
     std::cerr << "send rtsp frame err:" << ret << "\n";
-    return;
   }
-  // printf("    successfully send frame,pts:%llu\n", pts_us);
   fflush(stdout);
 }
 void PushNode::init_zlm_push() {
@@ -330,6 +348,9 @@ void PushNode::run()
 
       // std::this_thread::sleep_for(std::chrono::milliseconds(800));
     }
+    // 先上推（用 pending_encoded_ 里的**整帧**码流），再把所有权交给录制下游：
+    // 顺序不能反 —— publish_encoded_packet() 会 swap 走 pending_encoded_。
+    push_frame_to_rtsp();
     // 把本帧编码包挂到块上（无录制下游时该函数直接返回）
     publish_encoded_packet(block, fb);
     push_input_pipe(block);

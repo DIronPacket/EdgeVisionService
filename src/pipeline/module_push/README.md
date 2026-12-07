@@ -54,13 +54,18 @@
 
 1. **`set_data()` 必须在 `start()` 之前**：端口 / app / stream / 分辨率都靠它决定，
    `start()` 里才 `init_zlm_push()` 建服务与流。
-2. **码流时间戳由节点自己推进**（`frame_index_ * frame_interval_us_`，`frame_interval_us_`
-   由配置 fps 算出），不直接信任上游时间戳 —— 否则码流时间戳与实际帧率不符，播放端会加速/卡顿。
+2. **码流时间戳由节点自己推进，单位是「毫秒」**（`push_frame_to_rtsp()`：`pts_ms = frame_index_ * 1000 / fps`）。
+   不信任上游/系统时钟（`CLOCK_REALTIME` 跳变会让播放端时间轴回退）；也**不能**预先算"帧间隔微秒"再传
+   —— ZLM 的 `mk_media_input_h264/h265(dts, pts)` 收的是毫秒，传微秒会被当毫秒用，实测时间轴只走
+   **1 ms/帧**并出现重复 dts（BUG_CASES B51）。
 3. **分辨率不一致只告警一次**（`warned_size_mismatch_`）：上游帧尺寸与配置不符时按配置尺寸编码，
    逐帧刷日志会打爆串口。
-4. **编码包只在有录制下游时发布**：`publish_encoded_` 为 false 时连 `std::vector` 都不碰。
-5. `sendFrame()` 是**静态**回调（C 风格函数指针），`user_arg` 传 `this`，内部把码流同时送
-   ZLM 与 `pending_encoded_`。
+4. **码流累积与帧边界**：`pending_encoded_` 每帧累积，`sendFrame()` **只攒不推**（录制发布与 RTSP
+   推流共用同一份整帧码流）；帧边界 = `enc_->encode()` 返回处，之后先 `push_frame_to_rtsp()`
+   再 `publish_encoded_packet()`（后者会 swap 走这份累积）。
+   为什么不能按 packet 推：MPP 一帧可能吐多个 packet（切片 / SPS-PPS 分离），按包推会把同一个画面
+   拆成两个"帧"，播放端先渲染上半幅再渲染下半幅 —— 正是"底部横条纹闪烁"的形态。
+5. `sendFrame()` 是**静态**回调（C 风格函数指针），`user_arg` 传 `this`。
 
 ## 5. 已知限制
 

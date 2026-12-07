@@ -40,6 +40,10 @@ private:
   // 把本帧编码包挂到块上（本链没有录制节点时是空操作）
   void publish_encoded_packet(pool::MemBlock *block, FrameBuffer *fb);
 
+  // 把回调里累积的**整帧**码流推给 RTSP。
+  // 帧边界 = enc_->encode() 返回处（MPP 一帧可能吐多个 packet，不能按包推）。
+  void push_frame_to_rtsp();
+
   // 初始化 ZLM 推流句柄
   void init_zlm_push();
 
@@ -81,14 +85,18 @@ private:
   int bitrate_kbps_ = 4096;
   int gop_ = 30; // 预留：EncoderInterface 尚未暴露 GOP 参数
 
-  // 推流时间戳：按配置帧率推进，避免码流时间戳与实际帧率不符
+  // 推流时间轴：由 push_frame_to_rtsp() 用 fps_ 精确换算成毫秒（帧号 × 1000 / fps）。
+  // 不再预存"帧间隔微秒"：ZLM 的 mk_media_input_h264/h265 收的是**毫秒**，
+  // 把微秒步长直接传过去会被当成毫秒（实测时间轴只走 1 ms/帧）。
   uint64_t frame_index_ = 0;
-  uint64_t frame_interval_us_ = 33333;
 
   // 分辨率不一致只告警一次，避免逐帧刷日志
   bool warned_size_mismatch_ = false;
 
-  // ---- 编码包发布（给下游录制节点）----
+  // ---- 单帧码流累积（录制发布与 RTSP 推送共用）----
+  // MPP 一帧可能吐多个 packet（切片 / SPS-PPS 分离），整帧码流在这里拼好，
+  // 帧边界（enc_->encode() 返回）之后：先 push_frame_to_rtsp()，再由
+  // publish_encoded_packet() 把所有权移交给录制下游，每帧开头 clear()。
   bool publish_encoded_ = false;          // start() 时扫下游得出
   std::vector<uint8_t> pending_encoded_;  // 本帧回调累积的 Annex-B 码流
   CodingType pending_codec_ = VIDEO_CodingH265;
