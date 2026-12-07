@@ -83,3 +83,19 @@ if(BUILD_ENCODER_MODULE AND BUILD_DECODER_MODULE)
     target_link_libraries(test_adapters PRIVATE encoder decoder frame_pool_api)
     message(STATUS "tests: test_adapters（T13 编解码适配器验收）已加入")
 endif()
+
+# ============================================================
+# T14 验收：mp4 采集直通（只 demux + 转起始码）→ MPP 硬解回环
+#   源码 scripts/tests/t14_demux_mpp.cpp，由 scripts/tests/run_t14_demux_mpp.sh 触发。
+#   · 探针只 include platform/include 的抽象头（capture_factory.h /
+#     encoded_packet_source.h / decoder_interface.h）→ 不碰 FFmpeg 头；
+#   · 同时**回归旧路径**（FfmpegCapture::open + read_frame 软解）没被改坏 ——
+#     这条是本次改动的第一约束（用户明确要求：原代码必须能运行）。
+# ============================================================
+if(BUILD_SOURCE_MODULE AND BUILD_DECODER_MODULE)
+    add_executable(test_demux_mpp
+        ${PROJECT_SOURCE_DIR}/scripts/tests/t14_demux_mpp.cpp
+    )
+    target_link_libraries(test_demux_mpp PRIVATE capture decoder frame_pool_api)
+    message(STATUS "tests: test_demux_mpp（T14 mp4 demux → MPP 硬解）已加入")
+endif()

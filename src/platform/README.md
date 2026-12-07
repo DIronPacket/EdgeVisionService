@@ -59,7 +59,8 @@ platform/
 ## 3. 三条约定（违反会立刻编不过或跑飞）
 
 1. **接口头不暴露第三方类型**：`capture_interface.h` / `encoder_interface.h` /
-   `decoder_interface.h` / `processor_interface.h` 里只有 `FrameBuffer`、`PixelFormat`、`CodingType`
+   `decoder_interface.h` / `processor_interface.h` / `encoded_packet_source.h`（2026-12-07 新增，
+   只 demux 的编码包契约，给 MPP 硬解喂包用）里只有 `FrameBuffer`、`PixelFormat`、`CodingType`
    这些自定义类型；MPP / FFmpeg / V4L2 的头只出现在**实现**的 `.h/.cpp` 里。
 2. **上层不 include 实现头**：`module_vi.cpp` 只用 `CaptureInterface` + `CreateCapture()`，
    `module_push.cpp` 用 `EncoderInterface` + `CreateEncoder()`（P0：2026-12-07 起；此前它直接

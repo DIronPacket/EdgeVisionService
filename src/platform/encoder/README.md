@@ -32,9 +32,15 @@ void close();  bool is_opened() const;
    两个重载，避免在业务代码里散落 `MPP_VIDEO_CodingAVC` 常量。
 2. **码率单位是 kbps**：接口收 `bitrate_kbps`，MPP 侧按 bps 设置（换算在这一层收口）。
 3. **`encode()` 是同步送帧**：出流在 MPP 的编码线程里回调，`PushNode::sendFrame()`
-   在回调里完成"送 ZLM + 攒录制包"。
-4. **`close()` 要能重复调用**（`m_opened` 标志），析构里会调一次。
-5. MPP 头（`rockchip/*.h`）只出现在本模块的 `.h/.cpp` 里，**没有通过接口头漏给上层**
+   在回调里**只累积**，帧边界由 `PushNode` 在 `encode()` 返回后统一推（一帧可能多 packet）。
+4. **行/列对齐收在一处**：`m_hor_stride = align(w,128)`、`m_ver_stride = align(h,16)`
+   （1080 → **1088**），`prep:hor_stride/ver_stride` 与 `mpp_frame_set_hor_stride/ver_stride`
+   必须用同一对值。缓冲按 `hor*ver*3/2` 分配，**逐行逐平面**拷贝（源 stride ≠ hor_stride、
+   源高 < ver_stride 都不会错位），padding 列与尾部 padding 行填「标准黑」（Y=16/UV=128）。
+   只按画面高（1080）配 `ver_stride` + 按 1080 分配缓冲时，最后一行 CTU（16 行/宏块行）
+   会**读到缓冲之外** 8 行 Y + 4 行 UV（1080p 共 23040 字节，BUG_CASES B51）。
+5. **`close()` 要能重复调用**（`m_opened` 标志），析构里会调一次。
+6. MPP 头（`rockchip/*.h`）只出现在本模块的 `.h/.cpp` 里，**没有通过接口头漏给上层**
    —— 这是"库边界"能守住的前提（`run_t8_deps.sh` 查 `DT_NEEDED`）。
 
 ## 4. 用法

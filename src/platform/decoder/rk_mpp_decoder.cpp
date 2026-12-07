@@ -5,6 +5,10 @@
 namespace
 {
 
+// decode_put_packet 抢不到输入 task 时的重试上界（见 SendPacket 里的长注释）。
+// 1080p30 一帧 ≈ 33ms，4 个输入 task 时最长等待≈1 帧周期，200ms 留足余量。
+const int kPutRetryMs = 200;
+
 // 把一帧解码输出（NV12，可能带对齐 padding）拷进一个**自有内存**的 FrameBuffer 再回调。
 //
 // 为什么必须这么写（原实现三个真 bug，全都被"没人调用"掩盖了）：
@@ -120,7 +124,80 @@ bool MppDecoder::open(bool is_h265)
     m_mpp_api->control(m_mpp_ctx, MPP_DEC_SET_OUTPUT_FORMAT, &out_fmt);
 
     m_opened = true;
-    mpp_log("MppDecoder open success, HEVC\n");
+    // 别再把编码格式写死成 HEVC：T14 走的是 H.264，日志误导排查方向
+    mpp_log("MppDecoder open success, %s\n", is_h265 ? "HEVC" : "H264");
+    return true;
+}
+
+// 把一包码流塞进 MPP（原始实现整体搬进来；只是抽出来给「参数集 + 首包」拼接复用）。
+//
+// ★ 为什么必须有重试（2026-12-07 修的第二个真 bug，T14 逐包喂才暴露）：
+//   `mpp_init(MPP_CTX_DEC)` 把 mInputTimeout 设成 MPP_POLL_NON_BLOCK，输入 port 只有
+//   mInputTaskCount = 4 个 task（mpp.c: mpp_init → `mInputTaskCount = 4;`
+//   `mInputTimeout = MPP_POLL_NON_BLOCK`）。`mpp_put_packet` 抢不到 task 时
+//   `mpp_poll(..., MPP_POLL_NON_BLOCK)` 立刻失败 → 返回 **MPP_ERR_BUFFER_FULL(-1012)**
+//   （mpp.c: `ret = MPP_ERR_BUFFER_FULL;`）。也就是说：**BUFFER_FULL 不是错误，
+//   而是「解码线程还没吃掉上一包」的暂时性背压**。
+//   原实现把它当致命错误 `return false`，上层除了丢这包别无选择 —— T14 连喂 40 包
+//   时只有前 4~5 包进得去（日志里 `decode_put_packet ret:-1012` 刷屏），IDR 之后的
+//   P 帧全丢，帧数自然是 0。官方 mpi_dec_test 的写法就是
+//   `do { ret = decode_put_packet(ctx, pkt); } while (ret == MPP_ERR_BUFFER_FULL)`。
+//   这里给**有界**重试：每轮顺手把已就绪的帧取走（否则输出侧 mFrmOut 会一直涨），
+//   超过 kPutRetryMs 才认输（真卡死时仍然返回 false，不把调用方永久挂住）。
+//
+// 包体生命周期：`mpp_packet_init()` 初始化的是「无 buffer 的包」，mpp_put_packet 会走
+// copy 路径（`mpp_packet_copy_init` 把数据拷进内部 pool，mpp.c），所以 put 成功后立刻
+// `mpp_packet_deinit()`、调用方的 vector 下一行析构都是安全的。
+bool MppDecoder::SendPacket(const uint8_t* data, size_t len)
+{
+    if (!data || len == 0)
+        return false;
+
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kPutRetryMs);
+    while (true)
+    {
+        MppPacket pkt = nullptr;
+        // 初始化packet，装入裸码流
+        MPP_RET ret = mpp_packet_init(&pkt, const_cast<uint8_t*>(data), len);
+        if (ret != MPP_OK)
+        {
+            mpp_err("mpp_packet_init fail\n");
+            return false;
+        }
+
+        // 送入码流包（重试时必须重新 init：上一轮的包已经被 MPP 消费/释放）
+        ret = m_mpp_api->decode_put_packet(m_mpp_ctx, pkt);
+        mpp_packet_deinit(&pkt); // 送完即可释放packet（包体已被 MPP 拷走）
+
+        if (ret == MPP_OK)
+            return true;
+        if (ret != MPP_ERR_BUFFER_FULL)
+        {
+            mpp_err("decode_put_packet ret:%d\n", ret);
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            mpp_err("decode_put_packet: input queue full for >%d ms, drop %zu bytes\n",
+                    kPutRetryMs, len);
+            return false;
+        }
+        // 背压期间顺手取走已就绪的帧：既让输出侧不堆积，也让上层更早拿到画面
+        DrainFrames(0);
+        usleep(1000);
+    }
+}
+
+// 参数集预热：只在**第一次** decode 时把 m_extradata 拼在包前送进去。
+// 为什么这样做：mp4 的 AVCC 流经 h264_mp4toannexb 后首包一般已内联 SPS/PPS，
+// 但不保证（切段 / 半路接入）；显式喂一次是幂等的，代价只有一次几十字节拷贝。
+bool MppDecoder::set_extradata(const uint8_t* data, size_t len)
+{
+    if (!data || len == 0)
+        return false;
+    m_extradata.assign(data, data + len);
+    m_extradata_fed = false;
     return true;
 }
 
@@ -131,22 +208,18 @@ bool MppDecoder::decode(const uint8_t* data, size_t len)
     if (!data || len == 0)
         return false;
 
-    MppPacket pkt = nullptr;
-    // 初始化packet，装入裸码流
-    MPP_RET ret = mpp_packet_init(&pkt, const_cast<uint8_t*>(data), len);
-    if (ret != MPP_OK)
+    if (!m_extradata.empty() && !m_extradata_fed)
     {
-        mpp_err("mpp_packet_init fail\n");
-        return false;
+        std::vector<uint8_t> joined;
+        joined.reserve(m_extradata.size() + len);
+        joined.insert(joined.end(), m_extradata.begin(), m_extradata.end());
+        joined.insert(joined.end(), data, data + len);
+        m_extradata_fed = true; // 只喂一次：解析器自己会记住参数集
+        if (!SendPacket(joined.data(), joined.size()))
+            return false;
     }
-
-    // 送入码流包
-    ret = m_mpp_api->decode_put_packet(m_mpp_ctx, pkt);
-    mpp_packet_deinit(&pkt); // 送完即可释放packet
-
-    if (ret != MPP_OK)
+    else if (!SendPacket(data, len))
     {
-        mpp_err("decode_put_packet ret:%d\n", ret);
         return false;
     }
 
@@ -159,26 +232,43 @@ bool MppDecoder::decode(const uint8_t* data, size_t len)
 // ★ 必须有上界：原实现是 `while (ret == MPP_OK)` + timeout 时 continue，
 //   一旦（例如只送了半帧、或格式不匹配）永远没有帧，线程就在这里每 1ms 死转，
 //   且没有任何退出条件 —— 又一处"没人调用才没炸"的隐患。
+//
+// ★ 第二个坑（2026-12-07 修，T14 逐包喂才暴露）：`wait_ms` 原来是**形同虚设**的。
+//   MPP 解码器初始化时 `mOutputTimeout == MPP_POLL_NON_BLOCK`（mpp.c: mpp_init），
+//   输出队列空时 `mpp_get_frame` **不阻塞**，直接 `*frame = NULL; return MPP_OK`
+//   （mpp.c: mpp_get_frame 的 list 空分支）——注意返回的是 **MPP_OK**，不是
+//   MPP_ERR_TIMEOUT。原实现在 `if (!frame) return;` 上第一次就退出，等于「一帧都不等」：
+//   put 成功后帧还在解码器里，decode() 立刻返回，后续没人再来取 → 帧数永远是 0。
+//   现在：**第一帧**允许等到 deadline（这是 wait_ms 的真实语义）；一旦取到过帧，
+//   就继续非阻塞取到队列空为止立刻返回（否则每个「暂时没帧」的包都白等一个 wait_ms，
+//   会把实时链路按 wait_ms/包 的速度拖慢）。
 void MppDecoder::DrainFrames(int wait_ms)
 {
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
 
     MppFrame frame = nullptr;
+    bool got_any = false; // 本轮是否已经吐过帧（决定「没帧」时要不要继续等）
     while (true)
     {
         MPP_RET ret = m_mpp_api->decode_get_frame(m_mpp_ctx, &frame);
-        if (MPP_ERR_TIMEOUT == ret)
+        if (ret != MPP_OK && ret != MPP_ERR_TIMEOUT)
         {
-            if (std::chrono::steady_clock::now() >= deadline)
-                return;
-            usleep(1000);
-            continue;
+            mpp_err("decode_get_frame ret:%d\n", ret);
+            return;
         }
-        if (ret != MPP_OK)
+
+        // 「没帧」有两种表现：MPP_ERR_TIMEOUT（设过阻塞超时）/
+        // MPP_OK + frame == NULL（默认非阻塞，最常见）
+        if (ret == MPP_ERR_TIMEOUT || !frame)
+        {
+            if (!got_any && std::chrono::steady_clock::now() < deadline)
+            {
+                usleep(1000);
+                continue;
+            }
             return;
-        if (!frame) // 没有帧就退出（原实现在这里 continue → 死循环）
-            return;
+        }
 
         // 分辨率变更 / 首帧：必须把新格式回灌并置 READY，否则后续帧全丢
         if (mpp_frame_get_info_change(frame))
@@ -197,6 +287,8 @@ void MppDecoder::DrainFrames(int wait_ms)
 
         EmitDecoded(frame, m_cb, m_user_arg);
         mpp_frame_deinit(&frame);
+        frame = nullptr; // mpp_frame_deinit 之后指针悬空，必须清掉再进下一轮
+        got_any = true;  // 已经吐过帧 → 后面「没帧」就直接返回，不再等 deadline
     }
 }
 
@@ -216,6 +308,9 @@ void MppDecoder::close()
     }
     m_cb = nullptr;
     m_user_arg = nullptr;
+    // 参数集缓存跟着解码器一起清：close() 之后重新 open 必须能接受新的参数集
+    m_extradata.clear();
+    m_extradata_fed = false;
     m_opened = false;
 }
 

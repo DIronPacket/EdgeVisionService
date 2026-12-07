@@ -19,6 +19,14 @@
 //   | imcrop(src, dst, rect) | **rect 只是源裁剪框**，图像落到 dst 的 (0,0) | 成功，像素一致 |
 //   | improcess(src, dst, {}, srect, drect, {}, …) | 源框与目标框**各自独立** | 成功，像素一致 |
 //   | imfill / imblend→NV12 / imcvtcolor NV12↔RGBA | 填充 / 混合 / 跨格式 | 全部 EIO（dma-buf 映射失败，不是参数错）|
+//   | blit **YUV420P(I420)** → 任意（源或目标任一侧是它） | 三平面色转 | 全部 EIO：任务被派到 **core[4]（RGA2E）**，dmesg `rga_mm_map_dma_buffer core[4] map dma buffer error! ret[-5]` |
+//
+//   ★ 后两条 EIO 是**同一个根因**（2026-12-07 查清）：RK3588 上只有 RGA3 那 4 个 core
+//     能导 dma-buf，且只吃**半平面 / 打包**格式；三平面（planar YUV420P）与填充/混合类
+//     操作被调度到 RGA2E(core 4)，而它在本板映射不了任何 dma-buf（MPP DRM、dma-heap
+//     system、system-uncached 三种缓冲实测都一样）→ 一律 EIO。所以
+//     `RgaFormat::YUV420P` 在本板**不可用**：mp4 采集的「yuv420p→NV12」只能留 CPU
+//     （实测 0.53 ms/帧，比任何折腾都便宜，见 TESTLOG §5.82 / T12 第 ⑦ 段）。
 //
 //   ★ 关键纠正：设计稿曾写「imcrop 的 rect 同时是源裁剪框与落位」，实测**不是** ——
 //     rect 只约束源；落位永远是 dst 原点。所以 PiP 两段式固定成

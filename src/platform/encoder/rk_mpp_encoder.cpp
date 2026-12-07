@@ -73,11 +73,17 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
   }
 
   // prep配置
-  int stride = ((w + 127) / 128) * 128;
+  // hor_stride 128 对齐、ver_stride **16 对齐**：H.264 的宏块行 / H.265 的 CTU 行
+  // 都按 16 行对齐去读，1080 不是 16 的倍数（1088 才是）。原来直接把 h 传给
+  // ver_stride，编码器最后一行 CTU 会读到缓冲区末尾之外：Y 多读 8 行、
+  // UV 再多读 4 行（1080p 共 23040 字节越界）。对齐值同时决定 encode() 里
+  // mpp_buffer_get 的尺寸与逐行拷贝的落点，两处必须用同一对 m_*_stride。
+  m_hor_stride = ((w + 127) / 128) * 128;
+  m_ver_stride = ((h + 15) / 16) * 16;
   mpp_enc_cfg_set_s32(cfg, "prep:width", w);
   mpp_enc_cfg_set_s32(cfg, "prep:height", h);
-  mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", stride);
-  mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", h);
+  mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", m_hor_stride);
+  mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", m_ver_stride);
   mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
 
   // // rc CBR配置
@@ -169,49 +175,71 @@ bool MppEncoder::encode(FrameBuffer *fb)
   // 设置帧信息
   mpp_frame_set_width(frame, fb->width);
   mpp_frame_set_height(frame, fb->height);
-  // 重要：如果你的fb带硬件padding，这里hor_stride要传入对齐后的stride，不是fb.width
-  mpp_frame_set_hor_stride(frame, fb->stride[0]);
-  mpp_frame_set_ver_stride(frame, fb->height);
+  // 与 open() 里的 prep:hor_stride / prep:ver_stride 严格一致：
+  // ver_stride 是**对齐后**的行数（1080 → 1088），不是画面高。
+  mpp_frame_set_hor_stride(frame, m_hor_stride);
+  mpp_frame_set_ver_stride(frame, m_ver_stride);
   mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
   mpp_frame_set_pts(frame, fb->timestamp_ms * 1000); // 单位微秒
 
-  // 分配MppBuffer，把FrameBuffer的数据拷贝进MppBuffer
+  // 把 FrameBuffer 的数据拷进 MppBuffer（NV12：Y 占 hor*ver、UV 紧跟其后，offset =
+  // hor_stride * ver_stride）。
   //
-  // 【必须按平面分别拷贝】FrameBuffer 的 NV12 布局是 data[0]=Y、data[1]=UV，而 data[1] 的
-  // 偏移由 BindDataPointers() 按「池块分辨率」算出（data[1] = base + stride[0] * 池块高），
-  // **不**等于 stride[0] * 本帧高。本帧比池块小时（1024x576 的 mp4 跑在 1920x1080 池块上
-  // 就是这种情况），若像以前那样「从 data[0] 起 data_size 字节一次性 memcpy」，UV 那半段
-  // 拷到的其实是本帧 Y 平面之后的内存残影（上一帧 / 其它链路留下的亮度数据）→ 播放端 Y
-  // 正常、UV 大块绿斑与花屏。所以 Y、UV 各自从自己的平面指针拷，UV 紧接在 Y 之后（MPP 对
-  // NV12 就是这么排的：offset = hor_stride * ver_stride）。
-  MppBuffer buf = nullptr;
-  size_t frame_size = fb->data_size;
-  if (frame_size == 0)
+  // 【必须逐行逐平面拷】两条历史教训叠在这段代码上：
+  //   · 平面偏移：`FrameBuffer::data[1]` 的偏移由 `BindDataPointers()` 按**池块**分辨率算
+  //     （`data[1] = base + stride[0] * 池块高`），**不**等于 `stride[0] * 本帧高`。本帧比池块
+  //     小时（1024x576 的 mp4 跑在 1920x1080 池块上）一次性 memcpy 会把「本帧 Y 之后的内存残影」
+  //     当成 UV → 播放端 Y 正常、UV 大块绿斑（P0-13）。
+  //   · 行对齐：`ver_stride` 是**对齐后**的行数（1080 → 1088）。缓冲必须按 1088 分配，否则
+  //     编码器最后一行 CTU 读到缓冲之外（本函数下方逐行拷的部分，BUG_CASES §2.51）。
+  // 所以：每行只拷 `min(画面宽, hor_stride)` 字节，Y / UV 各自从自己的平面起算。
+  if (!fb->data[0] || !fb->data[1] || fb->width <= 0 || fb->height <= 0)
   {
-    // 兜底：上游没填 data_size 时按 stride * height * 3 / 2 推算
-    const int fallback_stride = fb->stride[0] > 0 ? fb->stride[0] : fb->width;
-    frame_size = static_cast<size_t>(fallback_stride) *
-                 static_cast<size_t>(fb->height) * 3 / 2;
+    fprintf(stderr, "MPP Encoder Error: fb->data[0]/data[1] invalid\n");
+    mpp_frame_deinit(&frame);
+    return false;
   }
-  ret = mpp_buffer_get(NULL, &buf, frame_size);
+  const int src_stride_y = (fb->stride[0] > 0) ? fb->stride[0] : fb->width;
+  const int src_stride_uv = (fb->stride[1] > 0) ? fb->stride[1] : fb->width;
+  const size_t y_bytes = static_cast<size_t>(m_hor_stride) *
+                         static_cast<size_t>(m_ver_stride);
+  const size_t uv_bytes = y_bytes / 2;
+
+  MppBuffer buf = nullptr;
+  ret = mpp_buffer_get(NULL, &buf, y_bytes + uv_bytes);
   if (ret != MPP_OK)
   {
     fprintf(stderr, "MPP Encoder Error: mpp_buffer_get fail\n");
     mpp_frame_deinit(&frame);
     return false;
   }
-  if (!fb->data[0] || !fb->data[1] || frame_size < 3)
+  uint8_t *dst_ptr = static_cast<uint8_t *>(mpp_buffer_get_ptr(buf));
+  if (!dst_ptr)
   {
-    fprintf(stderr, "MPP Encoder Error: fb->data[0]/data[1] invalid\n");
+    fprintf(stderr, "MPP Encoder Error: mpp_buffer_get_ptr fail\n");
     mpp_buffer_put(buf);
     mpp_frame_deinit(&frame);
     return false;
   }
-  void *dst_ptr = mpp_buffer_get_ptr(buf);
-  // NV12 里 Y 占 2/3、UV 占 1/3（frame_size = stride * height * 3 / 2）
-  const size_t y_size = frame_size / 3 * 2;
-  memcpy(dst_ptr, fb->data[0], y_size);
-  memcpy(static_cast<uint8_t *>(dst_ptr) + y_size, fb->data[1], frame_size - y_size);
+
+  // 逐**行**按平面拷贝（原来的做法是「从 data[0] 起 data_size 字节一次性 memcpy」：
+  // 源 stride 与 hor_stride 不等、或源高 < ver_stride 时都会错位）。这里：
+  //   · 源每行只拷 min(画面宽, hor_stride) 字节，padding 列不碰；
+  //   · padding 列与尾部 padding 行先整块填「标准黑」（Y=16 / UV=128），
+  //     让编码器在界外读到的是确定值，而不是上一帧/别的链路残留的内存。
+  const int copy_w = (fb->width < m_hor_stride) ? fb->width : m_hor_stride;
+  std::memset(dst_ptr, 16, y_bytes);
+  std::memset(dst_ptr + y_bytes, 128, uv_bytes);
+  for (int r = 0; r < fb->height; ++r)
+  {
+    std::memcpy(dst_ptr + static_cast<size_t>(r) * m_hor_stride,
+                fb->data[0] + static_cast<size_t>(r) * src_stride_y, copy_w);
+  }
+  for (int r = 0; r < fb->height / 2; ++r)
+  {
+    std::memcpy(dst_ptr + y_bytes + static_cast<size_t>(r) * m_hor_stride,
+                fb->data[1] + static_cast<size_t>(r) * src_stride_uv, copy_w);
+  }
   mpp_frame_set_buffer(frame, buf);
   mpp_buffer_put(buf);
   // 送入编码

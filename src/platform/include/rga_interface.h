@@ -36,6 +36,11 @@ enum class RgaFormat
   UNKNOWN = 0,
   NV12,     // Y 平面 + 交织 UV（半平面 4:2:0）—— 编码器/相机最常见的输出
   YUV420P,  // 三平面 4:2:0（I420）
+            // ★ RK3588 实测**不可用**（2026-12-07）：三平面格式只能跑 RGA2E(core 4)，
+            //   而它在本板映射不了 dma-buf（`rga_mm_map_dma_buffer core[4] … ret[-5]`，
+            //   MPP DRM / dma-heap 各种缓冲都一样）→ 一律 EIO。留着枚举是给别的平台
+            //   / 将来驱动修好后用；mp4 采集的 yuv420p→NV12 只能留 CPU（0.53 ms/帧）。
+            //   证据：TESTLOG §5.82 · T12 第 ⑦ 段（翻红告警）· rga/README.md §4。 
   RGB888,   // 3 字节/像素 R,G,B —— RKNN 输入 / 部分算法输入
   BGR888,   // 3 字节/像素 B,G,R —— OpenCV 系
   // 打包 4:2:2：Y0 U Y1 V（2 字节/像素，UV 水平 2:1 下采样，没有独立平面）。

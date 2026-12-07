@@ -4,15 +4,21 @@
 > `encoder/` `rga/`）负责兑现。改这里等于改合同 —— 所有实现与所有使用者都要跟着改。
 > 目录与开关见 [../README.md](../README.md)。
 
-## 1. 五个接口
+## 1. 六个接口
 
 | 头文件 | 接口 | 关键方法 | 实现方 |
 | --- | --- | --- | --- |
 | `capture_interface.h` | `CaptureInterface` | `open(src)` / `read_frame(FrameBuffer*)` / `set_output_size(w,h)` / `close()` / `is_opened()` | `FfmpegCapture`、`V4l2Capture` |
-| `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()` | `MppDecoder`（rk3588）/ `NullDecoder`（其它平台，`open()` 恒 false） |
+| `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()`（+ 可选能力 `set_extradata()` / `needs_annexb()`，见 §4-5） | `MppDecoder`（rk3588）/ `NullDecoder`（其它平台，`open()` 恒 false） |
 | `encoder_interface.h` | `EncoderInterface` + `CodingType` + `EncodeCallback` + **`CreateEncoder()`** | `open(w,h,codec,fps,bitrate_kbps)` / `encode(FrameBuffer*)` / `set_encode_callback()` | `MppEncoder`（rk3588）/ `NullEncoder`（其它平台，`open()` 恒 false） |
 | `rga_interface.h` | `plat::RgaInterface` + `RgaImage` / `RgaRect` + `CreateRga()` | `ready()` / `backend()` / `last_error()` / `blit(src,srect,dst,drect)` / `crop_to_origin(src,srect,dst)` | `RockchipRga`（rk3588，`rga/rockchip_rga.cpp`）/ `NullRga`（`rga/null_rga.cpp`） |
 | `processor_interface.h` | `ProcessorInterface` | `process(src,dst)` | **暂无实现类**（图像处理走 `common/preprocess`；硬件 2D 走 `rga_interface.h`） |
+| `encoded_packet_source.h`（2026-12-07 新增） | `EncodedPacketSource` + `EncodedPacketView` + **`CreatePacketSource()`** | `open_demux(src)` / `set_annexb_output(bool)` / `read_packet(EncodedPacketView*)` / `extradata(size_t* len)` / `close()` / `is_opened()` | `FfmpegCapture`（同一个类的**另一条通路**，与 `CaptureInterface` 正交；`CreatePacketSource()` 在 `capture/capture_factory.cpp`） |
+
+`encoded_packet_source.h` 是**只 demux、不解码**的契约：给硬解（MPP）喂编码包用，出口是 Annex-B 视图 +
+`pts_ms`/`dts_ms`/`key`，不碰像素也不碰 `FrameBuffer`。它单独成头而**不是** `CaptureInterface` 的重载，就是为了守
+「pipeline 只 include `include/` 下的合同、不 include `ffmpeg_capture.h` 里那堆 `extern "C"` 的 `libav*`」
+—— T14 断言 3 用 grep 把这条钉住。包视图 `view.data` 的生命周期只到下一次 `read_packet()` / `close()`。
 
 两个回调类型的签名（C 风格函数指针，不用 `std::function`）：
 
@@ -60,3 +66,8 @@ using DecodeFrameCallback  = void(*)(const FrameBuffer&, void* user_arg);
    * 命名不统一（一个 PascalCase 一个全小写）是历史包袱，统一改名属独立任务，别在本目录"顺手改"。
 3. 回调都是**裸函数指针**：要带上下文必须用 `void* user_arg`，没有类型安全。
 4. 接口没有 `dtor` 之外的生命周期保护：`close()` 之后再 `read_frame()` 是调用方的责任。
+5. **解码器的两个「可选能力」都带默认实现**（2026-12-07 加，`decoder_interface.h`）：
+   `set_extradata(const uint8_t*, size_t)`（Annex-B 参数集预热，默认返回 `false` = 不收）与 `needs_annexb()`
+   （该后端是否要求 Annex-B 起始码，默认 `false`）。这样 `NullDecoder` 之类的空后端零改动，
+   而 `MppDecoder` 覆写成「要求起始码 + 第一次 `decode()` 时把预热参数集拼在包前」。
+   为什么不做成纯虚：§3 第 1 条的同一条理由 —— 能用「新增虚函数 + 默认实现」解决的，绝不逼所有实现改。

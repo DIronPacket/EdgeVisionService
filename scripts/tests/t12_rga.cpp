@@ -17,6 +17,9 @@
 //                 越界会写到别人的内存上，必须拒）
 //   ⑥ 采集路径   YUYV422 → NV12 + 3 倍放大（2026-12-07 起 V4L2 采集用它替 sws_scale）：
 //                 像素必须整幅对得上，并打印平均耗时与 sws 的 ≈8 ms/帧 对比
+//   ⑦ 格式限制   YUV420P(I420)：**期望被拒**的用例 —— 三平面格式被路由到 RGA2E
+//                 (core 4)，本板映射不了 dma-buf（dmesg: rga_mm_map_dma_buffer），
+//                 所以 FfmpegCapture 的 yuv420p→NV12 必须留 CPU（0.53 ms/帧，不值得换）
 //
 // 返回码：0 = 全过；1 = 本平台没有硬件 2D（脚本按 SKIP 处理）；2 = 内存分配失败；3 = 断言失败
 #include "frame_buffer.h"
@@ -208,6 +211,69 @@ int main()
   {
     Check(false, "YUV 采集用例的 dma-buf 分配失败（验不了 YUYV→NV12 放大）");
   }
+
+  // ---- ⑦ YUV420P(I420) —— 本板 RGA **用不了**的格式（钉住结论，别再试第二遍）----
+  //   这一段刻意**断言"操作失败"**。`RgaFormat::YUV420P` 在枚举里是合法值，看代码
+  //   的人很容易以为 mp4 采集的「yuv420p → NV12」可以顺手交给 RGA —— 2026-12-07 实测
+  //   不行，而且不是参数问题：
+  //     · **任何**含 YUV420P 的 blit 都失败（源侧或目标侧、MPP DRM 缓冲 / dma-heap
+  //       system / dma-heap system-uncached 三种缓冲全试过，矩阵见 TESTLOG §5.82）；
+  //     · librga 只回 `improcess: IM_STATUS_FAILED(EIO/驱动失败)`，真因在 dmesg：
+  //         rga: rga_mm_map_dma_buffer core[4] map dma buffer error!  ret[-5]
+  //   根因：三平面（planar）格式只有 RGA2E 支持 → 任务被调度到 **core[4]**；而本板
+  //   RGA2E 映射不了 dma-buf（能导 dma-buf 的是 RGA3 那 4 个 core，只吃半平面/打包格式）。
+  //   ★ 也别想「换 CPU 指针绕过」：2026-12-07 补测过 `wrapbuffer_virtualaddr`，喂 420P
+  //     同样失败（RGA2E 要**物理地址**，匿名页落在 4G 之上 → `RGA_MMU unsupported
+  //     memory larger than 4G`），**而且 librga 在那条路径上直接把进程打成 SIGSEGV**
+  //     （exit 139，不是返回错误码）—— 所以这里只用 fd 路径 `blit()` 做告警，见 §5.82 探针 C。
+  //   ⇒ `FfmpegCapture` 的「yuv420p→NV12」**必须**留在 CPU：实测那条路只要
+  //     **0.53 ms/帧**（源是解码器的 CPU 缓冲、目标是池块；慢的是**读** dma-buf 而不是写，
+  //     见 §5.82），交给硬件最多也就省这么多 → 不值得。
+  //   断言的作用是**翻红告警**：哪天驱动/固件把 RGA2E 的 dma-buf 映射修好了，这里会
+  //   FAIL 并提示去改 FfmpegCapture —— 那时才需要把本段改成像素 + 耗时断言。
+  FrameBuffer i420, nv12_stop;
+  if (i420.Allocate(1920, 1080, PixelFormat::FMT_YUV420P, 128) &&
+      nv12_stop.Allocate(1920, 1080, PixelFormat::FMT_NV12, 128) && i420.fd() >= 0 &&
+      nv12_stop.fd() >= 0)
+  {
+    // 源块随便铺个图案（本段不验像素，只验"被拒"）；目标先清零，便于确认没被写半截
+    std::memset(i420.data[0], 100, static_cast<size_t>(i420.stride[0]) * i420.height);
+    std::memset(i420.data[1], 128, static_cast<size_t>(i420.stride[1]) * (i420.height / 2));
+    std::memset(i420.data[2], 128, static_cast<size_t>(i420.stride[2]) * (i420.height / 2));
+    std::memset(nv12_stop.data[0], 0,
+                static_cast<size_t>(nv12_stop.stride[0]) * nv12_stop.height);
+    std::memset(nv12_stop.data[1], 0,
+                static_cast<size_t>(nv12_stop.stride[1]) * (nv12_stop.height / 2));
+
+    const plat::RgaImage i420_img(i420.fd(), 1920, 1080, i420.stride[0] /* 像素 */,
+                                  plat::RgaFormat::YUV420P);
+    const plat::RgaImage nv12_out(nv12_stop.fd(), 1920, 1080, nv12_stop.stride[0],
+                                  plat::RgaFormat::NV12);
+    const bool ok_420 = rga->blit(i420_img, plat::RgaRect(0, 0, 1920, 1080), nv12_out,
+                                  plat::RgaRect(0, 0, 1920, 1080));
+    std::printf("[probe] YUV420P → NV12 1920x1080 1:1 返回=%d（本板期望 0）\n",
+                static_cast<int>(ok_420));
+    std::printf("[probe]   err=%s\n", rga->last_error().c_str());
+    if (ok_420)
+    {
+      Check(false,
+            "★ 驱动现在**支持** YUV420P 了（此前一直 EIO）—— 请把 FfmpegCapture 的色转接到 "
+            "RGA，并把 T12 第 ⑦ 段改成像素 + 耗时断言（TESTLOG §5.82 有当时的矩阵与数字）");
+    }
+    else
+    {
+      Check(true,
+            "YUV420P 被驱动拒（三平面 → RGA2E core[4]，本板映射不了 dma-buf）—— 与 TESTLOG "
+            "§5.82 一致：mp4 路径的色转必须留 CPU");
+    }
+    i420.Release();
+    nv12_stop.Release();
+  }
+  else
+  {
+    Check(false, "YUV420P 用例的 dma-buf 分配失败（连\"被拒\"都验不了）");
+  }
+
 
   src.Release();
   mid.Release();

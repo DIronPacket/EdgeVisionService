@@ -38,6 +38,12 @@ private:
     int m_fps = 0;
     uint64_t m_bitrate = 0;
 
+    // 编码器实际使用的对齐步长（open() 里算一次，encode() 逐帧复用）
+    //   hor_stride = 宽按 128 对齐；ver_stride = 高按 **16** 对齐（1080 → 1088）。
+    //   两者决定 mpp_buffer_get 的尺寸和逐行拷贝的落点，必须与 prep:*_stride 一致。
+    int m_hor_stride = 0;
+    int m_ver_stride = 0;
+
     EncodeCallback m_cb;
     void*                m_user_arg = nullptr;
 

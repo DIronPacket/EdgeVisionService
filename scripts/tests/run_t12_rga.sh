@@ -99,7 +99,7 @@ else
     rc=$?
     echo "------------------"
     case "$rc" in
-      0) ok "5. 像素级探针全过（crop_to_origin / blit NV12→NV12 / blit NV12→RGB888 / 越界拒绝 / YUYV422→NV12 3 倍放大）" ;;
+      0) ok "5. 像素级探针全过（crop_to_origin / blit NV12→NV12 / blit NV12→RGB888 / 越界拒绝 / YUYV422→NV12 3 倍放大 / YUV420P 按预期被驱动拒）" ;;
       1) skip "5. 运行期 RGA 不可用（BUILD_RGA=OFF 或头库版本不匹配）" ;;
       *) bad "5. 像素级探针失败（rc=${rc}，见上面的 FAIL 行）" ;;
     esac

@@ -71,9 +71,10 @@ AI 的 letterbox 用一次 `blit`（`drect` 就是落笔框，边条由调用方
 | `blit` NV12→RGB888 整幅缩到 320×180 | 成功，Y=100 → (97,97,97) |
 | `blit` NV12→BGR888 | 成功（本板驱动支持；早期探针失败是自己 stride 传错） |
 | `blit` **YUYV422** 640×480 → NV12 1920×1080（色转 + 3 倍放大） | 成功，抽 4 点（含右下角）Y/UV 与源一致；**1.65 ms/帧**（同样的事 `sws_scale` ≈8 ms） |
+| `blit` **YUV420P(I420)** → NV12（源侧 1920×1080 池块） | **EIO**：任务被派到 `core[4]`(RGA2E)，dmesg `rga_mm_map_dma_buffer core[4] … ret[-5]`；源/目标任一侧是 420P 都一样，MPP DRM / dma-heap system / system-uncached 三种缓冲全试过（TESTLOG §5.82）。**绕开 dma-buf 用 CPU 指针（`wrapbuffer_virtualaddr`）也不行**：RGA2E 要物理地址，页在 4G 之上 → `RGA_MMU unsupported memory larger than 4G`，**且 librga 在这条路径上直接段错误**。T12 第 ⑦ 段把这条当**翻红告警**钉住 |
 | 越界矩形 | **拒绝**并给出 `参数越界（src… 取自 …，dst… 放进 …）` |
 
-## 5. 四个硬约束（改实现前必读）
+## 5. 六个硬约束（改实现前必读）
 
 1. **`RgaImage::stride` 永远是像素步长**：`wrapbuffer_fd` 的 `wstride/hstride` 也是像素，
    直接透传；但 `FrameBuffer::stride[0]` 对 3 字节格式记的是**字节**（`stride_w*3`），
@@ -88,6 +89,15 @@ AI 的 letterbox 用一次 `blit`（`drect` 就是落笔框，边条由调用方
 4. **本板不支持 RGA 填充 / 混合**：`imfill` / `imfillArray` / `imblend→NV12` /
    `imcvtcolor NV12↔RGBA` 全部 EIO（dma-buf 映射失败）。文本光栅化、半透明混合
    仍在 CPU（DESIGN_OSD §2.2），本模块只做搬运与色转。
+   ★ 根因（2026-12-07 查清）：这些操作与**三平面格式**一样只能跑在 **RGA2E(core 4)**
+   上，而 RGA2E 在本板映射不了 dma-buf（能导 dma-buf 的只有 RGA3 那 4 个 core，
+   且只吃半平面/打包格式）→ 报 `rga_mm_map_dma_buffer core[4] … ret[-5]`。
 5. **源只认 dma-buf fd**（`RgaImage.fd`），不认裸指针：`BindMemory()` 出来的视图
    `fd()==-1`，调用方要么放弃硬件路径、要么自己导出 fd（采集侧就是这么做的：
    `VIDIOC_EXPBUF` 把 V4L2 的 MMAP 缓冲导成 fd 再交给 `blit`）。
+6. **`RgaFormat::YUV420P` 在本板不可用**（2026-12-07 实测，见上表最后一行）：
+   平面格式绕不过 core 4。三种 dma-buf 都不行；**换成 CPU 指针（`wrapbuffer_virtualaddr`）同样不行**
+   （RGA2E 要物理地址，匿名页在 4G 之上；同一条路径 librga 还会**段错误**，不是返回错误码）。
+   所以「FFmpeg 软解出来的 yuv420p → NV12」**必须留 CPU**
+   （实测只要 **0.53 ms/帧**，见 TESTLOG §5.82），别再试着接硬件 —— 要提速就该
+   换 MPP 硬解（出口即 NV12，连色转都不存在）。T12 第 ⑦ 段是这条的翻红告警。

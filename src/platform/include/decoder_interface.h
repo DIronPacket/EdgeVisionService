@@ -40,6 +40,31 @@ public:
 
     virtual void close() = 0;
     virtual bool is_opened() const = 0;
+
+    // ---------------------------------------------------------------
+    // 可选能力（默认空实现：null / 软解后端不受影响）
+    // ---------------------------------------------------------------
+    /**
+     * @brief 预先喂参数集（**Annex-B 格式**，带起始码）：H264=SPS/PPS，H265=VPS/SPS/PPS
+     * @param data Annex-B 参数集字节
+     * @param len 长度
+     * @return true 收下了（会在下一包前先喂进解析器）
+     * @note 用途：mp4 切段 / 半路接入的源，首包不带 SPS/PPS。
+     *       参数集从哪来：EncodedPacketSource::extradata()。
+     */
+    virtual bool set_extradata(const uint8_t *data, size_t len)
+    {
+        (void)data;
+        (void)len;
+        return false;
+    }
+
+    /**
+     * @brief 该后端是否**要求**输入为 Annex-B（起始码）格式
+     * @note MPP 解析器只吃起始码 → true。采集侧据此决定要不要挂
+     *       h264_mp4toannexb / hevc_mp4toannexb（见 EncodedPacketSource::set_annexb_output）。
+     */
+    virtual bool needs_annexb() const { return false; }
 };
 
 std::unique_ptr<DecoderInterface> create_decoder();
