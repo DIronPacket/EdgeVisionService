@@ -263,7 +263,7 @@
 
 | 路 | 链路 | 采集源 | OSD 走哪段 |
 | --- | --- | --- | --- |
-| ch0 可见光 | `vi → ai → osd → push(ch0) → print` | `dev:/dev/video0` 1920×1080@30 | 命中 `channels["0"]` |
+| ch0 可见光 | `vi → ai → osd → push(ch0) → print` | `dev:/dev/video0`（相机出 640×480@30 YUYV，**软件放大**到 1920×1080 输出） | 命中 `channels["0"]` |
 | ch1 中波 | 同上（`push(ch1)`） | `file:2.mp4` 1920×1080@30（**模拟**） | `general` |
 | ch2 短波 | 同上（`push(ch2)`） | `file:2.mp4` 1920×1080@30（**模拟**） | `general` |
 
@@ -276,6 +276,13 @@
 - **接真实红外机芯**：只改该路 `vi.src`（内核已出设备 → `dev:/dev/videoN`；网口裸流 → `rtsp://…`），
   并同步该路 `vi` / `push` 的宽高与 fps（FFmpeg 路**不缩放**，配错就花屏）；PAL / HD-SDI / CameraLink
   需外置转换板（RK3588 无原生接口）。
+- **可见光帧率的天花板在相机本身**：`v4l2-ctl --list-formats-ext -d /dev/video0` 实测这块 UVC 相机
+  1080p 只有 **MJPG@30**，YUYV / NV12 的 1080p 只有 **5 fps**，**没有任何 60 fps 模式**。当前链路是
+  「640×480@30 YUYV 采集 → `sws_scale` **放大**到 1920×1080」，单链路 `vi0` 8.1~9.5 ms 里 ≈5.7 ms 是放大、
+  ≈2.45 ms 是 YUYV→NV12（探针 A（640×480 输出，`vi0=2.45 ms`）/ 探针 B 对照，见 TESTLOG §5.78）。
+  所以想提速/提画质只有三条路：**换 RGA 做缩放+转换**（≈1.5~2 ms）、**降输出分辨率**（整链 4.7 ms 仍 29.8 fps）、
+  **换 USB3 / MIPI 相机**；**调 FFmpeg 解码/转码参数没有用** —— 编码侧已在 MPP 硬件上（7.1 ms 里只剩编码前
+  整帧 memcpy 的 1~2 ms 可捞）。
 - 跑法（`make run-media` 固定用 `node.json`，所以要显式传路径）：
 
   ```bash
