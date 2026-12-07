@@ -253,15 +253,20 @@ S4 接 `draw_frame()` 时只用这一层，不要在 `module_osd.cpp` 里直接�
    判据要点：PiP 要求 `dst` 内部与 `src` **逐像素 0 差异**，而不是"有个框"。
 
 
-## 10. S5：PiP 的 RGA 两段式（2026-12-02）
+## 10. S5：PiP 的 RGA 两段式（2026-12-02；2026-12-07 起实现在 platform 层）
 **为什么必须两段**（S5 探针的结论，纠正了 S0 的理解）：`imcrop(src, dst, rect)` 里的 `rect`
 **只约束源**，图像永远落到 `dst` 的 `(0,0)`。S0 的探针把 `dst` 开成与 `src` 同尺寸，所以
 "落点 = 裁剪偏移"的假象成立。PiP 要 `src(sx,sy) → dst(dx,dy)`（两个不同偏移），只能用
 `improcess` 给独立的 `srect` / `drect`：
 
 ```
-帧(fd) ──imcrop(rect=src_rect)──▶ pip_buf(fd, stride 16 对齐) ──improcess(0,0 → dst)──▶ 帧(fd)
+帧(fd) ──crop_to_origin(srect=src_rect)──▶ pip_buf(fd, stride 16 对齐) ──blit(0,0 → drect)──▶ 帧(fd)
 ```
+
+★ **2026-12-07 起这两个原语属于 platform 层的 `rga` 子库**（`plat::RgaInterface`，
+`crop_to_origin()` / `blit()`，实现 `src/platform/rga/rockchip_rga.cpp`）；本节点不再 include
+任何 RGA 头，`osd_rga.{h,cpp}` 已删除。换芯片（海思 TDE 等）只换 platform 层实现，本节
+的门禁 / 计数 / 日志字段都不变 —— 详见 [../../platform/rga/README.md](../../platform/rga/README.md)。
 
 私有 `pip_buf_` 顺带解决"源与目标在同一帧内重叠"的自我覆盖（CPU 路径的 `pip_scratch_` 同一个作用）。
 
@@ -273,8 +278,8 @@ S4 接 `draw_frame()` 时只用这一层，不要在 `module_osd.cpp` 里直接�
 | `kPipBufStrideAlign` | `16` | 中转缓冲 `stride == w`（68）时 `imcrop` 失败；补到 80（逻辑宽仍报 68）成功且逐像素一致 |
 
 **走 CPU 的全部门禁**（`draw_pip()`，任一条不满足就直接 CPU）：
-`engine.rga_pip=false` · `fb.fd() < 0`（堆模式构建 / `BindMemory` 视图）· `rga_.ready()==false`
-（没编 RGA 或 `imcheckHeader()` 版本不匹配）· 框宽 `< 68` · 目标框没有整体落在帧内
+`engine.rga_pip=false` · `fb.fd() < 0`（堆模式构建 / `BindMemory` 视图）· `rga_->ready()==false`
+（platform 的 `rga` 子库没启用后端，或 `imcheckHeader()` 版本不匹配）· 框宽 `< 68` · 目标框没有整体落在帧内
 （RGA 不做裁剪）· `pip_buf_` 分配失败。**两段式**任一失败 → `fallback++` + 告警一次
 （带 `last_error()`）→ 本帧落回 CPU，视频不断流。
 

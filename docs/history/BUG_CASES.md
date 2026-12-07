@@ -59,6 +59,7 @@
 | B44 | `config/ai.json` 写 `target_fps=8`，实跑只有 **7.5 fps**：`[ai] run=150 / 20 s`，文档里却当成"做到了 8 fps" | 抽帧判据是 `now - last_submit >= 0.9*interval` + `last = now`：我们只能在**帧到达时**判断，提交时刻被帧栅格（30 fps → 33.3 ms）量化成 133 ms，每拍把"这次晚了多少"丢掉 → 稳态 7.5 fps；10% 容差只是把 7.0 抬到 7.5，抬不回 8.0 | 工作树（2026-12-06，`AiNode::ShouldSubmit` deadline 累加：`next_due += interval`，落后 >1 间隔时重新对齐不补跑；`test_ai` D7/D8 把 160 vs 150 变成断言；README §6.4 / TESTLOG §5.71） | §2.44 |
 | B45 | `make test` 一直是红的，且**只跑到第 4 个脚本就停**：T3 `elements.size()==3` 断言过时 → `set -e` 让 T5~T11 全部没执行（T5 另有 `test_builder` target 缺失） | 断言与配置形状耦合（`config/osd.json` 加 `ai` 元素后变 4），且 `set -e` + 字母序 glob 把"第一个失败"变成"唯一可见的失败" | 工作树（2026-12-07，`t3_node_json.cpp` 期望值 4 + 元素类型断言；`BUILD_LEGACY_TEST` 开关；见 §2.45） | §2.45 |
 | B46 | 换机器后 ch1~ch3 **静默不出图**（进程正常退出 0、内存配平、其余三路正常），`config/ai.json` 的模型也读不到 | 配置把本机绝对路径（`/mnt/nvme/.../build/file/test1~3.mp4`、`.../install/.../yolov8n_rk3588.rknn`）焊死；`build/` 不入库 + `open` 失败只 `break` 掉该链路、无汇总 | 工作树（2026-12-07，`NodeConfigManager::ResolveAssetPath()` 按配置目录解析相对路径；ch1~3 改 `file:2.mp4` + 1080p30；见 §2.46） | §2.46 |
+| B47 | 新建 platform 子库后 `make` 在**链接期**炸掉：`out/lib/librga.so: undefined reference to imcrop / improcess / wrapbuffer_fd_t / imcheckHeader`（明明是我们自己的产物，却缺厂商符号） | 子库 target 取名 `rga`，产物 `out/lib/librga.so` 与厂商 `librga.so` **同 soname**；厂商库是 `DT_NEEDED librga.so` 的唯一提供者，链接器按 `-L out/lib` 先命中**我们自己的**那份 → 符号当然找不到。改名 `rga_api`（`librga_api.so`）后还要**删掉残留的旧 `out/lib/librga.so`**，否则第二轮仍报同一串错（增量构建不会替你删改名前的产物） | 工作树（2026-12-07，target 改 `rga_api`；`run_t12_rga.sh` 断言 2 把 SONAME 钉死；见 §2.47） | §2.47 |
 
 
 
@@ -2285,3 +2286,66 @@ E 段 9 条"vi 与素材实测一致"真的在跑，见 B46）、T5 `passes=65 f
 静默停掉 8 个验收脚本，我以为 CI 红是在提醒我那条老断言，其实整个回归已经空转。
 修法有两层：断言跟上配置（并把元素类型也断言死），以及给'历史调试 target'一个显式开关
 （默认 OFF、脚本里 ON），别让它成为构建图里的隐形地雷。」
+
+## 2.47 B47 · 自研库与厂商库同名：一条 `undefined reference` 把"库名"变成链接期暗坑（2026-12-07）
+
+**现象**
+
+把 RGA 收进 platform 层时新建了子库 `src/platform/rga/`，target 顺手取名 `rga`。
+`make` 在 `[ 67%] Linked librga.so` **成功**之后，链接**可执行文件**时全线失败：
+
+```
+/usr/bin/ld: out/lib/librga.so: undefined reference to `imcrop(rga_buffer_t, rga_buffer_t, im_rect, int, int*)'
+/usr/bin/ld: out/lib/librga.so: undefined reference to `imcheckHeader(unsigned int)'
+/usr/bin/ld: out/lib/librga.so: undefined reference to `imStrError_t'
+/usr/bin/ld: out/lib/librga.so: undefined reference to `wrapbuffer_fd_t'
+/usr/bin/ld: out/lib/librga.so: undefined reference to `improcess(...)'
+collect2: error: ld returned 1 exit status   ← evs_media / test_ai / test_osd / test_builder 全挂
+```
+
+读法很反直觉：**报错的对象是我们自己的库**，缺的是**厂商库**的符号 ——
+说明链接器根本没用上 `install/rk3588/lib/librga.so`。
+
+**根因原理（到链接器行为）**
+
+1. 厂商库的文件名就是 `librga.so`，其 `SONAME` 也是 `librga.so`；我们的 target 叫 `rga`，
+   CMake 产出 `out/lib/librga.so`，`SONAME` 同样是 `librga.so`。**两个不同的库共享同一个 soname**。
+2. `rga_api`（当时叫 `rga`）用 `target_link_libraries(... PRIVATE ${RGA_LIBRARIES})` 链厂商库，
+   于是它的 `DT_NEEDED` 记的是**soname 字符串** `librga.so`（不是绝对路径）。
+3. 链接 `evs_media` 时，链接器要解析这个 `DT_NEEDED`，按 `-L` 顺序找 `librga.so` ——
+   `out/lib` 在搜索路径里且**排在前面**（自研库都产出到那儿），于是命中的是**我们自己那份**
+   （它当然不定义 `imcrop`）→ 一串 `undefined reference`。
+4. 更阴的是**改名之后还会再挂一次**：旧产物 `out/lib/librga.so` 留在构建目录里
+   （增量构建不会删除"改名前的产物"），`DT_NEEDED librga.so` 仍旧解析到它。
+   第二次构建我把 target 改成 `rga_api`，报错**一模一样**，直到 `rm -f out/lib/librga.so` 才通。
+
+**解决措施**
+
+| 层次 | 做法 |
+| --- | --- |
+| 命名规则 | 自研库统一 `<模块>_api`（`comm_api` / `osd_api` / `frame_pool_api` / `pipeline_api` 本来就这条约定）；本次 `rga_api` → `librga_api.so`。**不要用被封装厂商库的名字** |
+| 显式断言 | 新增 `scripts/tests/run_t12_rga.sh` 断言 2：`readelf -d librga_api.so` 里 `SONAME` 必须是 `librga_api.so` —— 下次谁改回去，测试立刻红 |
+| 构建卫生 | 改库名 / 改 target 名之后**删掉旧产物**（`rm -f out/lib/<旧名>.so`）；判断方法是 `objdump -p` 看 `NEEDED` / `SONAME`，别靠猜 |
+| 文档 | `src/platform/rga/CMakeLists.txt` 与 `README.md` §3 都写了这条（含"叫 rga 会怎样"） |
+
+**验证**：改 `rga_api` + 删残留后 `make` **RC=0**；`libpipeline_api.so` 的 `DT_NEEDED` 同时出现
+`librga_api.so`（我们）与 `librga.so`（厂商，由 `rga_api` 自己带），二者互不干扰；
+`evs_comm` / `evs_upgrade` 均无 librga（T12 断言 4）。
+
+**为什么值得进档案**
+
+* 这不是"名字不好看"，而是**同名即共享 soname** 这一链接期事实：报错指向自己的库、
+  缺的是别人的符号，第一反应容易去查 CMake 的 `find_package`/路径，白花时间。
+* 同一类错误在本仓库已出现过两次（MPP 被 `common_api` 带进 comm / freetype 被带进 upgrade，
+  见 B20/B30）：**"库边界"问题只信 `readelf`/`ldd` 的实测输出，不信 CMakeLists 写得对不对**。
+  本次把它变成 T12 的可执行断言。
+
+**面试怎么讲**
+
+一句话 ——「**自研库不要和第三方库同名**：`librga.so` 是厂商的 soname，我的 `librga.so` 一产出就把
+`DT_NEEDED` 的解析目标抢走了，于是链接器在我自己的库里找厂商符号，报一堆 `undefined reference`。
+定性靠两条命令：`objdump -p` 看 `SONAME`/`NEEDED`，`readelf -d` 看谁依赖谁。改法是把自研库统一叫
+`*_api`，删掉残留旧产物，并把 SONAME 写进验收脚本当断言 —— 这类"依赖闭包"问题，
+文档写得再清楚也不如一条测试，因为它只在链接期暴露。」
+
+---

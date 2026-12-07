@@ -9,7 +9,7 @@
 // 所以全进程只有 1 个 context + 1 个推理线程，各通道共享它、只按通道号区分结果。
 //
 // 为什么要 pimpl：`rknn_api.h` 全工程只能出现在 ai_engine.cpp 这一个编译单元里
-// （与 osd_rga.cpp 关 im2d 是同一个理由）。本头文件**不出现任何 rknn_* 类型**。
+// （与 platform/rga 的 rockchip_rga.cpp 关住 im2d 是同一个理由）。本头文件**不出现任何 rknn_* 类型**。
 //
 // 阶段（DESIGN_AI §7）：
 //   P1：init/deinit 真做（装载模型 + 查 SDK 版本）；submit() 恒 false。

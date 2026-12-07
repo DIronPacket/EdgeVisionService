@@ -1,17 +1,18 @@
 # src/platform/include —— 平台层抽象接口（上层唯一可见的契约）
 
-> 这四个头是**上下层之间的合同**：`module_*` 节点只 include 它们，实现方（`capture/` `decoder/`
-> `encoder/`）负责兑现。改这里等于改合同 —— 所有实现与所有使用者都要跟着改。
+> 这些头是**上下层之间的合同**：`module_*` 节点只 include 它们，实现方（`capture/` `decoder/`
+> `encoder/` `rga/`）负责兑现。改这里等于改合同 —— 所有实现与所有使用者都要跟着改。
 > 目录与开关见 [../README.md](../README.md)。
 
-## 1. 四个接口
+## 1. 五个接口
 
 | 头文件 | 接口 | 关键方法 | 实现方 |
 | --- | --- | --- | --- |
 | `capture_interface.h` | `CaptureInterface` | `open(src)` / `read_frame(FrameBuffer*)` / `set_output_size(w,h)` / `close()` / `is_opened()` | `FfmpegCapture`、`V4l2Capture` |
 | `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()` | `MppDecoder`（rk3588）/ FFmpeg 解码器（x86） |
 | `encoder_interface.h` | `EncoderInterface` + `CodingType` + `EncodeCallback` | `open(w,h,codec,fps,bitrate_kbps)` / `encode(FrameBuffer*)` / `set_encode_callback()` | `MppEncoder`（rk3588） |
-| `processor_interface.h` | `ProcessorInterface` | `process(src,dst)` | **暂无实现类**（图像处理走 `common/preprocess`） |
+| `rga_interface.h` | `plat::RgaInterface` + `RgaImage` / `RgaRect` + `CreateRga()` | `ready()` / `backend()` / `last_error()` / `blit(src,srect,dst,drect)` / `crop_to_origin(src,srect,dst)` | `RockchipRga`（rk3588，`rga/rockchip_rga.cpp`）/ `NullRga`（`rga/null_rga.cpp`） |
+| `processor_interface.h` | `ProcessorInterface` | `process(src,dst)` | **暂无实现类**（图像处理走 `common/preprocess`；硬件 2D 走 `rga_interface.h`） |
 
 两个回调类型的签名（C 风格函数指针，不用 `std::function`）：
 
@@ -42,7 +43,12 @@ using DecodeFrameCallback  = void(*)(const FrameBuffer&, void* user_arg);
 
 ## 4. 已知限制
 
-1. `processor_interface.h` 是**孤儿接口**：没有实现类，也没有工厂。别以为调它能做 RGA 加速。
+1. `processor_interface.h` 是**孤儿接口**：没有实现类，也没有工厂。别以为调它能做 RGA 加速 ——
+   硬件 2D 现在走 `rga_interface.h`（`plat::RgaInterface`）。
+   为什么没直接复用它：`process(const FrameBuffer&, FrameBuffer&)` 只够表达"整幅进整幅出"，
+   而 PiP 要"源矩形 → 目标矩形"、AI 要"整幅 → 落笔矩形（letterbox）"，都得有矩形与偏移；
+   硬塞进去要么加一堆重载，要么把 `FrameBuffer` 的 stride 语义（3 字节格式是字节）带进接口。
+   将来若真要合并，正确做法是把 `ProcessorInterface` 改成 `RgaInterface` 的别名，**不是**再写一份。
 2. `decoder_interface.h` 声明了工厂 `create_decoder()`，但**没有任何 .cpp 实现它**
    （`grep -rn create_decoder src/` 只命中头文件）—— 目前想用解码器必须自己
    `new MppDecoder` / `new FfmpegDecoder`。工厂是待补的口子，不是已通的路。

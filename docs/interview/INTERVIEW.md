@@ -2449,3 +2449,66 @@ make: *** [Makefile:344: test] Error 1
 所以"改 FFmpeg 转码参数"是打错靶子：采集路连解码都没有，编码早就在 MPP 硬件上。真正能动的只有采集侧：
 换成 RGA 做缩放+转换（省 6 ms）、或承认相机上限换硬件。**顺带一个教训：配置里写了 5 段 `dev:W:H:格式:FPS`，
 不代表采集真的按它协商** —— 得看 `VIDIOC_S_FMT` 附近代码，这里就是硬写 YUYV，第三段只当标签用。
+
+### 4.58 「RGA 海思和 RK 各不相同」——怎么把散在两个节点里的硬件调用收敛成一个平台模块（2026-12-07）
+
+**现象**
+
+用户提了一个架构问题，不是 bug：「RGA 涉及硬件版本，比如海思、RK 是不一样的，需要整理成一个通用模块，
+而不是哪里需要就在哪里用，放到 platform 适配层」。当时的事实是：
+
+* `module_osd/osd_rga.{h,cpp}`（PiP 两段式：`imcrop` → 中转缓冲 → `improcess`）；
+* `module_ai/ai_preprocess.{h,cpp}`（NV12 dma-buf → RGB888 dma-buf 的缩放 + 色转）。
+
+两份都是 pimpl，都把 `rockchip/im2d.h` 关在自己的 `.cpp` 里 —— 手法对，但**内容是重复的**：
+`imcheckHeader()` 头库版本自检、`IM_STATUS` → 字符串的 switch、参数闸门（偶数/越界/步长）、
+`wrapbuffer_fd` 的 `wstride` 是像素不是字节这条坑的注释，各写一份。换一家芯片（海思 TDE、
+旧 RGA2）要改两个节点；节点里还都写着 `#ifdef EVS_ENABLE_RGA`，等于**节点绑死了后端**。
+
+**根因原理**
+
+1. **抽象边界选错了一层**：把"硬件 2D 能力"当成节点的**实现细节**，而不是平台的**契约**。
+   于是每加一个使用者就复制一份封装 —— 封装的成本（自检、错误映射、参数校验）随之复制。
+2. **接口形状取决于调用方的最小公倍数**，而不是某一家的 API。两个调用方的真实需求只有两条：
+   「把 A 的某个矩形（可缩放/转格式）落到 B 的某个矩形」和「把 A 的某个矩形 1:1 裁到 B 的原点」。
+   用这两条正好覆盖：PiP 第一段（`crop_to_origin`）、PiP 第二段与 AI letterbox（`blit`，一个带目标偏移、
+   一个带缩放 + 色转）。**原语越少，每个平台越容易实现**（这是抽象层的成本模型）。
+3. **"平台差异"要在编译期二选一，而不是在运行期到处 `#ifdef`**：`CMakeLists` 按
+   `TARGET_PLATFORM` + 开关选一份 TU（`rockchip_rga.cpp` / `null_rga.cpp`），
+   两份各自提供工厂 `plat::CreateRga()` —— 节点代码里一个宏都不用写；
+   没有硬件时 `ready()==false`，节点走它本来就有的 CPU 回退路径，行为与"构建里没启用 RGA"完全一致。
+4. **依赖边界是链接期事实**：新子库 `rga_api` 由 `pipeline_api` **PRIVATE** 链接，
+   **不挂进 `platform_api`**（INTERFACE 库）—— 否则 `evs_comm` / `evs_upgrade` 也会
+   `DT_NEEDED librga.so`（B20/B30 两次教训的同一条纪律）。
+
+**解决措施**
+
+1. 新增 `src/platform/include/rga_interface.h`：`plat::RgaInterface`（`ready`/`backend`/`last_error` +
+   `blit` + `crop_to_origin`），入参用自有的 `RgaImage{fd,w,h,stride,fmt}` / `RgaRect`，
+   **`stride` 语义钉死为像素**（3 字节格式的字节→像素换算只保留在调用方一处）。
+2. 新增 `src/platform/rga/`：`rockchip_rga.cpp`（唯一 `#include "rockchip/im2d.h"` 的 TU，
+   `imcrop` / `improcess` + 参数闸门 + 状态码翻译）、`null_rga.cpp`（空后端）、
+   `CMakeLists.txt`（二选一编译）。删掉两个节点里的私有封装，节点只留
+   `std::unique_ptr<plat::RgaInterface>` + 一次 `CreateRga()`。
+3. 新增 `scripts/tests/run_t12_rga.sh`：**静态**查 SONAME 与 `DT_NEEDED` 边界，
+   **动态**做像素级四例（`crop_to_origin` 8192/8192 一致、`blit` 框内=源且框外未写、
+   `blit` NV12→RGB888 灰值对得上、越界被拒且有可读错误串）。`make test` 自动纳入。
+4. **顺带修一个链接期坑（B47）**：子库 target 一开始叫 `rga`，产物 `out/lib/librga.so`
+   与厂商 `librga.so` 同 soname → `DT_NEEDED librga.so` 被解析到自己身上，
+   链接可执行文件时报一堆 `undefined reference to imcrop/improcess`。改 `rga_api`
+   **并删掉残留旧产物**才通；SONAME 已进 T12 断言。
+
+**面试怎么讲**
+
+一句话 ——「**平台差异不是靠 `#ifdef` 打败的，是靠"接口放平台层、实现按平台二选一编译"**」。
+我会先问：这两个调用方到底需要什么能力？答案是两个原语（任意矩形→任意矩形、1:1 裁到原点），
+于是接口只留这两个方法，入参是自己的 POD（`RgaImage`/`RgaRect`），厂商头一个字节都不出现在头文件里。
+然后实现按平台分文件：RK 是 `rockchip_rga.cpp`（`imcrop`/`improcess`），海思将来加 `hisi_rga.cpp`，
+再加一个 `null_rga.cpp` 兜底（`ready()==false`，节点走原本的 CPU 回退）——**节点代码零改动**。
+依赖上还有个容易翻车的点：新库只能 `PRIVATE` 链给真正用的那个库，
+不能让 INTERFACE 库（`platform_api`）带出去，否则不画图的 comm/upgrade 进程也会加载硬件库；
+这条我写成了测试断言（`readelf -d`），因为它只在链接期暴露。
+顺带踩到一个经典坑：自研库不能和厂商库同名 —— soname 撞了之后链接器会在"我的库"里找厂商符号，
+报错看起来像自己缺符号，其实是被自己的产物挡住了。**这类问题只信 `objdump -p` / `readelf -d` 的输出。**」
+
+---

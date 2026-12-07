@@ -16,6 +16,8 @@ option(BUILD_ENCODER_MODULE "Build platform 编码模块" ON)
 # 历史坑：旧 build/ 的 CMakeCache.txt 里手工设过 BUILD_RTSP_MODULE=ON，
 # 把这个问题掩盖了很久；换构建目录（如 out/）必现。详见 docs/history/TESTLOG.md §5.18。
 option(BUILD_RTSP_MODULE "Build platform 推流模块（ZLMediaKit）" ON)
+# 硬件 2D 加速子库 `rga` 的开关在根 CMakeLists（BUILD_RGA）——这里不重复 option()，
+# 重复声明会让"新建构建目录时的默认值"看起来有两个源头。
 
 # ========== 采集模块：直接 add_subdirectory(capture)，不再套source层 ==========
 if(BUILD_SOURCE_MODULE)
@@ -40,3 +42,16 @@ if(BUILD_RTSP_MODULE)
     add_subdirectory(rtsp)
     target_link_libraries(platform_api INTERFACE rtsp)
 endif()
+
+# ============================================================
+# 硬件 2D 加速（`rga` 子库）
+#   ★ **故意不挂进 platform_api**：platform_api 是 INTERFACE 库，挂进来就等于
+#     所有链 platform_api 的进程（evs_comm / evs_upgrade …）都 DT_NEEDED
+#     librga.so —— 与 frame_pool_api 拆库、FFmpeg/RKNN 走 PRIVATE 是同一条纪律
+#     （HANDOFF §2.5 第 8 条，scripts/tests/run_t8_deps.sh 会检查）。
+#   真正需要它的只有 pipeline_api（OSD 的 PiP + AI 的预处理），由
+#   src/pipeline/CMakeLists.txt 自己 PRIVATE 链接。
+#   ★ 无条件 add_subdirectory：BUILD_RGA=OFF 时子库内部编 null_rga.cpp
+#     （ready()==false），target 一定存在 —— 这样链接语句与节点代码都不用加条件。
+# ============================================================
+add_subdirectory(rga)

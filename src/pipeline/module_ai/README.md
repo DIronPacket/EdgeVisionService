@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | `module_ai.{h,cpp}` | `AiNode`：四个生命周期 + `run()`（抽帧 → 提交 → 挂槽位）+ 配置解析校验 | 主链**只做时间戳比较 + 提交 + 挂槽位**（`ai0` 段实测 4~26 μs）；画框/上报在 P3 |
 | `ai_engine.{h,cpp}` | `AiEngine` 进程级单例：`rknn_context` + **推理线程** + 每路最新结果；内部 `RGA → inputs_set → run → outputs_get → 解码` | **全工程唯一** `#include <rknn_api.h>` 的 TU；头里不出现任何 `rknn_*` 类型（pimpl） |
-| `ai_preprocess.{h,cpp}` | RGA：`fd(NV12) → fd(RGB888)`（缩放进 RGA，省 8–15 ms CPU），支持 letterbox 落笔矩形 | pimpl 关住 `im2d.h`；`EVS_ENABLE_RGA` 未定义时一律返回 false |
+| （硬件 2D） | **已移出本目录**：NV12→RGB888 的缩放/色转在 `src/platform/rga/`（`plat::RgaInterface::blit`），OSD 的 PiP 共用同一份实现 | 本目录不再 include 任何 RGA 头；换芯片只换 platform 层实现，见 [rga/README.md](../../platform/rga/README.md) |
 | `ai_postprocess.{h,cpp}` | `DecodeYolov8()`（sum 快速筛 + 类别取最大 + DFL 4×16 + 反 letterbox）+ `FilterAndNms()` | 纯 C++14、不依赖 RKNN/RGA/池子，可独立单测 |
 | `ai_types.h` | `DetBox` / `AiResult` / `AiRequest` / `AiFrameRef` / `AiConfig` 等纯数据 | 不依赖 RKNN / json / 内存池 |
 
@@ -77,7 +77,7 @@ P4 的 `run_t11_ai.sh` 会像 T9 那样直接调它做断言。
 | 输入 dma-buf 预填 letterbox 边条（114）+ `SYNC_TO_DEVICE` | ✅ P2 | RGA 不填边条（§8 坑 4），只覆盖中间那块 |
 | 推理线程 + 深度 1 覆盖式队列（`submit` 真的投递了） | ✅ P2 | 旧请求被覆盖时立刻归还池块并计入 `dropped` |
 | 池块的跨线程归还（`AiFrameRef` 回调） | ✅ P2 | RGA 一结束就还，**不跨 NPU 持有**（§5.4） |
-| `ai_preprocess`：NV12→RGB888 + 落笔矩形 + `IM_SYNC` | ✅ P2 | 实测 1.59–1.79 ms（1080p→640） |
+| RGA 预处理（NV12→RGB888 + 落笔矩形 + `IM_SYNC`） | ✅ P2 | 实测 1.59–1.79 ms（1080p→640）；2026-12-07 起实现在 `src/platform/rga/`（`blit`），本目录只剩调用 |
 | `DecodeYolov8`：sum 快速筛 → 类别取最大 → DFL 4×16 → 反 letterbox | ✅ P2 | bus.jpg 实测 4 person + 1 bus |
 | `NodeProfiler` 接进 `run()`（`ai0` 段） | ✅ P2 | 实测 4~26 μs/帧 |
 | 挂 `"ai"` 槽位（`set_ptr<AiResult*>`） | ✅ P2 | 每帧覆盖；`MemMeta` 负责析构 |
@@ -285,7 +285,8 @@ LD_LIBRARY_PATH=/tmp/evs-ai-build/lib:install/rk3588/lib timeout -s INT 120 \
 3. **crash 隔离已做三层（见 §6.2），但不含 SEGV**：`SIGSEGV` / `abort` 属进程级，
    同进程内无法隔离，靠 `crash_handler` + 重启兜底。
 4. `imquantize` / `rga_buffer_t.nn` **不能用**（RK3588 只有 RGA3）：int8 的 `-128` 偏移只能由
-   `rknn_inputs_set(UINT8)`（实测 0.22~0.63 ms/次）承担，别在 `ai_preprocess.cpp` 里加这条路。
+   `rknn_inputs_set(UINT8)`（实测 0.22~0.63 ms/次）承担，别在 platform 的 RGA 后端里加这条路
+   （`src/platform/rga/rockchip_rga.cpp` 只做 blit 两个原语）。
 5. **RGA 分核不做**（P2 实测）：`imconfig` 是线程级，但强制单核把 4 线程吞吐从 5873 job/s
    砍到 653（9×），默认调度已经是双核并行（详见 DESIGN_AI §5.6 R2 与 TESTLOG §5.67）。
 6. **模型是社区转换版**（Qengineering，v2.3.0 导出）：上线前应用自己的 x86 + toolkit2 重转一次

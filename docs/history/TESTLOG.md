@@ -3744,6 +3744,53 @@ for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
 **未做**：未改代码（探针只改 `/tmp` 下的宽高配置），故未重编 / 未重跑 `make test`；RGA 替 `sws_scale`
 的实际收益未实测（1.5~2 ms 是 RGA 1080p 缩放的既有实测量级，见 TESTLOG §5.64 的 vpss 项）。
 
+### 5.79 L2 · RGA 收敛成 platform 层子库 `rga_api`：像素级验收 + 依赖边界断言（2026-12-07）
+
+**判级 L-C**（改依赖闭包与构建方式：新增 `rga_api` 子库、`pipeline_api` 新增 PRIVATE 依赖、
+删除两个节点的私有 pimpl、开关 `BUILD_RGA_OSD` → `BUILD_RGA`）。
+
+**改了什么**（细节见 WORKLOG 2026-12-07 第二条）
+`src/platform/{include/rga_interface.h, rga/{rockchip_rga.cpp,null_rga.cpp,CMakeLists.txt,README.md}}` 新增；
+`module_osd/osd_rga.{h,cpp}`、`module_ai/ai_preprocess.{h,cpp}` 删除；`OsdNode` / `AiEngine` 改调
+`plat::RgaInterface`（`crop_to_origin` + `blit` / `blit`）。
+
+**新增验收 `scripts/tests/run_t12_rga.sh`（`make test` 自动纳入，源码 `scripts/tests/t12_rga.cpp`）**
+
+| # | 断言 | 结果 |
+| --- | --- | --- |
+| 1 | `out/lib/librga_api.so` 存在 | PASS |
+| 2 | `SONAME = librga_api.so`（未与厂商 `librga.so` 撞名，B47 回归守卫） | PASS |
+| 3 | `libpipeline_api.so` **DT_NEEDED `librga_api`** | PASS |
+| 4 | `evs_comm` / `evs_upgrade` **无 librga**（§2.5-8 边界） | PASS ×2 |
+| 5 | 像素级探针（下面四例） | PASS |
+| 6 | 汇总 `PASS=6 FAIL=0 SKIP=0` | PASS |
+
+**像素级探针**（`test_rga`，MPP DRM 帧 + `plat::CreateRga()`；`rga_api version 1.9.1_[4]`）
+
+| 用例 | 结果 |
+| --- | --- |
+| `ready()==true` / `backend()=="rga"` | PASS |
+| `crop_to_origin`：640×360 NV12 裁 (64,64,128,64) → 128×64 | PASS，**8192/8192** 像素与源一致 |
+| `blit` NV12→NV12 贴到 256,192 | PASS，框内 = 源（Y=100）、**框外 (0,0) 未被写** |
+| `blit` NV12→RGB888 整幅缩到 320×180 | PASS，中心像素 **(97,97,97)**（Y=100 → 灰，三通道相等） |
+| `blit` NV12→BGR888 同参数 | PASS（信息性；早期失败是本探针 stride 传错，见下） |
+| 越界矩形（128×64 放到 64,32 的 128×64 里） | PASS（**拒绝**：`blit: 参数越界（src(0,0 640x360) 取自 640x360，dst(64,32 128x64) 放进 128x64）`） |
+
+★ 探针第一版把 3 字节格式的 `FrameBuffer::stride[0]`（**字节**）当像素传 → `RGA_BLIT fail: Invalid argument`；
+`/3` 之后全过 —— 与 DESIGN_AI §8 坑 9 同一条，已在 `rga/README.md` §5-1 与探针注释里钉死。
+
+**构建 / 回归**
+
+| 项 | 结果 |
+| --- | --- |
+| `make` | **RC=0 / 0 warning**（`-- rga: Rockchip RGA (im2d) 后端已启用 —— install/rk3588/lib/librga.so`） |
+| `make test` | **RC=0**：T12 6/6、T8 **20/20**（库边界未破）、T9 ALL PASS、T11 115 PASS、T3 116、T5 65 |
+| 三路冒烟（`config/node.3ch.json`，24 s） | `建成 3 条, 失败 0 条`；三路 `预处理后端: rga`；`[ai] … dropped=0 rga_fail=0 run_fail=0`（`run=80`）；fps **29.5~30.8**；`FreeMem: 释放 50 块 / 150 个槽位`；进程正常退出，`pgrep evs_media` 无残留 |
+| PiP 硬件路径（`/tmp/pipcfg`，pip 元素 `enable=true`） | `[OsdNode] PiP 后端: rga（engine.rga_pip=true）`，全程 **0 条**"两段式失败"告警，30 fps 不掉 |
+
+**未做**：`YUV420P` 输入用例未进探针（当前无调用方）；`hisi_rga.cpp` 只是预留（无硬件）；
+PiP 的像素级校验仍依赖 T9 L 段的 CPU/RGA 对比（本次只加了"无失败告警"这一层证据）。
+
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

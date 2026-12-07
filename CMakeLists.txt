@@ -38,12 +38,23 @@ endif()
 # 需要矢量字：cmake -DBUILD_FREETYPE_OSD=ON（make CMAKE_FLAGS="-DBUILD_FREETYPE_OSD=ON"）
 option(BUILD_FREETYPE_OSD "Build OSD text overlay with FreeType (requires freetype headers/libs)" OFF)
 
-# ========== OSD 节点是否用 RGA 做硬件合成（rk3588 only） ==========
-# RGA 只承担"一次搬运 ≥ 几十 KB"的活：PiP 拷贝（imcrop+imcopy）、不透明矩形批量
-# 填充（imrectangleArray）。文本字形光栅化、半透明混合仍在 CPU —— 每次 RGA 调用有
-# 20~60 us 的 ioctl 往返成本，逐像素/逐字符丢给 RGA 反而更慢（见 DESIGN_OSD.md）。
-# 关闭（或非 rk3588）时走纯 CPU 路径，同一份节点代码，宏 EVS_ENABLE_RGA 切换。
-option(BUILD_RGA_OSD "Use Rockchip RGA for OSD composition (rk3588 only)" ON)
+# ========== 硬件 2D 加速后端（rk3588 的 RGA3；平台层 `rga` 子库） ==========
+# 2026-12-07 起 RGA 不再属于某一个节点：`src/platform/rga/` 是平台层的通用模块，
+#   OSD 的 PiP 搬移（crop_to_origin + blit）与 AI 的 NV12→RGB888（blit）共用它 ——
+#   以前是 module_osd/osd_rga.cpp 与 module_ai/ai_preprocess.cpp 各封一份 pimpl。
+#   换一家芯片（海思 TDE / 旧 RGA2）只需加一份 xxx_rga.cpp，节点代码不动。
+# 它只承担"一次搬运 ≥ 几十 KB"的活：文本字形光栅化、半透明混合仍在 CPU
+#   （每次 RGA 调用有 20~60 us 的 ioctl 往返，逐像素丢给 RGA 反而更慢，见 DESIGN_OSD.md）。
+# 关闭（或非 rk3588）时 `rga` 子库编空实现（ready()==false），节点走各自的 CPU 回退，
+#   节点代码里一句 #ifdef 都不用写。
+# 回滚一条命令：cmake -DBUILD_RGA=OFF（或干脆让 rga_pip=false / 关 AI）。
+option(BUILD_RGA "Use hardware 2D acceleration (Rockchip RGA) as platform rga backend" ON)
+# 兼容旧名：老构建目录 / 脚本里的 -DBUILD_RGA_OSD=OFF 仍然生效（等价于 BUILD_RGA=OFF）
+option(BUILD_RGA_OSD "（兼容名，已由 BUILD_RGA 取代；只认 OFF 语义）" ON)
+if(NOT BUILD_RGA_OSD)
+    set(BUILD_RGA OFF)
+    message(STATUS "BUILD_RGA_OSD=OFF（兼容名）→ BUILD_RGA 强制关闭")
+endif()
 
 # ========== AI 检测节点是否链 RKNN（rk3588 only，默认 OFF） ==========
 # OFF（默认）= 不 find_package(RKNN)、不链 librknnrt、不定义 EVS_ENABLE_RKNN：

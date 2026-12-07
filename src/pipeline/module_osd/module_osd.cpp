@@ -27,6 +27,25 @@ namespace
   // 仍然没有，才判定"上游没接 AiNode / 接在 osd 之后"并告警一次。
   const unsigned long kAiMissWarnFrames = 60;
 
+  // FrameBuffer → plat::RgaImage（平台层硬件 2D 的入参描述）。
+  // ★ stride 语义换算：FrameBuffer::stride[0] 对 NV12/YUV420P 是**像素**步长，
+  //   对 BGR888 是**字节**步长（stride_w*3，见 frame_buffer.h）；而
+  //   plat::RgaImage::stride 一律是像素，所以三字节格式要除 3 再传。
+  plat::RgaImage RgaImageOf(const FrameBuffer &fb)
+  {
+    plat::RgaFormat fmt = plat::RgaFormat::UNKNOWN;
+    switch (fb.fmt)
+    {
+    case PixelFormat::FMT_NV12: fmt = plat::RgaFormat::NV12; break;
+    case PixelFormat::FMT_YUV420P: fmt = plat::RgaFormat::YUV420P; break;
+    case PixelFormat::FMT_BGR888: fmt = plat::RgaFormat::BGR888; break;
+    default: break;
+    }
+    const int stride =
+        (fb.fmt == PixelFormat::FMT_BGR888) ? fb.stride[0] / 3 : fb.stride[0];
+    return plat::RgaImage(fb.fd(), fb.width, fb.height, stride, fmt);
+  }
+
 } // namespace
 
 // ==========================================
@@ -45,7 +64,11 @@ bool OsdNode::ParseConfig(const std::string &config_str, OsdConfig &out,
 // ==========================================
 // 生命周期（与 PrintNode / VpssNode / RecordNode 同款）
 // ==========================================
-OsdNode::OsdNode() : running_(false) {}
+OsdNode::OsdNode() : running_(false)
+{
+  // 硬件 2D 后端按平台创建（rk3588 → RGA；其余 → 空实现，ready() 恒 false）
+  rga_.reset(plat::CreateRga());
+}
 
 OsdNode::~OsdNode() { stop(); }
 
@@ -149,7 +172,7 @@ void OsdNode::set_data(const char *config_str)
   // PiP 后端在配置加载期就报一次：排障时"PiP 到底走没走硬件"不必等日志刷帧
   if (cfg->enable && n_pip > 0)
   {
-    std::cout << "[OsdNode] PiP 后端: " << rga_.backend()
+    std::cout << "[OsdNode] PiP 后端: " << rga_->backend()
               << (cfg->engine.rga_pip ? "（engine.rga_pip=true）"
                                       : "（engine.rga_pip=false，强制 CPU）")
               << "；帧无 dma-buf 或驱动报错时自动回退 CPU" << std::endl;
@@ -674,16 +697,21 @@ bool OsdNode::draw_pip(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &
   bool painted = false;
 
   // ---- 硬件路径（S5）：帧与中转缓冲都必须有 dma-buf fd，且目标框整体在帧内 ----
-  if (cfg.engine.rga_pip && fb.fd() >= 0 && rga_.ready() && w >= kRgaMinRectWidth &&
-      dx >= 0 && dy >= 0 && dx + w <= fb.width && dy + h <= fb.height && ensure_pip_buf(w, h))
+  if (cfg.engine.rga_pip && fb.fd() >= 0 && rga_ && rga_->ready() &&
+      w >= kRgaMinRectWidth && dx >= 0 && dy >= 0 && dx + w <= fb.width &&
+      dy + h <= fb.height && ensure_pip_buf(w, h))
   {
+    // 两段式（语义见 src/platform/rga/README.md）：
+    //   ① crop_to_origin：源框 → 中转缓冲原点（imcrop，rect 只约束源）
+    //   ② blit          ：中转缓冲原点 → 帧内目标框（improcess，srect/drect 独立）
+    // 不这么拆的话"源偏移"与"目标偏移"无法同时表达，而且"先拷到中转"顺带解决
+    // 源/目标在同一帧里重叠时的自我覆盖。
+    const plat::RgaImage src_img = RgaImageOf(fb);
+    const plat::RgaImage mid_img = RgaImageOf(pip_buf_);
     const bool ok_crop =
-        rga_.crop_to_origin(fb.fd(), fb.width, fb.height, fb.stride[0], sx, sy, w, h,
-                            pip_buf_.fd(), pip_buf_.width, pip_buf_.height, pip_buf_.stride[0]);
-    const bool ok_paste =
-        ok_crop && rga_.paste_from_origin(pip_buf_.fd(), pip_buf_.width, pip_buf_.height,
-                                          pip_buf_.stride[0], w, h, fb.fd(), fb.width, fb.height,
-                                          fb.stride[0], dx, dy);
+        rga_->crop_to_origin(src_img, plat::RgaRect(sx, sy, w, h), mid_img);
+    const bool ok_paste = ok_crop && rga_->blit(mid_img, plat::RgaRect(0, 0, w, h), src_img,
+                                                plat::RgaRect(dx, dy, w, h));
     if (ok_crop && ok_paste)
     {
       ++pip_rga_count_;
@@ -696,7 +724,7 @@ bool OsdNode::draw_pip(FrameBuffer &fb, const OsdConfig &cfg, const OsdElement &
       {
         warned_pip_rga_fail_ = true;
         // 只告警一次：驱动持续报错时逐帧打印会把日志刷满
-        std::cerr << "[" << get_full_name() << "] PiP 的 RGA 两段式失败（" << rga_.last_error()
+        std::cerr << "[" << get_full_name() << "] PiP 的 RGA 两段式失败（" << rga_->last_error()
                   << "），本帧及后续失败帧回退 CPU 搬移" << std::endl;
       }
     }
@@ -828,7 +856,7 @@ OsdNode::PipStats OsdNode::pip_stats() const
   return s;
 }
 
-const char *OsdNode::pip_backend() const { return rga_.backend(); }
+const char *OsdNode::pip_backend() const { return rga_ ? rga_->backend() : "cpu(no-rga)"; }
 
 // ==========================================
 // 只读访问（T9 验收 / 诊断用）

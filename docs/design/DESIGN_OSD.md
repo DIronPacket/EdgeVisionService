@@ -122,7 +122,8 @@ S0 只回答了"能不能用"，S5 落地时必须回答"怎么用"。四个一�
 > 另：S5-c/S5-d 的失败在 dmesg 里表现为 `RGA_MMU unsupported memory larger than 4G!` /
 > `job buffer map failed!`，**不是**根因（详见 BUG_CASES §2.25 / M19）。
 
-**两段式的形状**（`src/pipeline/module_osd/osd_rga.cpp`，pimpl 封装，头文件不暴露 im2d 类型）：
+**两段式的形状**（2026-12-07 起实现在 platform 层：`plat::RgaInterface::crop_to_origin` + `blit`，
+后端 `src/platform/rga/rockchip_rga.cpp`；节点 `module_osd` 不再 include 任何 RGA 头）：
 
 ```
    帧(fd) ──imcrop(rect=src_rect)──▶ pip_buf(fd, stride 16 对齐) ──improcess(srect=0,0:drect=dst)──▶ 帧(fd)

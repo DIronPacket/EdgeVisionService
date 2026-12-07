@@ -87,7 +87,7 @@
 | NPU 驱动 | `RKNPU fdab0000.npu: Adding to iommu group 0` / `rknpu iommu is enabled, using iommu mode` | 可用；`dmesg` 里 `can't request region for resource` 是常见无害信息，P0 用真实 ioctl 复核 |
 | RKNN runtime | `/usr/lib/librknnrt.so`（7,259,064 B）→ `librknnrt version: 2.3.0 (c949ad889d@2024-11-07T11:35:33)`，`rknn_query` 返回 `drv_version=0.9.8`；另有 `/usr/lib/librknn_api.so` | **不用重装 runtime**；转换端与 model_zoo 必须锁 v2.3.0 |
 | RKNN 头文件 | 板端原本**缺失**；P0 已从 `rknn-toolkit2@v2.3.0` 取回并**落到 `install/rk3588/include/rknn/rknn_api.h`**（35,551 B / 803 行），同目录 `install/rk3588/lib/librknnrt.so`（7,259,064 B）也已补齐 | ⚠️ **必须用 tag v2.3.0**：master 版 `rknn_init_extend` 已加 `user_key`/`rknn_decrypt_key_mem`，结构体不兼容（`rknn_input`/`rknn_output` 两版一致）。已用 `-I install/rk3588/include/rknn -L install/rk3588/lib -lrknnrt` + `-Wall -Wextra` 编过探针：**0 warning，运行全通** |
-| RGA | `rga_api version 1.9.1_[4]`，`imcheckHeader = Run successfully` | 复用；`EVS_ENABLE_RGA` 已有先例（`osd_rga.cpp`） |
+| RGA | `rga_api version 1.9.1_[4]`，`imcheckHeader = Run successfully` | 复用；2026-12-07 起统一走 `src/platform/rga/`（`plat::RgaInterface`，OSD 与 AI 共用） |
 | RGA 真实链路实测 | NV12 1080p(DRM) → RGB888 640×640 = **1.73 ms**；720p = **1.01 ms** | 预处理不是瓶颈（§5.2） |
 | MPP | `FrameMemIsMpp=1`，DRM 组分配成功，`FrameMemFd` 返回有效 fd（探针拿到 8/9/10） | 池块天然可给 RGA/NPU 零拷贝；探针里 `mpp_platform: client 12 driver is not ready!` 不影响分配 |
 | OpenCV / NCNN | **均未安装**，`install/rk3588` 里也没有 | 传统 CV 路线不可用（违反「不引入 `install/` 没有的库」）；也说明**不能照抄官方 demo** |
@@ -101,7 +101,7 @@
 | 注册表 | `src/pipeline/node_factory.cpp::RegisterBuiltins()` | `register_type("ai", creator)` 一行 |
 | 装配 | `pipeline_builder.cpp::build_one`（`create → node->create → set_data → link_to`）+ `check_order` 的 R1–R5 | 拓扑规则在 builder，不在节点里 |
 | 槽位 | `MemMeta`（`common/MemManager/MemMeta.h`） | `set_ptr<T>(name, ptr)` / `data<T>(name)`；`clear()` 无条件 `delete` |
-| fd 直通范式 | `module_osd/osd_rga.cpp` | pimpl 隐藏 `im2d.h`；头库版本一致性自检 |
+| fd 直通范式 | `src/platform/rga/rockchip_rga.cpp`（2026-12-07 前是 `module_osd/osd_rga.cpp`） | 契约在 `platform/include/rga_interface.h`（无 im2d 类型）；头库版本一致性自检 |
 | 帧内存 | `src/common/frame_mem.h` | `FrameMemAlloc/FrameMemFd/FrameMemFree`，MPP DRM 组 |
 | 配置 include | `node_config_manager.cpp::ExpandInclude` | `{"include":"ai.json"}` 与 `osd.json` 同款 |
 | 上报通道 | `src/main/media/media_command_bridge.{h,cpp}` + `src/comm/protocol/media.json` | `report` 方向 + `media_protocol_gen.h` 主题常量 |
@@ -227,17 +227,17 @@ src/pipeline/module_ai/
 ├── ai_engine.h / ai_engine.cpp      # AiEngine: rknn_context 生命周期 + 推理线程 + 结果槽
 ├── ai_types.h                       # AiResult / DetBox / AiConfig（纯数据，无 rknn 类型）
 ├── ai_postprocess.h / .cpp          # 解码（DFL 可选）+ 阈值 + NMS（纯 C++14，可单测）
-├── ai_preprocess.h / ai_preprocess.cpp # RGA: fd(NV12) → fd(RGB888)；pimpl 隐藏 im2d.h
-└── README.md                        # 模块文档（L-B 义务，P1 时落地）
+└── README.md                        # 模块文档（L-B 义务，P1 时落地；★ 2026-12-07 起 `ai_preprocess.*` 已删除，
+                                     #   NV12→RGB888 移到 `src/platform/rga/`（`plat::RgaInterface::blit`））
 ```
 
 | 文件 | 关键点 |
 | --- | --- |
-| `ai_engine.h` | **不出现任何 `rknn_*` 类型**（pimpl，同 `osd_rga.cpp` 的手法）；只暴露 `Init/RunOnce/Deinit/SdkVersion` |
+| `ai_engine.h` | **不出现任何 `rknn_*` 类型**（pimpl，同 `platform/rga/rockchip_rga.cpp` 的手法）；只暴露 `Init/RunOnce/Deinit/SdkVersion` |
 | `ai_engine.cpp` | 全工程**唯一** `#include <rknn_api.h>` 的 TU |
 | `ai_types.h` | C++14，POD + `std::vector`；`AiResult{ ts, infer_ms, dropped, std::vector<DetBox> }` |
 | `ai_postprocess.cpp` | 不依赖 RKNN/RGA，可编成独立单测（`/tmp` 探针已验证算法本身性能） |
-| `ai_preprocess.cpp` | `EVS_ENABLE_RGA` 关闭时返回 false（Macro 范式照抄 `osd_rga.cpp`） |
+| ~~`ai_preprocess.cpp`~~ | **2026-12-07 已删除**：预处理改由 platform 层 `rga_api` 承担（`plat::RgaInterface::blit`，无后端时 `ready()==false` → 引擎逐帧失败并计入 `rga_fail`，与历史"未启用 RGA 构建"行为一致） |
 
 ### 4.4 接入点（四处，一行一处）
 
@@ -561,7 +561,7 @@ media_service 主循环 200 ms ──> MediaCommandBridge::drain() ──> publi
 | 模型 | ✅ **已有**（P0）：`Qengineering/YoloV8-NPU@main:rk3588/yolov8n.rknn`，**5,683,348 B**，`rknn_init` 通过 | 官方 model_zoo **只发 onnx**（zbox 网盘，12,650,184 B 可下），板端转不了 → 预转模型只能取自社区仓库。落地放 `install/rk3588/model/`，文件名带 target（`yolov8n_rk3588.rknn`） |
 | `rknn-toolkit2`（转换） | ❌ 板端没有（也装不上：wheel 只有 `linux_x86_64`，`pip`/`ensurepip` 本机均不可用） | **只在 x86 PC 上用**，锁 v2.3.0；ONNX opset ≤17；INT8 校准集用 200–500 张本场景图 |
 | NPU 驱动 | ✅ 内核 6.1.99 + IOMMU，`drv_version=0.9.8` | 不动；`/sys/kernel/debug/rknpu/*` 需 root，非 root 拿不到加载率 |
-| RGA | ✅ im2d 1.9.1_[4]，`imcheckHeader=1`；**可直写 rknn 的 dma-buf** | 复用；头库版本一致性检查照抄 `osd_rga.cpp`。**⚠️ 不能做 `-128` 量化**（见坑 6） |
+| RGA | ✅ im2d 1.9.1_[4]，`imcheckHeader=1`；**可直写 rknn 的 dma-buf** | 复用；头库版本一致性检查在 `src/platform/rga/rockchip_rga.cpp`（2026-12-07 起，OSD 共用）。**⚠️ 不能做 `-128` 量化**（见坑 6） |
 
 **八个坑（前 5 条是设计期预判，后 3 条是 P0 实测新增，都带代码位置）**：
 

@@ -54,12 +54,13 @@
 #include "pipeline_node.h"
 #include "frame_buffer.h"        // PiP 中转缓冲（FrameBuffer pip_buf_）需要完整类型
 #include "osd_params.h"          // 数据结构（OsdElement / OsdConfig）+ 参数对象 OsdParams
-#include "osd_rga.h"             // PiP 的 RGA 两段式封装（pimpl，头里无 im2d 类型）
 #include "osd_renderer.h"        // 文字排版门面（UTF-8 / 换行 / 测量 / 底条）
 #include "preprocess_define.h"
+#include "rga_interface.h"       // 平台层硬件 2D（PiP 两段式）；头里无 im2d / RGA 类型
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -208,7 +209,9 @@ private:
   pre::OsdRenderer text_renderer_;  // 文字排版（字体未就绪时 draw_text 返回 ERR_NOT_OPEN）
   pre::FrameDrawer drawer_;          // 无状态像素原语（框 / 十字 / 贴图）
   std::vector<uint8_t> pip_scratch_; // PiP CPU 搬移的中间缓冲（懒分配、跨帧复用）
-  OsdRga rga_;                       // PiP 的 RGA 两段式（编译期/运行期都会自检）
+  // PiP 的硬件 2D 后端（platform/rga 子库；编译期/运行期都会自检）。
+  // 用接口指针而不是具体类：换平台只换 CreateRga() 的实现，本文件不用改。
+  std::unique_ptr<plat::RgaInterface> rga_;
   FrameBuffer pip_buf_;              // PiP 的 DRM 中转缓冲（S5，懒分配，随对象释放）
   unsigned long pip_cpu_count_ = 0;
   unsigned long pip_rga_count_ = 0;

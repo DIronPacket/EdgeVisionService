@@ -1059,4 +1059,36 @@ ai 元素关 → `ai=0` 且无计数行；均 `FreeMem 50 块 / 150 槽位` + `R
   （RGA 替 `sws_scale` / 降输出分辨率 / 换 USB3·MIPI 相机）。记录：TESTLOG §5.78、INTERVIEW §4.57。
 * **未改代码**，故未重编 / 未重跑 `make test`。
 
+### 2026-12-07 · RGA 收敛成 platform 层通用模块 `rga_api`（两个节点私有 pimpl → 一份硬件 2D 后端）
+
+起因（用户）：**「RGA 涉及硬件版本，比如海思、RK 是不一样的，需要整理成一个通用模块，
+而不是哪里需要就在哪里用，放到 platform 适配层」**。改前的事实：`module_osd/osd_rga.{h,cpp}`
+（PiP 两段式）与 `module_ai/ai_preprocess.{h,cpp}`（NV12→RGB888）**各封了一套 pimpl** ——
+`imcheckHeader` 自检、`IM_STATUS` 文字映射、参数闸门、`wstride` 单位坑的注释都写了两份；
+换芯片（海思 TDE / 旧 RGA2）要改两个节点，`rockchip/im2d.h` 也跟着节点走。
+
+* 新增 `src/platform/include/rga_interface.h`：`plat::RgaInterface` **只有两个原语** ——
+  `blit(src,srect,dst,drect)`（缩放 / 色转 / 带目标偏移，= `improcess`）与
+  `crop_to_origin(src,srect,dst)`（1:1 裁到原点，= `imcrop` 快路径）；`RgaImage{fd,w,h,stride,fmt}`
+  里 **`stride` 恒为像素步长**；工厂 `plat::CreateRga()` 不会返回 NULL。
+* 新增 `src/platform/rga/`：`rockchip_rga.cpp`（**全工程唯一** include `rockchip/im2d.h` 的 TU）/
+  `null_rga.cpp`（`ready()==false`，节点走各自 CPU 回退）/ `CMakeLists.txt`（`TARGET_PLATFORM` +
+  `BUILD_RGA` **二选一编译**，两份 TU 各自提供 `CreateRga()`）。target 名 **`rga_api`**
+  （产物 `librga_api.so`）—— 叫 `rga` 会与厂商 `librga.so` 同 soname，踩到 B47。
+* 删除 `module_osd/osd_rga.{h,cpp}`、`module_ai/ai_preprocess.{h,cpp}`；`OsdNode::draw_pip()` 改
+  `rga_->crop_to_origin` → `rga_->blit`，`AiEngine::ProcessOne()` 改一次 `rga_->blit`；
+  两个头文件里只剩 `#include "rga_interface.h"` + `std::unique_ptr<plat::RgaInterface>`，
+  节点代码里**再没有 `#ifdef EVS_ENABLE_RGA`**。
+* 构建：`pipeline_api` **PRIVATE** 链 `rga_api`；`platform_api` **故意不挂**（否则
+  `evs_comm`/`evs_upgrade` 也 DT_NEEDED `librga.so`，违反 §2.5-8）；开关改 `BUILD_RGA`
+  （`-DBUILD_RGA_OSD=OFF` 作兼容名仍生效）。`src/platform/CMakeLists.txt` 无条件
+  `add_subdirectory(rga)` —— 空后端也建 target，链接语句与节点都不用加条件。
+* 验收新增 `scripts/tests/{t12_rga.cpp,run_t12_rga.sh}` + `test_rga` target（6 断言：SONAME /
+  `libpipeline_api` DT_NEEDED `librga_api` / comm+upgrade 无 librga / **像素级四例**）。
+* 实测：`make` RC=0 零 warning；`make test` RC=0（T12 6/6、T8 20/20、T9 ALL PASS、T11 115）；
+  三路 `node.3ch.json` 24 s 冒烟 `建成 3 条 失败 0` + 三路 `预处理后端: rga` + `dropped=0 rga_fail=0`
+  + 29.5~30.8 fps + `FreeMem 50 块/150 槽位` + 正常退出；PiP 临时配置 `PiP 后端: rga` 且 0 失败告警。
+* 记录：TESTLOG §5.79（L2）、BUG_CASES §2.47、INTERVIEW §4.58、`src/platform/rga/README.md`。
+
+
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

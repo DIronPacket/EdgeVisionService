@@ -49,12 +49,13 @@
 //   · 引擎是进程级单例，多通道开 AI 时共享同一个 context（内部引用计数）。
 // ============================================================
 
-#include "ai_preprocess.h" // 预处理后端自检（P2 用它转 NV12→RGB888）
 #include "ai_track.h"      // M2 跟踪补帧（IOU 关联 + 外推；纯 CPU，可单测）
 #include "ai_types.h"
 #include "pipeline_node.h"
+#include "rga_interface.h" // 预处理后端（平台层硬件 2D：NV12→RGB888）
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -156,7 +157,9 @@ private:
   // ---- 运行期状态 ----
   bool enable_ = false;    // 配置开关（只影响是否尝试起引擎）
   bool active_ = false;    // enable_ && 引擎就绪；false => run() 走纯透传
-  AiPreprocess pre_;       // 预处理后端自检（P2 起由引擎使用，节点只打日志）
+  // 预处理后端（platform/rga 子库；P2 起由引擎使用，节点这一份只打启动日志）：
+  // 用接口指针而不是具体类 —— 换平台只换 CreateRga() 的实现，本文件不用改。
+  std::unique_ptr<plat::RgaInterface> pre_;
   uint64_t frame_no_ = 0;  // 已处理帧数（告警限流用）
 
   // start() 时从 cfg_ 里取出来的纯量：run() 每帧都要用，避免每帧加锁

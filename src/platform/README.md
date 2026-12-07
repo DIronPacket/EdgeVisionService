@@ -14,6 +14,11 @@
 | `decoder` | `ffmpeg_decoder.cpp`（x86）/ `rk_mpp_decoder.cpp`（rk3588） | 按 `TARGET_PLATFORM` **二选一编译** | `BUILD_DECODER_MODULE` |
 | `encoder` | `rk_mpp_encoder.cpp`（rk3588）；ffmpeg 后端那行在 CMake 里是注释 | 同上 | `BUILD_ENCODER_MODULE` |
 | `rtsp` | `zlm_push_server.cpp`（ZLMediaKit C 包装） | 全平台 | `BUILD_RTSP_MODULE` |
+| `rga` | `rockchip_rga.cpp`（rk3588）/ `null_rga.cpp`（其余） | 按 `TARGET_PLATFORM` + `BUILD_RGA` **二选一编译** | `BUILD_RGA` |
+
+> ⚠ `rga` 子库 **故意不挂进 `platform_api`**（`platform_api` 是 INTERFACE 库，挂进来
+> 会让 `evs_comm` / `evs_upgrade` 也 DT_NEEDED `librga.so`）。只有 `pipeline_api`
+> PRIVATE 链接它；断言在 `scripts/tests/run_t12_rga.sh`。详见 [rga/README.md](rga/README.md)。
 
 > ⚠ `BUILD_RTSP_MODULE` 必须显式 `option()` 声明（见 `CMakeLists.txt` 注释）：不声明时新建构建目录
 > 会默认假 → `rtsp` target 不加入 → `module_push` / `module_vi` 拿不到 ZLM/FFmpeg 头路径而编译失败。
@@ -29,13 +34,14 @@
 ```text
 platform/
 ├── CMakeLists.txt          # platform_api（INTERFACE）+ 四个子库开关
-├── include/                # 四个纯虚接口（上层唯一可见的契约）→ README.md
+├── include/                # 纯虚接口（上层唯一可见的契约）→ README.md
 ├── capture/                # 采集：工厂 + 三种 source → README.md
 │   ├── ffmpeg_source/      #   file:/rtsp://…（全平台）→ README.md
 │   ├── v4l2_source/        #   dev:（仅 rk3588）→ README.md
 │   └── desktop_source/     #   空目录（预留，未实现）
 ├── decoder/                # 解码：ffmpeg / rk_mpp 二选一 → README.md
 ├── encoder/                # 编码：rk_mpp（ffmpeg 后端未启用）→ README.md
+├── rga/                    # 硬件 2D（RGA/TDE）：rockchip_rga / null_rga 二选一 → README.md
 └── rtsp/                   # 推流：ZLMediaKit 一键服务 + 送帧 → README.md
 ```
 
@@ -56,4 +62,5 @@ platform/
 2. `encoder/CMakeLists.txt` 里 x86 的 `ffmpeg_encoder.cpp` 那行是**注释**状态：x86 上
    `CreateEncoder` 不存在（也没有工厂），只有 rk3588 能真编码。
 3. `desktop_source/` 是**空目录**（没有实现也没有 CMake 引用），不要以为有桌面采集后端。
-4. `processor_interface.h` 目前只有接口，没有实现类被任何节点使用（图像处理走 `common/preprocess`）。
+4. `processor_interface.h` 目前只有接口，没有实现类被任何节点使用（图像处理走 `common/preprocess`；
+   硬件 2D 从 2026-12-07 起走 `rga_interface.h`，原因见 [include/README.md](include/README.md) §4-1）。

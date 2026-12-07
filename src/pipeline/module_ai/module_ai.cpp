@@ -253,7 +253,10 @@ size_t AiNode::DrawBoxes(FrameBuffer &fb, const std::vector<DetBox> &boxes, int 
   return written;
 }
 
-AiNode::AiNode() : running_(false) {}
+AiNode::AiNode() : running_(false) {
+  // 预处理后端按平台创建（rk3588 → RGA；其余 → 空实现，ready() 恒 false）
+  pre_.reset(plat::CreateRga());
+}
 
 AiNode::~AiNode() { stop(); }
 
@@ -529,13 +532,13 @@ void AiNode::start() {
                 << " max=" << cfg.track.max_tracks << "）" << std::endl;
     }
 
-    // 1. 预处理后端自检：RGA 可用 / 头库版本一致（与 osd_rga 同款自检）。
-    //    注意：引擎内部也持有一个 AiPreprocess（推理线程用），这里这一份
-    //    只用于启动日志 —— 让联调第一眼就能看出"RGA 到底通不通"。
-    std::cout << "[" << get_full_name() << "] 预处理后端: " << pre_.backend()
+    // 1. 预处理后端自检：RGA 可用 / 头库版本一致（platform/rga 子库，OSD 共用同一份）。
+    //    注意：引擎内部也持有一个后端实例（推理线程用），这里这一份只用于启动
+    //    日志 —— 让联调第一眼就能看出"RGA 到底通不通"。
+    std::cout << "[" << get_full_name() << "] 预处理后端: " << pre_->backend()
               << std::endl;
-    if (!pre_.ready())
-      std::cerr << "[" << get_full_name() << "] 预处理不可用: " << pre_.last_error()
+    if (!pre_->ready())
+      std::cerr << "[" << get_full_name() << "] 预处理不可用: " << pre_->last_error()
                 << "（推理会逐帧失败并计入 rga_fail，视频不受影响）"
                 << std::endl;
 
@@ -844,4 +847,4 @@ std::string AiNode::last_error() const {
   return last_error_;
 }
 
-const char *AiNode::pre_backend() const { return pre_.backend(); }
+const char *AiNode::pre_backend() const { return pre_ ? pre_->backend() : "cpu(no-rga)"; }

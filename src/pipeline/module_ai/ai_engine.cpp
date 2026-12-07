@@ -1,7 +1,7 @@
 #include "ai_engine.h"
 
-#include "ai_postprocess.h"  // 解码 + NMS（纯 C++14，不碰硬件）
-#include "ai_preprocess.h"   // RGA：NV12(dma-buf) → RGB888(dma-buf)
+#include "ai_postprocess.h" // 解码 + NMS（纯 C++14，不碰硬件）
+#include "rga_interface.h"  // 预处理：平台层硬件 2D（NV12 dma-buf → RGB888 dma-buf）
 
 #include <chrono>
 #include <condition_variable>
@@ -10,6 +10,7 @@
 #include <cstring> // memset（rknn_sdk_version / letterbox 边条）
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -152,7 +153,9 @@ struct AiEngine::Impl {
   std::condition_variable cv;
   bool stop = false;
   std::map<int, AiRequest> pending; // 每路最多 1 个（覆盖式，深度 1）
-  AiPreprocess pre;                 // 只在推理线程里用（im2d 内部有锁）
+  // 硬件 2D 后端（platform/rga 子库，按平台创建）。只在推理线程里用：
+  //   一帧一次 blit，im2d / TDE 内部有锁，但不跨线程共享实例。
+  std::unique_ptr<plat::RgaInterface> pre{plat::CreateRga()};
 
   // ---- 统计（日志与验收自检）----
   uint32_t run_cnt = 0;    // 成功推理次数
@@ -759,10 +762,14 @@ void AiEngine::ProcessOne(Impl *impl, int channel, AiRequest &req) {
   if (impl->fault == 1) {
     passed = false; // 故障注入：假装 RGA 失败（验证熔断）
   } else if (rect.w > 0 && rect.h > 0 && impl->in_mem) {
-    passed = impl->pre.nv12_to_rgb888(req.src_fd, req.src_w, req.src_h,
-                                      req.src_stride, impl->in_mem->fd, impl->in_w,
-                                      impl->in_h, impl->in_w, rect.x, rect.y,
-                                      rect.w, rect.h);
+    // src：池块（NV12 dma-buf）整幅 → dst：NPU 输入缓冲（RGB888 dma-buf）的落笔矩形。
+    // stride 一律是**像素**步长（RgaImage 的约定），与 wrapbuffer 的 wstride 语义一致。
+    const plat::RgaImage s(req.src_fd, req.src_w, req.src_h, req.src_stride,
+                           plat::RgaFormat::NV12);
+    const plat::RgaImage d(impl->in_mem->fd, impl->in_w, impl->in_h, impl->in_w,
+                           plat::RgaFormat::RGB888);
+    passed = impl->pre->blit(s, plat::RgaRect(0, 0, req.src_w, req.src_h), d,
+                             plat::RgaRect(rect.x, rect.y, rect.w, rect.h));
   }
 
   // ★ 池块持有到 RGA 结束就还，**不跨 NPU 持有**（DESIGN_AI §5.4）：RGA 只花
@@ -776,7 +783,7 @@ void AiEngine::ProcessOne(Impl *impl, int channel, AiRequest &req) {
                     "ch%d RGA 预处理失败（故障注入 EVS_AI_FAULT=rga）", channel);
     } else {
       std::snprintf(why, sizeof(why), "ch%d RGA 预处理失败（%s）", channel,
-                    impl->pre.last_error().c_str());
+                    impl->pre->last_error().c_str());
     }
     impl->OnFrameFail(Impl::kFailRga, why);
     return;

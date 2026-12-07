@@ -14,10 +14,8 @@ target_sources(${TARGET_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/module_osd/module_osd.cpp         # 叠加：JSON 声明式 box/text/crosshair/track/pip
     ${CMAKE_CURRENT_SOURCE_DIR}/module_osd/osd_params.cpp         # 叠加：参数对象（解析/校验 + 热更 + 关机回写 config）
     ${CMAKE_CURRENT_SOURCE_DIR}/module_osd/osd_ai_draw.cpp        # 叠加：ai 元素（M2-2）把检测结果画成框 + 标签（纯函数，可单测）
-    ${CMAKE_CURRENT_SOURCE_DIR}/module_osd/osd_rga.cpp            # 叠加：PiP 的 RGA 两段式（pimpl，im2d 只在这个 TU 里）
     ${CMAKE_CURRENT_SOURCE_DIR}/module_ai/module_ai.cpp           # AI：节点骨架（抽帧/提交/画框，P1 只有透传）
     ${CMAKE_CURRENT_SOURCE_DIR}/module_ai/ai_engine.cpp           # AI：进程级单例（全工程唯一 include rknn_api.h 的 TU）
-    ${CMAKE_CURRENT_SOURCE_DIR}/module_ai/ai_preprocess.cpp       # AI：RGA NV12→RGB888（pimpl，im2d 只在这个 TU 里）
     ${CMAKE_CURRENT_SOURCE_DIR}/module_ai/ai_postprocess.cpp      # AI：conf/class_filter + 按类 NMS（纯 C++14，可单测）
     ${CMAKE_CURRENT_SOURCE_DIR}/module_ai/ai_track.cpp           # AI：跟踪补帧（IOU 关联 + 外推，纯 C++14，可单测）
 )
@@ -66,24 +64,19 @@ target_link_libraries(${TARGET_NAME}
 )
 
 # ==========================================
-# OSD 节点的硬件 2D 通路（RGA）
-#   PRIVATE：RGA 是 module_osd 的实现细节，osd_rga.h 用 pimpl，头文件不暴露 im2d 类型；
-#   上层进程（evs_media）既不用 include 也不用直接链 RGA。
-#   只在 rk3588 且 BUILD_RGA_OSD=ON 时启用 —— 其他平台走同一份代码的 CPU 分支，
-#   靠 EVS_ENABLE_RGA 宏切换，所以两个平台都不会出现"缺符号"。
-#   为什么放在 pipeline_api 而不是 common_api：common_api 是与硬件无关的公共设施，
-#   一旦让它 DT_NEEDED librga，evs_comm / evs_upgrade 这些不画图的进程也会加载它
-#   （与 frame_pool_api 拆库同一个教训，见 run_t8_deps.sh）。
+# 硬件 2D 加速（RGA / TDE / …）
+#   2026-12-07 起 RGA 不再属于某个节点：实现已收敛到 platform 层的 `rga` 子库
+#   （src/platform/rga/，接口 = src/platform/include/rga_interface.h）。
+#   OSD 的 PiP（crop_to_origin + blit）与 AI 的 NV12→RGB888（blit）都只用
+#   plat::RgaInterface，本文件里不再出现 im2d / EVS_ENABLE_RGA。
+#   PRIVATE：上层进程（evs_media）既不 include 也不直接链 RGA；而且 rga 子库
+#   **没有**挂进 platform_api，所以 evs_comm / evs_upgrade 不会被 DT_NEEDED
+#   librga.so（HANDOFF §2.5 第 8 条，scripts/tests/run_t8_deps.sh 会查）。
+#   非 rk3588 / BUILD_RGA=OFF 时 `rga` 子库编的是空实现（ready()==false），
+#   节点自动走各自的 CPU 回退 —— 这里不需要任何条件分支。
+#   （target 名是 rga_api：产物 librga_api.so，避免与厂商的 librga.so 撞名）
 # ==========================================
-if(TARGET_PLATFORM STREQUAL "rk3588" AND BUILD_RGA_OSD)
-    find_package(RGA REQUIRED)
-    target_include_directories(${TARGET_NAME} PRIVATE ${RGA_INCLUDE_DIRS})
-    target_link_libraries(${TARGET_NAME} PRIVATE ${RGA_LIBRARIES})
-    target_compile_definitions(${TARGET_NAME} PRIVATE EVS_ENABLE_RGA=1)
-    message(STATUS "OSD: RGA enabled (${RGA_LIBRARY}) —— pipeline_api PRIVATE 链接")
-else()
-    message(STATUS "OSD: RGA disabled（platform=${TARGET_PLATFORM} BUILD_RGA_OSD=${BUILD_RGA_OSD}）—— 走 CPU 路径")
-endif()
+target_link_libraries(${TARGET_NAME} PRIVATE rga_api)
 
 # ---------------------------------------------------------------
 # AI 检测节点的 NPU 通路（RKNN）
