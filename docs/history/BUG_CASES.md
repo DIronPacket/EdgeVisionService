@@ -61,6 +61,9 @@
 | B46 | 换机器后 ch1~ch3 **静默不出图**（进程正常退出 0、内存配平、其余三路正常），`config/ai.json` 的模型也读不到 | 配置把本机绝对路径（`/mnt/nvme/.../build/file/test1~3.mp4`、`.../install/.../yolov8n_rk3588.rknn`）焊死；`build/` 不入库 + `open` 失败只 `break` 掉该链路、无汇总 | 工作树（2026-12-07，`NodeConfigManager::ResolveAssetPath()` 按配置目录解析相对路径；ch1~3 改 `file:2.mp4` + 1080p30；见 §2.46） | §2.46 |
 | B47 | 新建 platform 子库后 `make` 在**链接期**炸掉：`out/lib/librga.so: undefined reference to imcrop / improcess / wrapbuffer_fd_t / imcheckHeader`（明明是我们自己的产物，却缺厂商符号） | 子库 target 取名 `rga`，产物 `out/lib/librga.so` 与厂商 `librga.so` **同 soname**；厂商库是 `DT_NEEDED librga.so` 的唯一提供者，链接器按 `-L out/lib` 先命中**我们自己的**那份 → 符号当然找不到。改名 `rga_api`（`librga_api.so`）后还要**删掉残留的旧 `out/lib/librga.so`**，否则第二轮仍报同一串错（增量构建不会替你删改名前的产物） | 工作树（2026-12-07，target 改 `rga_api`；`run_t12_rga.sh` 断言 2 把 SONAME 钉死；见 §2.47） | §2.47 |
 | B48 | 平台层声明了 `create_decoder()` 却没人实现，`MppDecoder` 编进 `libdecoder.so` 却零调用方 —— 145 行代码**从写下起从未执行**，里面 3 个必崩点一次没被触发过 | 「没调用方」= 死代码不等于「对的不跑」，而是「错的也不暴露」：`MppCtx*` 类型错（把指针变量的地址当句柄）、漏 `mpp_init()`、`memcpy` 写到 `FrameBuffer::data` 指针数组自身 | 工作树（2026-12-07，`rk_mpp_decoder.{h,cpp}` 修三处 + 补 `create_decoder()`；T13 编→解回环首次真跑；见 §2.48） | §2.48 |
+| B49 | 想把 mp4 采集的 `yuv420p→NV12` 交给 RGA，**任何**含 `YUV420P` 的组合都失败：librga 只回 `improcess: IM_STATUS_FAILED(EIO/驱动失败)`；而 `STATUS.md` 里记的「≈2~2.5 ms/帧」其实是**别的链路**的数字 | 两层错：① 三平面格式只有 RGA2E 支持 → 任务被派到 `core[4]`，而本板 **RGA2E 映射不了任何 dma-buf**（dmesg `rga_mm_map_dma_buffer core[4] … ret[-5]`，MPP DRM / dma-heap system / uncached 三种缓冲都一样）；② 那句 2~2.5 ms 是从 V4L2 那一路搬过来的，mp4 路实测只有 **0.53 ms**（慢的是**读** dma-buf ≈1.3 GB/s，写有 ≈11 GB/s，而源本是解码器的 malloc 缓冲） | 工作树（2026-12-07，只改测试与文档：T12 第 ⑦ 段改成**期望失败**的翻红告警；`rga/README.md` §4/§5、`rockchip_rga.cpp` 实测表、`rga_interface.h` 枚举注释、`ffmpeg_source/README.md` §3、`STATUS.md` §5.2 全部补上结论；生产代码零改动；见 §2.49） | §2.49 |
+| B50 | mp4 → 编码包 → MPP 硬解**逐包喂时一帧都出不来**：`decode()` 每次都返回 true、回调 0 次，日志刷 `decode_put_packet ret:-1012` | 两个独立 bug 叠在一条新链路上：① `mpp_init(MPP_CTX_DEC)` 里 `mInputTaskCount = 4` 且 `mInputTimeout = MPP_POLL_NON_BLOCK`，`mpp_put_packet` 抢不到 task 就回 **`MPP_ERR_BUFFER_FULL(-1012)`** —— 这是**背压不是错误**（官方 `mpi_dec_test` 就是 `while (ret == MPP_ERR_BUFFER_FULL)` 重试），原实现 `return false` → 只有前 4~5 包进得去，IDR 之后的 P 帧全丢；② 输出侧 `mOutputTimeout` 也是 `MPP_POLL_NON_BLOCK`，队列空时 `mpp_get_frame` 返回 **`MPP_OK` + `*frame == NULL`**（不是 `MPP_ERR_TIMEOUT`），原实现 `if (!frame) return;` 第一次就退出 ⇒ `DrainFrames(wait_ms)` 的 `wait_ms` 形同虚设：put 成功后帧还在解码器里、没人再来取，帧数恒 0。T13 的「整块一次性喂 3 帧」小到 4 个 task 装得下，把两个 bug 一起掩盖了 | 工作树（2026-12-07，`SendPacket` 对 `BUFFER_FULL` 有界重试（`kPutRetryMs=200`；每轮重新 `mpp_packet_init` + 顺手 `DrainFrames(0)` + `usleep(1000)`，超时才认输并打丢包字节数）；`DrainFrames` 改成「第一帧等到 deadline、取到过帧后非阻塞排空」+ `mpp_frame_deinit` 后清 `frame`；`open()` 日志按格式打 H264/HEVC；见 §2.50） | §2.50 |
+| B51 | 用户报 P0「ch0 镜头移动 → **底部横条纹闪烁**」；逐级取证发现采集/RGA/编码**都干净**，反而在推流侧挖出**时间轴只走 1 ms/帧**、编码器 `ver_stride` **未 16 对齐** | 三个同源缺陷，都藏在"帧边界"和"单位"上：① 推流时间戳用**微秒**（`frame_index_ * frame_interval_us_`）喂给按**毫秒**解释的 ZLM C API；② `frame_index_` 在 `sendFrame()` 里**按 packet** 自增、每个包当一帧推（一帧多包时下半幅会单独成"帧"）；③ `prep:ver_stride`/`mpp_frame_set_ver_stride` 传画面高 1080（CTU 行需 1088），`mpp_buffer_get` 也只按 1080 分配 → 最后一行 CTU 越界读 8 行 Y + 4 行 UV | 工作树（2026-12-08，`push_frame_to_rtsp()` 按帧推 + `pts_ms = 帧号×1000/fps`；编码器 `m_hor_stride/m_ver_stride` 一处算两处用 + 缓冲按对齐尺寸分配 + 逐行逐平面拷 + padding 填标准黑；见 §2.51） | §2.51 |
 
 
 
@@ -2427,3 +2430,305 @@ memcpy(fb.data, buf_ptr, total_size);      // ★ 往「数组自身的地址」
 
 
 ---
+
+## 2.49 B49 · 「格式看起来支持」不等于「能跑」：三平面 YUV420P 在 RK3588 上被派到 RGA2E，而 RGA2E 映射不了 dma-buf（2026-12-07）
+
+**现象**
+
+性能待办第 ② 项是「mp4 采集（三路 FFmpeg 软解）的 `yuv420p→NV12` 交给 RGA，省掉 `sws_scale`」，
+`STATUS.md` §5.2 写着这步「仍占 ≈2~2.5 ms/帧」。照着做 T12 探针（真 dma-buf、真像素、CPU 写满源块）：
+
+```text
+[probe] YUV420P → NV12 1920x1080 1:1 返回=0
+[probe]   err=improcess: IM_STATUS_FAILED(EIO/驱动失败)
+```
+
+看起来像"参数不对"（历史上的 `Invalid argument` 全是我自己 stride / 宽度传错），于是把能换的都换了一遍：
+
+| 组合 | 结果 |
+| --- | --- |
+| MPP DRM `420P` → MPP DRM `NV12`（生产同款） | EIO |
+| MPP DRM `420P` → dma-heap `system` NV12 | EIO |
+| dma-heap `system` 420P → MPP DRM NV12 | EIO |
+| dma-heap `system` 420P → dma-heap `system` NV12 | EIO |
+| dma-heap `system-uncached` 420P → 同堆 NV12 | EIO |
+| MPP DRM NV12 → MPP DRM **`420P`**（仅目标侧是 420P） | EIO |
+| MPP DRM NV12 → MPP DRM NV12（对照） | 成功 |
+
+**定位过程**
+
+1. librga 只回 `IM_STATUS_FAILED`，没有更多信息 → 换 dmesg（`dmesg | tail`）：
+
+   ```text
+   rga: rga_mm_map_dma_buffer core[4] map dma buffer error!
+   rga: Failed to map attachment, ret[-5]
+   ```
+
+   `core[4]` 是关键词：RK3588 有 5 个 RGA core（RGA3 的 4 个 + RGA2E 的 1 个），驱动会**按格式/操作
+   能力**把任务派给其中之一。`ret[-5]` = `-EIO`，发生在 `dma_buf_attach/map_sg_table` 这一步。
+2. 由此判断出：**三平面（planar）格式只有 RGA2E 支持**（RGA3 只吃半平面/打包格式），所以任务一定
+   落到 core 4；而**本板 RGA2E 对 dma-buf 的映射是坏的** —— 三个缓冲源全试过都一样，换缓冲无用。
+3. 这个根因往回一照，2026-11-11 那批「`imfill` / `imblend→NV12` / `imcvtcolor NV12↔RGBA` 全部 EIO」
+   也有解释了：那些操作同样只能跑在 RGA2E 上。**当时写「不是参数错」是对的，但不知道为什么**，
+   现在知道了。
+4. 第二件事：就算能做，值不值得？用一次性探针量同一条 `sws_scale`（1920×1080，I420→NV12）：
+
+   | 源 → 目标 | 平均 |
+   | --- | --- |
+   | 池块 dma-buf → 池块 dma-buf | 2.92 ms/帧 |
+   | **malloc → 池块 dma-buf（= `transfer_frame()` 的真实情形）** | **0.53 ms/帧** |
+   | malloc → malloc | 0.30 ms/帧 |
+
+   慢的是**读** dma-buf（≈1.3 GB/s），**写很快**（≈11 GB/s）。mp4 路的源是解码器自己 `malloc` 的
+   `AVFrame` → 本来就落在 0.53 ms 那一行，三路满帧合计 ≈0.05 核。**STATUS 里那句 2~2.5 ms 是从
+   V4L2 那一路（源是相机缓冲）搬过来的**，属于"同一个词、不同链路"的串数。
+5. 补一个反向验证（2026-12-07，`/tmp/probe_va.cpp`）：**"dma-buf 映射不了" ≠ "RGA 处理不了 420P"**，
+   于是把唯一没覆盖的喂缓冲方式 `wrapbuffer_virtualaddr`（CPU 指针）也试了 —— 三用例、各自 fork：
+
+   | 用例 | 缓冲 | 结果 |
+   | --- | --- | --- |
+   | `NV12(va) → NV12(va)`（对照） | `calloc`，va >4G | **成功**，像素与源一致，2.4~2.8 ms/帧（走 RGA3，有 IOMMU） |
+   | `I420(va) → NV12(va)` | `calloc`，va >4G | dmesg `RGA_MMU unsupported memory larger than 4G!` + `scheduler core[4] unsupported mm_flag[0x8]!` → **librga 段错误，exit 139** |
+   | `I420(va) → NV12(va)` | 显式 `mmap` 到 `0x10000000`/`0x20000000`（va 明确 <4G） | **一样失败、一样段错误** |
+
+   ⇒ RGA2E 要的是**物理地址**，匿名页的物理页可能在 4G 之上，把 **va** 压到 4G 以下无效；只有
+   物理连续低地址的 CMA 缓冲（`/dev/dma_heap/reserved`，root only）理论可行，但那要每帧先拷进
+   CMA，比 0.53 ms 的 `sws_scale` 更慢 → 结论不变。**附带发现：librga 在这条失败路径上直接
+   SIGSEGV（不是返回错误码）** —— 所以生产代码连"试一下、失败就回落"都不能做。
+
+**根因原理**
+
+1. **一个 SoC 上的多个 2D core 能力不同，驱动按能力派活**：`RK_FORMAT_YCbCr_420_P`（三平面）在
+   RK3588 只有 RGA2E 收；**"格式在枚举/头文件里存在" ≠ "你手上这个 core 能跑它"**（与 §2.39
+   「API 存在 ≠ 硬件支持」是同一类）。所以**看到 EIO 先看 dmesg 里的 core 号**，那才是"派给谁了"。
+2. **同一种缓冲在不同 core 上的可映射性不同**：RGA3 支持 dma-buf 导入（也有 IOMMU，>4G 地址无所谓），
+   RGA2E 在本板内核驱动上 `map_sg_table` 直接 `-EIO`，且**只认 4G 以下的物理地址**（所以换 CPU 指针
+   也没用：va <4G 不代表物理页 <4G）。这不是我们传参的问题，换 MPP DRM / dma-heap / uncached / va
+   四种喂法都一样的结果本身就是证据。
+3. **性能数字必须"同链路"**：`sws_scale` 同一份代码，源在**缓存内存**和源在**dma-buf（不可 cache）**
+   差 5.5 倍（0.53 vs 2.92 ms）。把别的链路测出来的毫秒数搬过来做决策，会把"不值得做的事"做成"必做"。
+4. **读慢写快**是这类 DRM 映射的典型特征（写有 write-combining，读是逐字节 non-cacheable），
+   所以"CPU 读一帧硬件缓冲"（色转 / 软处理）永远是贵的那一步，而"CPU 写一帧给它"相对便宜。
+
+**解决措施**
+
+1. **决策：不做**（生产代码零改动，`FfmpegCapture` 仍用 `sws_scale`，0.53 ms/帧）。要省这一步只能换
+   MPP 硬解（出口即 NV12，色转"连存在都不存在"），那是另一件事。
+2. **把结论钉成可执行断言**：T12 第 ⑦ 段改成**期望失败**的用例 —— 本板被拒 → PASS；哪天驱动/固件
+   把 RGA2E 的 dma-buf 映射修好了 → **FAIL 并写明"请把色转接进 FfmpegCapture、本段改成像素+耗时断言"**。
+   文档会过期，"翻红告警"不会。
+3. **写进离代码最近的地方**（不是只写在 history 里）：`rga/README.md` §4 实测表 + §5 硬约束第 6 条、
+   `rockchip_rga.cpp` 顶部实测表（把两条 EIO 归到同一根因）、`rga_interface.h` 的 `YUV420P` 枚举注释、
+   `ffmpeg_source/README.md` §3-6、`STATUS.md` §5.2（② 改成"已定案不做"并纠正 2.4 ms 的来源）。
+   理由：**枚举值是合法值，不加注释就一定会有下一个人再试一遍**。
+
+**面试怎么讲**
+
+一句话 ——「**EIO 不一定是参数错，先问'这个活派给了哪个 core'**」。
+我会这样讲完整：想省掉 mp4 路的一次色转，先写探针，得到 EIO；按以往经验先怀疑自己（stride、宽高
+偶数、缓冲类型），于是把三种缓冲 × 源/目标两个位置全排列试了一遍 —— 全 EIO，这就把"参数错"
+排除了。转去看 `dmesg`，一句 `rga_mm_map_dma_buffer core[4] map dma buffer error!` 把问题变成
+"为什么是 core 4"：RK3588 是 4×RGA3 + 1×RGA2E 的异构 2D 引擎，三平面格式只有 RGA2E 收，而本板
+RGA2E 的 dma-buf 映射是坏的。结论是硬件做不了。
+更值钱的是后半段：**做之前先量清楚能省多少**。同一个 `sws_scale`，源在 `malloc` 上 0.53 ms，
+源在 dma-buf 上 2.92 ms —— 因为读不可 cache 的 DRM 缓冲只有 1.3 GB/s。而我们真正要改的那条链路
+源本来就是解码器的 `malloc` 缓冲，所以"待优化项"的 2.4 ms 从根上就不成立（那是相机链路的数字）。
+最后**把结论变成机制**：测试里留一条"期望失败"的断言，条件一变就翻红并告诉你下一步做什么 ——
+文档会烂，测试不会。
+
+
+## 2.50 B50 · 「`BUFFER_FULL` 不是错误，`MPP_OK` 也不代表有帧」：逐包喂硬解时一帧都出不来（2026-12-07）
+
+**现象**
+
+新建「mp4 只 demux → 编码包 → MPP 硬解」的回环探针（T14）。静态部分全绿、`FfmpegCapture` 的
+`read_packet()`/`extradata()` 断言也全绿，只有最后两条红：
+
+```text
+[PASS] 9. MPP 硬解出帧（mp4 → 编码包 → 硬解回环跑通）   ← 实际是 FAIL
+mpp_err: decode_put_packet ret:-1012                       ← 刷屏
+[FAIL] 10. 解码尺寸 = 流分辨率 1920x1080
+[FAIL] 11. 解码画面有内容（Y 抽样不是一色）
+```
+
+关键迷惑点：**`MppDecoder::decode()` 每次返回 `true`**（调用方以为送进去了），而**解码回调一次都没被调**。
+同一份 `MppDecoder` 在 T13 的「编码 3 帧 → 整块喂进解码器」回环里是绿的 —— 所以第一反应会怀疑
+「mp4 的包格式不对（Annex-B？参数集？）」，而不是解码器本身。
+
+**根因原理（两个独立 bug 叠在一起）**
+
+1. **输入端口是有界的：`MPP_ERR_BUFFER_FULL(-1012)` = 背压，不是错误。**
+   `mpp_init(ctx, MPP_CTX_DEC, …)` 内部把解码器的输入 port 建好：`mInputTaskCount = 4`（4 个 task）
+   且 `mInputTimeout = MPP_POLL_NON_BLOCK`（`mpp.c` 的 `mpp_init`）。于是
+   `mpp_put_packet → mpp_poll(mInputPort, MPP_POLL_NON_BLOCK)` 只要 4 个 task 都被解码线程占着，
+   `mpp.c` 立刻设 `ret = MPP_ERR_BUFFER_FULL;` 返回 —— **一毫秒都没等**。
+   原实现把它当致命错误：
+
+   ```cpp
+   ret = m_mpp_api->decode_put_packet(m_mpp_ctx, pkt);
+   mpp_packet_deinit(&pkt);
+   if (ret != MPP_OK) { mpp_err(...); return false; }   // ← 这里
+   ```
+
+   T14 是**逐包喂**（一包 ≈ 33 ms 一帧），40 包只有前 4~5 包进得去，IDR 之后的 P 帧全被丢；
+   更糟的是上层拿到 `false` 别无选择（包已经不在自己手里了），只能继续喂下一包 → **越喂越丢**。
+   官方 `mpi_dec_test` 的写法就是 `do { ret = decode_put_packet(ctx, pkt); } while (ret == MPP_ERR_BUFFER_FULL);`
+   —— 「满了就等一等再塞」才是这个返回值的语义。
+
+2. **输出端口默认非阻塞：没有帧时返回的是 `MPP_OK` + `frame == NULL`，不是 `MPP_ERR_TIMEOUT`。**
+   同一个 `mpp_init` 把 `mOutputTimeout` 也设成 `MPP_POLL_NON_BLOCK`。`mpp_get_frame` 在输出 list
+   为空时的分支是 `*frame = NULL; return MPP_OK;` —— **成功**。原实现（上一轮改成的 `DrainFrames`）：
+
+   ```cpp
+   ret = m_mpp_api->decode_get_frame(m_mpp_ctx, &frame);
+   if (ret != MPP_OK && ret != MPP_ERR_TIMEOUT) { ... }
+   if (!frame) return;          // ← 第一次「暂时没帧」就整体退出
+   ```
+
+   `decode()` 是「put 一次 → `DrainFrames(50)`」，而 MPP 解码是**异步**的：put 成功那一刻帧还在
+   解码线程里。`!frame` 立刻 return ⇒ **`wait_ms` 参数从来没生效过**，等价于每包都「问一句有没有帧，
+   没有就走」。逐包喂的链路里没有第二次机会 → 帧数恒 0。
+   （对比 T13：一次 `decode()` 里塞 3 帧、再等帧；且 `MPP_ERR_TIMEOUT` 分支之前被误当成唯一
+   「没帧」表征，`!frame` 这条恰好被「已经取到过帧」的场景掩盖。）
+
+**为什么 T13 绿、T14 红（这才是它藏得住的原因）**
+
+| | T13 编→解回环 | T14 demux→硬解 |
+| --- | --- | --- |
+| 喂法 | 编码器回调里攒 3 包，**一次性**送进 `decode()` | demux 循环 **逐包** `decode()`，40+ 包 |
+| 输入 task 压力 | 3 包 < 4 个 task，永远不 `BUFFER_FULL` | 包速率≈帧率，长期贴着 4 个 task 打满 |
+| 取帧时机 | 送完之后调用方还继续喂，总有一次撞上帧已就绪 | 每包只问一次，没有「下一轮」 |
+
+两个 bug 都只在**持续逐包喂**时暴露：`BUFFER_FULL` 需要「输入长期满」，`wait_ms` 失效需要
+「put 与 get 之间帧还没解完」。T13 的规模刚好把两者都绕开了。
+
+**解决措施**
+
+1. `SendPacket()` 抽出「送一包」并改成**有界重试**（`rk_mpp_decoder.cpp`，`kPutRetryMs = 200`：
+   1080p30 一帧 33 ms，4 个 task 最长约 1 帧周期，200 ms 留足余量）：
+
+   * 每轮**重新** `mpp_packet_init(&pkt, data, len)` —— 上一轮的包已被 MPP 消费，不能复用；
+   * `ret == MPP_OK` → 成功；`ret != BUFFER_FULL` → 真错误，打日志返回 false；
+   * `ret == BUFFER_FULL` → 先判 deadline，超时才认输并**打印丢了多少字节**
+     （`input queue full for >200 ms, drop N bytes`），**不把调用方永久挂住**；
+   * 未超时就 `DrainFrames(0)`（顺手把已就绪的帧取走，既让输出侧不堆积、也让上层更早看到画面）
+     + `usleep(1000)` 再试。
+   * 包体生命周期是安全的：`mpp_packet_init` 建的是「无 buffer 的包」，`mpp_put_packet` 走
+     `mpp_packet_copy_init` 把数据拷进 MPP 内部 pool，所以 put 完立刻 `mpp_packet_deinit`、
+     调用方的 `std::vector` 下一行析构都没问题。
+
+2. `DrainFrames(wait_ms)` 改成语义正确的两段式：**第一帧**允许等到 `deadline`（这才是 `wait_ms`
+   的真实语义），**一旦取到过帧**（`got_any`）就不再等 —— 后续「暂时没帧」直接返回，否则每个
+   空包都白等一个 `wait_ms`，会把实时链路按 `wait_ms/包` 拖慢。同时把「没帧」的两种表征都算进去
+   （`MPP_ERR_TIMEOUT` 或 `MPP_OK + !frame`），并在每轮 `mpp_frame_deinit(&frame)` 之后
+   **显式 `frame = nullptr`**（deinit 后指针悬空，不清会在下一轮把野指针交给 `EmitDecoded`）。
+
+3. `open()` 的日志按参数打 `H264`/`HEVC`（原来写死 `HEVC`，T14 走 H.264 时日志把人往错方向带）。
+
+4. 把结论钉进 T14（`scripts/tests/run_t14_demux_mpp.sh` + `t14_demux_mpp.cpp` 12 条断言）：
+   逐包喂 40+ 包必须出帧、尺寸 = 流分辨率、Y 抽样非一色、`set_extradata()` 预热后剥掉内联
+   SPS/PPS 仍能解、旧的软解路径 `open()+read_frame()` 不回归。
+
+**面试怎么讲**
+
+一句话 ——「**厂商 API 的返回值要先分清哪一类是'正常反馈'**：`BUFFER_FULL` 是背压不是错误，
+`MPP_OK + NULL` 是'暂时没有'不是'成功拿到'」。
+
+完整版：现象是 `decode()` 全 true、回调 0 次，先排除「包格式不对」（T13 同一解码器是绿的）。
+读 MPP 源码看到 `mpp_init` 把输入/输出 port 都设成 `MPP_POLL_NON_BLOCK`、输入只有
+`mInputTaskCount = 4` 个 task，于是两个坑一起浮出来：写侧把背压当致命错（照官方 `mpi_dec_test`
+改成有界重试），读侧把「暂时没帧」当「别等了」（改成第一帧等 deadline、之后非阻塞排空）。
+再加一条工程判断：**重试必须有界**，真卡死时打丢包字节数返回 false，而不是把调用方挂死；
+**顺手取帧**则是把等待时间利用起来，而不是纯 sleep。
+最后把两种规模都写进验收：T13 证明「能解」，T14 证明「持续逐包能解」—— 只留小规模那条，
+这两个 bug 会一直绿着。
+
+## 2.51 B51 · 「画面问题」不一定是画图那一层：三个同源缺陷（时间戳单位 / 帧边界 / 行对齐）（2026-12-08）
+
+**现象**
+
+用户报 P0：「**0 通道镜头移动，会出现底部横条纹闪烁**」。这一路是
+`dev:/dev/video0`（640×480 YUYV@30）→ RGA 色转+3×/2.25× 放大到 1920×1080 → OSD 标题 →
+H.265(FIXQP33/4096k) → RTSP。现象只在**画面/镜头在动**时明显，静止时几乎看不出来。
+
+**关键判断：先别改代码，先问"哪一级是脏的"**
+
+"底部 + 运动才显"这个组合能对上**至少六种**完全不同的机制（源帧丢包、RGA 少写底部行、
+RGA 残留上一帧、编码器越界读、池块别名竞争、播放端丢帧），改错一级就白改。
+所以逐级做**可判定的测量**（结论全部是"这一级干净"）：
+
+| 级 | 判定方法 | 结论 |
+| --- | --- | --- |
+| V4L2 | 90 帧打 `bytesused` / `flags` / `sequence` | 满帧 614400、`ERROR` 帧 0、跳号 0 → 源完整 |
+| RGA | 目标帧预填 0xAA，blit 后逐行数残留 | Y 1080 行 + UV 540 行**全写满** → 不是"少写底部" |
+| RGA（时域） | 60 帧算每行帧间差 | 底部 `temporal≈0.47`（≠0）→ **不是**残留上一帧 |
+| RGA（结构） | 同源 sws 对照：梳状度 / 行均值剖面 / 自相关 | RGA ≈ sws（2.76 vs 2.48、剖面逐项一致）→ 无隔行横带 |
+| 编码器 | 「底部 16 行 Y=60」标记 + 8 帧编解码 | 底部仍是 60 → 1080 非 16 对齐**没把画质弄坏** |
+| 编码器（运动） | `2.mp4` 40 帧编→解，逐 64 行比对 | 最大误差 2.35（在**顶部**）→ 保真 |
+| MPP 缓冲 | 3 线程抢同尺寸块涂 0xA5 + 主线程编 30 帧 | 零异常 → `put` 早于 `encode_put_frame` 安全 |
+| 生产流 | 录 4 路里的 ch0 → 解码 | 无 slice/参考帧/截断错误，1024 行 CTU 边界无突变 |
+
+**根因原理（三个同源缺陷，都在"帧边界"和"单位"上）**
+
+1. **时间戳单位错，时间轴被压成 1 ms/帧。** `PushNode::sendFrame()` 里
+   `smooth_pts_us = frame_index_ * frame_interval_us_`（`1000000/fps`，**微秒**），
+   直接传进 `zlm_rtsp_input_encodeData()` → `mk_media_input_h265(media, data, len, dts, pts)`
+   —— ZLMediaKit 的 C API 这两个参数是**毫秒**。实测录下来的流：相邻帧只差
+   **90 tick（90 kHz 时基 = 1 ms）**，应为 2970 tick（33 ms），并出现**重复 dts**
+   （`31 >= 31`、`92 >= 92`…，ffmpeg 报 *non monotonically increasing dts*）。
+   播放端拿到一条"几乎不走、还偶尔原地踏步"的时间轴，只能按到达时刻渲染 + 丢弃重复项，
+   **画面运动时**丢帧造成的"上半幅新、下半幅旧"就显出来了；静止时新旧一样，看不出。
+2. **帧边界按 packet 算，而不是按帧算。** 同一个 `sendFrame()` 上方注释已经写明
+   「一帧可能由多个 MPP packet 组成」（录制路径也是这么拼的），但**推流路径是每包一推**，
+   且 `frame_index_` 每包 +1。当前 1080p30 实测 1 包/帧（所以平时看不出来），一旦编码器
+   按切片/SPS-PPS 拆包，同一个画面的**上半幅与下半幅会变成两个"帧"分别带时间戳送出去**
+   —— 播放端先渲染上半幅（下半幅是上一帧残留）、再渲染下半幅，形态正是"底部横条纹闪烁"。
+3. **行对齐差了 8 行，编码器读到缓冲之外。** `open()` 把 `prep:ver_stride` 设成画面高
+   （1080），`encode()` 又 `mpp_buffer_get(NULL, &buf, stride*1080*3/2)` + 一次性 memcpy，
+   而 H.264 宏块行 / H.265 CTU 行都按 **16 行**对齐读取 —— 1080 不是 16 的倍数（1088 才是）。
+   于是最后一行 CTU 越界读 8 行 Y + 4 行 UV（1080p 共 **23040 字节**），读到的是 MPP 组里
+   别的缓冲的残影。本机实测这条**没有**污染可见画面（越界那几行不在 picture 内、被
+   conformance window 裁掉），但它把"边界行内容"交给运气 —— 一旦 MPP 内部布局/版本变化，
+   底部就会翻车，属必须堵的隐患。
+
+**解决措施**
+
+1. 推流改**按帧**推：`sendFrame()` 只把 packet 追加进 `pending_encoded_`（录制与推流共用一份
+   累积），`enc_->encode(fb)` 返回后调新增的 `push_frame_to_rtsp()` —— 每帧一次、
+   推的是**整帧** Annex-B。
+2. 时间轴改**毫秒 + 精确换算**：`pts_ms = frame_index_ * 1000 / fps`（整数运算，30 fps →
+   0,33,66,100,133…，严格单调且不累积截断误差）；`frame_index_` 只在 `push_frame_to_rtsp()` 里
+   **按帧**自增。仍然不用系统时钟（CLOCK_REALTIME 跳变会让时间轴回退）。
+3. 编码器把对齐**收成一处**：`m_hor_stride = align(w,128)` / `m_ver_stride = align(h,16)`，
+   `prep:hor_stride/ver_stride` 与 `mpp_frame_set_hor_stride/ver_stride` 用同一对值；
+   缓冲按 `hor*ver*3/2` 分配，**逐行逐平面**拷贝（源 stride ≠ hor_stride、源高 < ver_stride
+   都不再错位），padding 列与尾部 padding 行先填「标准黑」（Y=16 / UV=128），
+   让界外读到的是确定值而不是别的链路残影。
+
+**验收**（细节 TESTLOG §5.84）
+
+- 时间轴：181 包 / 6.01 s ≈ 30 fps，步长 `2970×119 / 3060×60 / 720×1`，**非正步长 0**，
+  `ffmpeg -loglevel verbose` 无 `non monotonically increasing dts`（修前是 90 tick + 满屏重复告警）。
+- 编码保真不变：40 帧真实运动 `101380` 字节、逐 64 行最大 2.35、均值 1.06（与修前同尺寸）；
+  底部 16 行标记仍为 60。
+- 回归：`make` RC=0、`make test` RC=0（12 脚本、0 条 `[FAIL]`）。
+
+**面试怎么讲**
+
+一句话 ——「**"画面底部有问题"先别改画图那一层**：把'底部 + 运动才显'翻译成可判定的量
+（行是否被写、是否随时间更新、与参考实现的差），一级一级排除，剩下的那一级才是根因」。
+
+完整版：这题的价值不在最后那三行改动，而在**取证顺序**。我先给目标帧预填哨兵证明
+"RGA 写满了 1080 行"，再用 60 帧的逐行帧间差证明"底部一直在更新"（排除残留上一帧），
+再用同源 `sws_scale` 的梳状度/剖面/自相关对齐（排除隔行横带），接着用"底部 16 行标记"
+和 40 帧真实运动内容证明编码器保真 —— 每一步都能**证伪**一个假设，而不是靠看画面猜。
+真正的缺陷是在推流侧被**量化**出来的：录一段流用 `ffprobe` 看 `pts` 步长，只有 90 tick
+（1 ms）而应为 2970 tick（33 ms）+ 重复 dts，于是"ZLM 的 dts/pts 单位是毫秒、我们喂的是微秒"
+一眼就定住了；顺着看代码又发现 `frame_index_` 按 packet 自增（一帧多包就会把下半幅拆成
+新的一帧 —— 这才是用户描述形态的直接对应物），以及 `ver_stride=1080` 未 16 对齐的越界读。
+收尾还做了一次实验：3 线程抢 MPP 缓冲 + 主线程编码，证明"`mpp_buffer_put` 早于
+`encode_put_frame`"是安全的（帧持引用）—— **该不动的地方就别动**，也是结论的一部分。
+
+
+
+

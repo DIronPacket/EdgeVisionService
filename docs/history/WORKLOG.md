@@ -1185,4 +1185,164 @@ RGA 直接吃），而摄像头那一侧的数据在 V4L2 的 **MMAP 内核缓�
 `src/platform/capture/v4l2_source/README.md` §1/§3/§4/§5、`src/platform/README.md` §1。
 
 
+## 2026-12-07 — 性能待办 ② 定案「不做」：mp4 路的 yuv420p→NV12 实测只要 0.53 ms，且 RGA 在本板接不了三平面格式
+
+**问题**：`STATUS.md` §5.2 留着一句「FFmpeg 源（mp4 三路）… `sws_scale` 的 yuv420p→NV12 仍占
+≈2~2.5 ms/帧」。这个数字其实是 §5.78 里 **V4L2** 那一路的色转耗时被顺手搬过来的。真动手前
+先量**自己这条路**，再确认硬件到底能不能接 —— 两件事都做了，结论是"两头都不成立"。
+
+**一、硬件能不能接：不能**（T12 第 ⑦ 段，真 dma-buf + 真像素）
+
+任何含 `YUV420P` 的组合都失败：源/目标任一侧、MPP DRM / dma-heap `system` / `system-uncached`
+三种缓冲全试过（对照的 NV12→NV12 成功）。librga 只回 `improcess: IM_STATUS_FAILED(EIO/驱动失败)`，
+dmesg 给出真因：`rga: rga_mm_map_dma_buffer core[4] map dma buffer error!` + `Failed to map
+attachment, ret[-5]`。⇒ **三平面格式只能跑 RGA2E(core 4)，而本板 RGA2E 映射不了任何 dma-buf**
+（能导 dma-buf 的只有 RGA3 那 4 个 core，且只吃半平面/打包格式）。换缓冲无用 → **不是参数错**，
+这条错误方向彻底排除；也解释了 2026-11-11 那批 `imfill / imblend→NV12 / imcvtcolor` 的 EIO（同一根因）。
+
+**二、就算能接，值不值得：不值得**（`/tmp/probe_sws.cpp`，一次性探针、未入库）
+
+| 源 → 目标（1920×1080 I420→NV12） | sws 均值 |
+| --- | --- |
+| 池块 dma-buf → 池块 dma-buf | 2.92 ms/帧 |
+| 池块 → malloc | 2.95 ms/帧 |
+| **malloc → 池块（= `transfer_frame()` 真实情形）** | **0.53 ms/帧** |
+| malloc → malloc | 0.30 ms/帧 |
+
+慢的是**读** dma-buf（≈1.3 GB/s），**写很快**（≈11 GB/s）—— 所以源是解码器 `malloc` 的 AVFrame 时
+本来就只有 0.53 ms/帧，三路满帧 ≈ 0.05 核（0.6%）。真正的大头是**软解本身**和**编码前的整帧
+`memcpy`**；前者只能靠 MPP 硬解（出口即 NV12，色转连"存在"都不存在）。
+
+**改了什么**（只有测试与文档，生产代码零改动 —— 这是本轮刻意的边界）
+
+1. `scripts/tests/t12_rga.cpp` 第 ⑦ 段：从"像素断言"改成**期望失败**的断言 —— 本板被拒 → PASS；
+   哪天开始成功 → **FAIL + 写明该做什么**（把色转接进 `FfmpegCapture`、本段改像素+耗时断言）。
+   即把硬件结论钉成**可执行翻红告警**，而不是只写在文档里。
+2. `scripts/tests/run_t12_rga.sh` 断言 5 文案补「YUV420P 按预期被驱动拒」。
+3. `src/platform/rga/{README.md,rockchip_rga.cpp}`：实测表加 420P 行；硬约束 4 补根因、新增第 6 条
+   （"`YUV420P` 本板不可用，别再试"）。**这一条是给下一个人省时间的**：枚举值是合法值，不写清楚
+   一定会有人再试一遍。
+4. `src/platform/include/rga_interface.h`：`YUV420P` 枚举注释写明不可用 + 证据指针。
+5. `src/platform/capture/ffmpeg_source/README.md` §3：新增第 6 条「色转留 CPU（已定案，别再改）」。
+6. `docs/STATUS.md` §5.2：② 从"仍待办"改成"已定案不做"，附两组数字并纠正那个 2.4 ms 的来源。
+
+**验收**：`make` RC=0；`./scripts/tests/run_t12_rga.sh` **PASS=7 FAIL=0 SKIP=0**（⑦ 行
+`返回=0（本板期望 0）` / `err=improcess: IM_STATUS_FAILED(EIO/驱动失败)`）。
+
+**没做（写明）**：没改 `FfmpegCapture`；没去追"让 RGA2E 能映射 dma-buf"（要动驱动/固件，
+收益 0.05 核，不值）；MPP 硬解另立任务（那才是 mp4 路真正该省的）。
+
+记录：TESTLOG §5.82（L2 · 含两张探针表与"未做"声明）、BUG_CASES §2.49、INTERVIEW §4.60。
+
+
+## 2026-12-07 — mp4 采集直通硬解：只 demux 的编码包通路 + `MppDecoder` 逐包喂通（T14）
+
+**起因**：mp4 三路的 CPU 大头是「FFmpeg **软解** + `sws_scale`」。同日上一条已经证明色转那 0.53 ms
+不值得动，真正该省的是软解本身 —— 板上有 VPU，MPP 硬解出口就是 NV12。但要接硬解，需要的只有一样
+东西：**编码包**（H.264/H.265 码流），不需要解出来的那一帧。
+
+**改了什么**
+
+1. **新接口** `src/platform/include/encoded_packet_source.h`（新增文件，上层唯一可见的契约）：
+
+   * `open_demux(src)` —— 只 `avformat_open_input` + 找视频流，**不建软解器**（与 `CaptureInterface::open()`
+     的区别就在这一步）；
+   * `set_annexb_output(on)` —— 默认开：mp4/mov 的 AVCC（长度前缀 + avcC/hvcC）→ Annex-B，
+     并在首包前补 SPS/PPS。MPP 解析器只吃起始码；源本来就是 Annex-B（RTSP / MPEG-TS）时
+     该开关无副作用（`h264_mp4toannexb` 会识别并原样透传）；
+   * `read_packet(EncodedPacketView*)` —— 阻塞读**一个视频包**（音频/字幕内部丢弃），
+     `view.data` 指向源内部缓冲，只在「下一次 `read_packet()` / `close()`」之前有效；
+   * `extradata(size_t*)` —— Annex-B 参数集（H264 = SPS/PPS，H265 = VPS/SPS/PPS），给硬解预热用；
+   * `CreatePacketSource()` 工厂（`capture_factory.cpp`，目前统一返回 `FfmpegCapture`）。
+
+   单独抽成接口而不是复用 `CaptureInterface`：守 platform 隔离 —— pipeline / 探针只 include 这个头，
+   不碰 `ffmpeg_capture.h`（那里 `extern "C"` 拉进一堆 `libav*`）。T14 断言 3 用 grep 把它钉住。
+
+2. **`FfmpegCapture` 同时实现两条正交通路**（`ffmpeg_capture.{h,cpp}`）：`open()` + `read_frame()`
+   （软解，旧路径，**行为不变**，T14 断言 3/4 回归）与 `open_demux()` + `read_packet()`（直通，新路径）。
+   BSF 用 `av_bsf_alloc/av_bsf_init`（`h264_mp4toannexb` / `hevc_mp4toannexb`），BSF 必须拿到流的
+   avcC/hvcC extradata 才能补参数集；建失败只试一次（`m_bsf_failed`）之后原样透传，不每包重试。
+   `close()` 一并释放 `m_bsf_ctx` / `m_pkt_out`，并把每流状态复位（否则第二次 `open_demux()` 泄漏）。
+
+3. **解码器接口补两个可选能力**（`decoder_interface.h`，都是**带默认实现**的虚函数，空后端/软解
+   后端零改动）：`set_extradata(data, len)`（Annex-B 参数集预热）与 `needs_annexb()`（该后端是否
+   要求起始码）。
+
+4. **`MppDecoder` 真吃硬解链路**（`rk_mpp_decoder.{h,cpp}`）：`needs_annexb() → true`；
+   `set_extradata()` 缓存参数集，只在**第一次** `decode()` 时拼在包前送一次（幂等、代价几十字节）。
+
+5. **顺手修掉两个真 bug（T14 逐包喂才暴露，都不在上一轮 T13 的覆盖范围内）**：
+   ① `MPP_ERR_BUFFER_FULL(-1012)` 是输入 port（`mInputTaskCount = 4` + `MPP_POLL_NON_BLOCK`）的
+   **背压**，被当致命错误 → 只有前 4~5 包进得去、P 帧全丢；改成 `SendPacket()` 有界重试
+   （`kPutRetryMs = 200`，每轮重新 `mpp_packet_init` + 顺手 `DrainFrames(0)` + `usleep(1000)`，
+   超时才认输并打丢包字节数）。② 输出 port 非阻塞时「没帧」返回 **`MPP_OK` + `frame == NULL`**
+   （不是 `MPP_ERR_TIMEOUT`），原 `if (!frame) return;` 让 `wait_ms` 形同虚设 → 帧数恒 0；
+   `DrainFrames()` 改成「第一帧等到 deadline、取到过帧后非阻塞排空」+ deinit 后清 `frame`。
+   原理 → `BUG_CASES §2.50`，面试说法 → `INTERVIEW §4.61`。
+
+6. **顺手订正**：`open()` 的日志原来写死 `HEVC`，T14 走 H.264 时日志把人往错方向带 → 按参数打。
+
+**验收**（新增 T14 `scripts/tests/{run_t14_demux_mpp.sh,t14_demux_mpp.cpp}` + `test_demux_mpp` target，
+注册在 `src/platform/CMakeLists.txt`，同 `test_adapters` 手法）
+
+| 项 | 结果 |
+| --- | --- |
+| `make -j8` | RC=0 |
+| `run_t14_demux_mpp.sh` | **PASS=4 FAIL=0 SKIP=0**（静态 3 条 + 动态 1 条），探针内层 **12 条全 PASS** |
+| 其中关键 3 条 | mp4 → 编码包 → 硬解出帧且尺寸 = 1920×1080、Y 抽样非一色；`set_extradata()` 预热后**剥掉内联 SPS/PPS 仍能解**；旧软解路径 `open()+read_frame()` 不回归 |
+| `run_t13_adapters.sh` | **PASS=6 FAIL=0 SKIP=0**（改 `SendPacket`/`DrainFrames` 没弄坏编→解回环） |
+| `make test` | 11 → **12** 个脚本，RC=0 全绿（明细 TESTLOG §5.83） |
+
+**边界（写明没做）**：① **没有节点在用这条通路** —— `module_vi` 仍是 `CaptureInterface::open() +
+read_frame()`（软解），要把 mp4 路切到「demux → `MppDecoder` → 池块」还得给节点加一次后端二选一 +
+帧内存归属（MPP 出的是 `FrameBuffer` 自有内存，不是池块），属独立任务；② 只验了 H.264 mp4
+（`config/2.mp4`），H.265 mp4 未测；③ RTSP/TS 源没测（`set_annexb_output` 对它们理论上是透传）；
+④ 没做 EOS flush / 动态分辨率重配。
+
+记录：TESTLOG §5.83、BUG_CASES §2.50、INTERVIEW §4.61；接口与实现说明更新在
+`src/platform/include/README.md` §1、`src/platform/decoder/README.md` §1/§3/§4、
+`src/platform/capture/ffmpeg_source/README.md` §2/§5、`scripts/tests/README.md` §1。
+
+
+## 2026-12-08 — ch0「底部横条纹闪烁」逐级排除；修推流时间轴（单位/帧边界）与编码器 `ver_stride` 对齐
+
+**起因**：用户报 P0 —— 0 通道镜头移动时底部横条纹闪烁。链路 `dev:/dev/video0`（640×480 YUYV@30）
+→ RGA 色转+缩放 1080p → OSD 标题 → H.265(FIXQP33/4096k) → RTSP。
+
+**先取证后动手**：写了 5 个一次性探针（都在 `/tmp`，未入库）把"哪一级是脏的"钉成数据 ——
+V4L2 90 帧（满帧 / 0 ERROR / 0 跳号）、RGA 哨兵探针（1080+540 行全写满）、60 帧时域探针
+（每行都在更新，底部 `temporal≈0.47`）、同源 `sws_scale` 对照（梳状度 2.76 vs 2.48、行均值剖面与
+自相关逐项一致）、编码器底部标记探针（60 精确保留）、真实运动素材编解码保真（逐 64 行 ≤2.35，
+最大在顶部）、MPP 缓冲抢占压力测试（3 线程抢块 + 主线程编 30 帧，零异常 ⇒ `mpp_buffer_put`
+早于 `encode_put_frame` 安全，**不动**）。结论：采集 / RGA / 编码 / 池内存都干净，缺陷在推流侧与编码器。
+
+**改了三处（同源：帧边界 + 单位 + 行对齐）**
+
+1. `pipeline/module_push/module_push.{h,cpp}`：删除 `frame_interval_us_`；`sendFrame()` 改为**只累积**
+   进 `pending_encoded_`（录制与推流共用一份整帧码流）；新增 `push_frame_to_rtsp()`，在
+   `run()` 里 `enc_->encode()` 返回后**按帧**推一次，时间戳 `pts_ms = frame_index_ * 1000 / fps`
+   （毫秒、整数精确、严格单调、按帧自增、不用系统时钟）。
+2. `platform/encoder/rk_mpp_encoder.{h,cpp}`：新增 `m_hor_stride/m_ver_stride`（`align(w,128)` /
+   `align(h,16)`，1080 → **1088**），`prep:hor_stride/ver_stride` 与 `mpp_frame_set_*_stride`
+   **用同一对值**；`encode()` 按对齐尺寸 `mpp_buffer_get`，改为**逐行逐平面**拷贝，
+   padding 列与尾部 padding 行先填标准黑（Y=16 / UV=128）。
+3. 文档：`module_push/README.md` §4（时间戳单位 / 帧边界）、`platform/encoder/README.md` §3
+   （对齐与越界读）。
+
+**验收**：`make` RC=0；编码保真与修前**逐字节同尺寸**（`101380` B、max 2.35、mean 1.06），
+底部标记仍 60；真跑 4 路录 ch0 6 s：181 包、步长 `2970×119 / 3060×60 / 720×1`、**非正步长 0**、
+声明时长 6.01 s ≈ 30 fps、`ffmpeg -loglevel verbose` **无** `non monotonically increasing dts`
+（修前是 90 tick + 满屏重复告警）；`make test` **RC=0（12 脚本、0 条 `[FAIL]`）**，逐脚本计数与基线一致
+（T3=116 / T5=65·SKIP2 / T8=20 / T11=115·SKIP2 / T12=7 / T13=6 / T14=4）。
+
+**边界（写明没做）**：① 静态场景下"底部横条纹"本身**没有复现**（相机不能由我移动）——
+三处修复都是"实证缺陷"，若用户侧仍能看到，下一步按「录 20 s + 摇镜头」的时域数据判定
+采集侧还是推流 / 播放侧；② 该 UVC 机芯**没有** `power_line_frequency`（只有亮度 / 对比度 / 饱和度 /
+色调 / 白平衡自动），50 Hz 工频横带不在软件可解范围；③ 没把"一帧多包"做成可复现用例
+（当前编码配置恒 1 包/帧），只在代码层面把帧边界收口。
+
+记录：TESTLOG §5.84、BUG_CASES §2.51、INTERVIEW §4.62；现状回写
+`docs/HANDOFF.md` §0 事实卡 / §1.2 / §1.9、`docs/STATUS.md` §4.1/§4.2。
+
+
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)
