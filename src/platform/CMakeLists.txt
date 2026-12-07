@@ -55,3 +55,19 @@ endif()
 #     （ready()==false），target 一定存在 —— 这样链接语句与节点代码都不用加条件。
 # ============================================================
 add_subdirectory(rga)
+
+# ============================================================
+# T13 验收：编解码适配器（平台工厂 + 编→解回环）
+#   源码 scripts/tests/t13_adapters.cpp，由 scripts/tests/run_t13_adapters.sh 触发。
+#   · 断言 CreateEncoder() / create_decoder() **有实现**（decoder 侧曾长期只有声明）；
+#   · rk3588 上跑「编码 → 解码」回环，第一次真正执行 MppDecoder 那条路径；
+#   · 非 rk3588 两份都是空后端 → 探针返回 1 → 脚本记 SKIP。
+#   两个子库都开才编：关掉 encoder / decoder 就没有被测对象。
+# ============================================================
+if(BUILD_ENCODER_MODULE AND BUILD_DECODER_MODULE)
+    add_executable(test_adapters
+        ${PROJECT_SOURCE_DIR}/scripts/tests/t13_adapters.cpp
+    )
+    target_link_libraries(test_adapters PRIVATE encoder decoder frame_pool_api)
+    message(STATUS "tests: test_adapters（T13 编解码适配器验收）已加入")
+endif()

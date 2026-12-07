@@ -3,10 +3,15 @@
 
 #include "pipeline_node.h"
 #include "encoded_packet.h"
-#include "rk_mpp_encoder.h"
+// ★ 只 include 平台层的**抽象接口**，不再 include rk_mpp_encoder.h：
+//   那个实现头会继续拉进 rockchip/rk_mpi.h，于是 pipeline 层（含 node_factory.cpp）
+//   的编译就绑死在厂商 SDK 上 —— 换芯片时第一个编不过的是 pipeline。
+//   ZLM 的 zlm_push_server.h 仍是实现头（推流侧走接口化属待办，见 WORKLOG）。
+#include "encoder_interface.h"
 #include "zlm_push_server.h"
 #include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <queue>
 #include <string>
 #include <thread>
@@ -58,7 +63,9 @@ private:
   ZlmServerStreamHandle m_handle = nullptr;
   ZlmFrameCodec codec_type_ = ZLM_FRAME_VIDEO_H265; // 推流侧 codec
   CodingType codec_coding_ = VIDEO_CodingH265;      // 编码器侧 codec
-  MppEncoder enc;
+  // 编码器由平台层工厂提供（CreateEncoder()：rk3588=MPP 硬编，其它平台=空后端）。
+  // 持接口指针而不是具体类：换芯片 / 换软编 / 单测注入假编码器都不用改本文件。
+  std::unique_ptr<EncoderInterface> enc_;
 
   // 推流配置（由 set_data 从 json 解析更新，见 config/push.json）
   bool config_loaded_ = false;

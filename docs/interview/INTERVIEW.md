@@ -2511,4 +2511,67 @@ make: *** [Makefile:344: test] Error 1
 顺带踩到一个经典坑：自研库不能和厂商库同名 —— soname 撞了之后链接器会在"我的库"里找厂商符号，
 报错看起来像自己缺符号，其实是被自己的产物挡住了。**这类问题只信 `objdump -p` / `readelf -d` 的输出。**」
 
+### 4.59 「接口声明了、库也编了，为什么这条路径一次都没跑过？」——死代码里藏着三个必崩点（2026-12-07）
+
+**现象**
+
+做「外层只调用」收口时按用户的问题盘点 platform 层：`decoder_interface.h` 里声明了工厂
+`std::unique_ptr<DecoderInterface> create_decoder();`，但 `grep -rn create_decoder src/` **只命中这个头**；
+同时 `rk_mpp_decoder.cpp`（145 行）每天都编进 `libdecoder.so`，却**一个调用方都没有** —— 全仓找不到
+`new MppDecoder`。也就是：**声明缺实现（谁调谁链接失败）+ 实现零调用（永远不会链接失败）**，
+两件事正好互相掩护，让这条解码路径从写下那天起一次都没执行过。
+
+再顺着读代码，发现三处"一调就崩"：
+
+```cpp
+MppCtx* m_mpp_ctx{nullptr};                 // ① MppCtx 本身就是 void* 句柄
+mpp_create(m_mpp_ctx, &m_mpp_api);          //    传 void**，应为 &m_mpp_ctx
+m_mpp_api->control(m_mpp_ctx, …);           //    拿到的是「指针变量的地址」
+// （全文没有 mpp_init —— control / put_packet 在 init 之前一律无效）
+FrameBuffer fb{}; memcpy(fb.data, …);        // ② data[3] 全是 nullptr → 踩栈
+// ③ do{…}while(ret==MPP_OK) 里 timeout 分支 continue → 没有帧时每 1ms 空转且永不退出
+```
+
+**根因原理**
+
+1. **"能编"与"能跑"是两件事，而构建系统只保证前者**。`libdecoder.so` 每天产出、`make` 零 warning、
+   连 `T8` 的依赖断言都是绿的 —— 这些事实全是真的，但它们**没有一个证明这条路径被跑过**。
+   这和"断言过时导致 8 个脚本一年没跑"（§4.55）是同一类认知错误：把绿的构建/测试当成正确性证明。
+2. **`MppCtx` 是句柄本身（`typedef void*`），不是句柄的指针**。多声明一层 `*` 后，
+   `void**` → `void*` 是**合法隐式转换**，编译器不会报错；`control()` 于是拿到栈上那个指针变量的地址，
+   MPP 内部当对象解引用 —— 只有真跑才炸。**类型系统在这里帮不了你，C 风格句柄 API 都这样。**
+3. **`mpp_create` ≠ 可用**：`mpp_init(ctx, MPP_CTX_DEC, coding)` 才把 ctx 绑成"解码器 + 某编码协议"。
+   缺这一步，后面每个 `control()` 都返回失败，写代码的人却只会看到"解码不出帧"。
+4. **`FrameBuffer::data` 是 `uint8_t*[3]`（指针数组），不是缓冲区**。`fb{}` 之后三个元素是 `nullptr`，
+   `memcpy(fb.data, …)` 的写入目标是数组对象自身（栈上 24 字节）→ 必踩栈；而且 MPP 输出的
+   `hor_stride × ver_stride` 与本帧宽高不等，必须**逐行按 stride 拷**（NV12 的 UV 起点 = `hor_stride × ver_stride`）。
+5. **`continue` 会跳过 `while` 的条件求值**：`do{… if (timeout) { usleep; continue; } …} while (ret==MPP_OK)`
+   在"没帧"时形成无限空转 —— 有帧时完全正常，只在异常路径上把线程钉死。
+
+**解决措施**
+
+1. 类型与生命周期：`MppCtx* m_mpp_ctx` → `MppCtx m_mpp_ctx`，`mpp_create(&m_mpp_ctx, &m_mpp_api)`；
+   补 `mpp_init(...)`（**自由函数**，不是 `MppApi` 成员）；失败走 `close()` 回收。
+2. 输出改成 `EmitDecoded()`：`FrameBuffer::Allocate(w,h,NV12)` → 按源 `hor_stride` / 目标 `stride`
+   逐行拷 Y 与 UV → 回调期间有效、返回后 RAII 自动 `Release`。
+3. 取帧改成 `DrainFrames(wait_ms)`：`steady_clock` 截止时间 + 有限重试；`frame==nullptr` 立即返回；
+   `info_change` 分支补 `MPP_DEC_SET_OUTPUT_FORMAT` + `MPP_DEC_SET_INFO_CHANGE_READY`。
+4. 补 `create_decoder()` 实现（rk3588 = `MppDecoder`，非 rk3588 = `null_decoder.cpp` 空后端），
+   声明与实现闭环，调用方不再 `new` 具体类。
+5. **把"能编 ≠ 能跑"变成机制**：新增 T13 `scripts/tests/{t13_adapters.cpp,run_t13_adapters.sh}` +
+   `test_adapters` target —— 静态断言 `libdecoder.so` **必须导出** `create_decoder`（防"声明了没实现"再次出现），
+   动态跑「编码 3 帧 → 收 Annex-B → 喂解码器 → 必须吐帧、尺寸对、Y 抽样非一色」。
+   同时把「pipeline 不许 include RK 实现头」也写成断言（同脚本断言 1）。
+
+**面试怎么讲**
+
+一句话 ——「**没被调用过的代码不是"没问题的代码"，是"问题还没暴露的代码"**」。
+我会把这个过程讲成三步：先**发现矛盾**（工厂只有声明没有实现、实现编进 `.so` 却零调用方），
+再**判断风险**（不是补个工厂就完事，而是"这条路径从没跑过"，必须先让它真跑一次），
+最后**留下机制**（回环写成可执行验收 + 一条符号表断言，谁删掉工厂或让实现掉出编译，测试立刻红）。
+技术上可以顺带讲三个可复用的坑：C 风格句柄 API 里 `void*` 和 `void**` 只差一个 `*` 却语义天差地别，
+而编译器不拦；`create` 之后往往还要 `init` 才能用；结构体里的"指针数组"字段被 `{}` 初始化后往里
+`memcpy` 是踩栈 —— 这三点都是"必须真跑才暴露"的类型，所以**能不能真跑，本身就是一种工程质量**。
+
+
 ---

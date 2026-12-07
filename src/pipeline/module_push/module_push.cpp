@@ -38,8 +38,13 @@ void PushNode::start()
     }
   }
 
+  // 编码器实例由平台层工厂提供（rk3588=MPP 硬编；其它平台=空后端，open() 必失败，
+  // 走下面 run() 里本来就有的"编码器打不开"降级分支）。节点代码不知道后端是谁。
+  if (!enc_)
+    enc_ = CreateEncoder();
+
   // 回调与 ZLM 无关：只录像不推流（enable=false）时也必须拿到码流
-  enc.set_encode_callback(sendFrame, this);
+  enc_->set_encode_callback(sendFrame, this);
 
   // 1. 初始化 ZLM
   init_zlm_push();
@@ -251,7 +256,7 @@ void PushNode::init_zlm_push() {
             << app_ << "/" << stream_ << "（transport=" << transport_
             << "，实际由播放端 SETUP 决定）" << std::endl;
   // 回调上下文传 this：句柄与时间戳步长都从实例读
-  enc.set_encode_callback(sendFrame, this);
+  enc_->set_encode_callback(sendFrame, this);
 }
 
 void PushNode::run()
@@ -288,7 +293,7 @@ void PushNode::run()
                     << std::endl;
         }
         // 编码器按帧真实尺寸打开，否则 MPP 会直接报错
-        if (enc.open(fb->width, fb->height, codec_coding_, fps_, bitrate_kbps_))
+        if (enc_->open(fb->width, fb->height, codec_coding_, fps_, bitrate_kbps_))
         {
           encoder_ready = true;
           std::cout << "[" << get_full_name() << "] encoder opened: " << fb->width
@@ -313,7 +318,7 @@ void PushNode::run()
       }
       else
       {
-        enc.encode(fb);
+        enc_->encode(fb);
         // printf("successfully encode  frame\n");
       }
       // 本节点耗时统计：结束时间戳（推给下游/归还池子之前）

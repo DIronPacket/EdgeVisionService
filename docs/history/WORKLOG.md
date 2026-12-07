@@ -1090,5 +1090,57 @@ ai 元素关 → `ai=0` 且无计数行；均 `FreeMem 50 块 / 150 槽位` + `R
   + 29.5~30.8 fps + `FreeMem 50 块/150 槽位` + 正常退出；PiP 临时配置 `PiP 后端: rga` 且 0 失败告警。
 * 记录：TESTLOG §5.79（L2）、BUG_CASES §2.47、INTERVIEW §4.58、`src/platform/rga/README.md`。
 
+### 2026-12-07 · 「外层只调用」收口：编码器工厂化 + 解码器死代码变活（档 1 + 档 2a）
+
+起因（用户）：**「rk 模块的实现都在 platform 里面了吗，在外层希望都是调用」**。只读盘点结论：
+6 类 RK 相关实现里 4 类在 platform（RGA / MPP 编码 / MPP 解码 / V4L2），2 类**不在**
+（RKNN 在 `module_ai/ai_engine.cpp`、MPP DRM 帧内存在 `common/frame_mem.cpp`）；并且「外层只调用」
+实测有 3 处**真违约**：`module_push.h:6` include 实现头 `rk_mpp_encoder.h`（→ `rockchip/rk_mpi.h`，
+沿 include 链传到 `node_factory.cpp`，换芯片第一个编不过的会是 pipeline）、按值持有 `MppEncoder enc;`、
+`module_vi.h:6` 死 include。用户拍板做「档 1 + 档 2a」（档 3 = RKNN 搬进 platform，改依赖闭包，独立立项）。
+
+**档 1：pipeline 只依赖 platform 接口（不动依赖闭包）**
+
+* `platform/include/encoder_interface.h` 增工厂声明 `std::unique_ptr<EncoderInterface> CreateEncoder()`
+  —— 命名沿用 `CreateCapture` / `CreateRga`；解码侧 `create_decoder()` 保持历史小写名**不改**（改名属独立任务，
+  已在头注释与 README 里标明）。
+* `encoder/rk_mpp_encoder.cpp` 末尾实现工厂；新增 `encoder/null_encoder.cpp`（非 rk3588：`open()` 恒 false +
+  一行说明，`PushNode` 走它本来就有的「编码器打不开」降级分支：打印 `failed open enc`、发空包、块照常归还）。
+* `encoder/CMakeLists.txt` 按平台二选一（`rk_mpp_encoder.cpp` / `null_encoder.cpp`），与 `rga/` 同一手法；
+  两份 TU 各自提供 `CreateEncoder()`，同一时刻只有一份参与编译。x86 的 `ffmpeg_encoder.cpp` 仍不编
+  （`open()` 还是旧签名 `(int,int,PixelFormat,…)`，与当前接口不符，复活软编属独立任务）。
+* `module_push.h`：`#include "encoder_interface.h"` + `std::unique_ptr<EncoderInterface> enc_`；
+  `module_push.cpp` 三个调用点 `enc.` → `enc_->`，`start()` 里一次 `CreateEncoder()`。**行为零变化**
+  （三个调用点本来就是接口方法，`MppEncoder : public EncoderInterface`）。
+* `module_vi.h` 删死 include（全文件未使用，却把 `rockchip/*.h` 拖进 pipeline 的头依赖链）。
+
+**档 2a：`create_decoder()` 从「孤儿声明」变成真能跑**
+
+`decoder_interface.h` 声明 `create_decoder()` 但**全仓没有实现**，`rk_mpp_decoder.cpp`（145 行）编进
+`libdecoder.so` 却没有任何调用方 —— 从写下那天起**一次都没执行过**，里面藏着三个必崩 bug（详见 BUG_CASES §2.48）：
+① `MppCtx* m_mpp_ctx`（应为 `MppCtx`，`MppCtx` 本身就是 `void*` 句柄）→ `control()` 拿到的是指针变量的地址；
+② **漏 `mpp_init()`**；③ `FrameBuffer fb{}; memcpy(fb.data, …)` 往**指针数组自身地址**写（三个元素全是 nullptr）。
+修法：成员改 `MppCtx` + `mpp_create(&m_mpp_ctx,…)` + `mpp_init(...)`（**自由函数**，不是 `MppApi` 成员）；
+解码输出走新 `EmitDecoded()`（`FrameBuffer::Allocate(w,h,NV12)` + 逐行按源 `hor_stride` / 目标 `stride` 拷 Y 与 UV，
+NV12 的 UV 起点 = `hor_stride * ver_stride`）；取帧改 `DrainFrames(wait_ms)`（**有上界**：原实现
+`while (ret == MPP_OK)` + timeout `continue`，没有帧时会每 1 ms 死转且无退出条件）。
+新增 `decoder/null_decoder.cpp`（非 rk3588；`ffmpeg_decoder.cpp` 仍引用 `FrameBuffer` 已删除的
+`linesize` / `pixel_fmt` 字段，同样不参与编译）。
+
+**验收新增 T13**：`scripts/tests/{t13_adapters.cpp,run_t13_adapters.sh}` + `test_adapters` target
+（注册在 `src/platform/CMakeLists.txt`，`make test` 的 `run_t*.sh` glob 自动纳入）。静态 4 条
+（`src/pipeline` 无 RK 实现头 / `libencoder.so` 导出 `CreateEncoder` / `libdecoder.so` 导出 `create_decoder` /
+`evs_comm`+`evs_upgrade` 无编解码器依赖）+ 动态 10 条（工厂非空 → 编码 3 帧 → Annex-B → 喂解码器 →
+吐出 640x480 且 Y 抽样非一色）。
+
+**实测**：`make` RC=0 零 warning；`make test` RC=0（**11 个脚本全过**：T13 6/6、T12 6/6、T8 20/20、T9/T11 ALL PASS、T3 116、T5 65）；
+单路冒烟（mp4 源 + 8650 端口 + 独立 pool，**不碰用户当时正在跑的摄像头进程**）
+`encoder opened: 1920x1080 h265` + 实测 29.9 fps + `rtsp1 ≈ 7~9 ms` + `FreeMem` 后正常退出。
+
+**未做（明确划界）**：RKNN 搬进 `platform/ai`（档 3：改 `librknnrt` 的 DT_NEEDED 归属 + T8/T11 断言 + 基线文档）；
+`zlm_push_server.h` 仍是 `module_push` 的第二个实现头（推流侧接口化是独立待办）；
+`has_encoder()` 之类的运行期能力查询没做（空后端走 `open()` 失败这条既有路径）。
+记录：TESTLOG §5.80（L2）、BUG_CASES §2.48（B48）、INTERVIEW §4.59、`src/platform/README.md` §1/§4、`src/platform/include/README.md` §1/§4。
+
 
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

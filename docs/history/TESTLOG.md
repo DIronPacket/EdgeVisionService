@@ -3791,6 +3791,54 @@ for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
 **未做**：`YUV420P` 输入用例未进探针（当前无调用方）；`hisi_rga.cpp` 只是预留（无硬件）；
 PiP 的像素级校验仍依赖 T9 L 段的 CPU/RGA 对比（本次只加了"无失败告警"这一层证据）。
 
+### 5.80 L2 · 「外层只调用」收口：编码器工厂化 + 解码器死代码变活（T13，2026-12-07）
+
+**判级 L-C**（新增平台层对外工厂 `CreateEncoder()`；`module_push` 不再依赖 RK 实现头 → 改 pipeline 的
+编译期依赖方向；修一条「从来没被执行过」的解码路径里的 3 个必崩 bug）。
+
+**改了什么**（细节见 WORKLOG 2026-12-07 第三条）
+`platform/include/encoder_interface.h`（+`CreateEncoder()`）、`encoder/{rk_mpp_encoder.cpp,null_encoder.cpp,CMakeLists.txt}`、
+`decoder/{rk_mpp_decoder.{h,cpp},null_decoder.cpp,CMakeLists.txt}`、`pipeline/module_push/module_push.{h,cpp}`、
+`pipeline/module_vi/module_vi.h`（删死 include）。
+
+**新增验收 `scripts/tests/run_t13_adapters.sh`（`make test` 自动纳入，源码 `scripts/tests/t13_adapters.cpp`）**
+
+| # | 断言 | 结果 |
+| --- | --- | --- |
+| 1 | `src/pipeline` 下**无** RK 实现头 include（`rk_mpp_*.h` / `im2d.h` / `rockchip/*`） | PASS |
+| 2 | `libencoder.so` 导出 `CreateEncoder` | PASS |
+| 3 | `libdecoder.so` 导出 `create_decoder`（孤儿声明闭环） | PASS |
+| 4 | `evs_comm` / `evs_upgrade` **无** `libencoder`/`libdecoder` 依赖 | PASS ×2 |
+| 5 | 探针 `test_adapters`（下面 10 条） | PASS |
+| 6 | 汇总 `PASS=6 FAIL=0 SKIP=0` | PASS |
+
+**探针 `test_adapters`**（rk3588 真硬件：MPP 编码 → Annex-B → MPP 解码回环）
+
+| 用例 | 结果 |
+| --- | --- |
+| `CreateEncoder()` / `create_decoder()` 非空 | PASS（`libencoder.so` / `libdecoder.so` 各一份实现） |
+| 未 `open()` 前 `is_opened()==false` | PASS ×2 |
+| 送 3 帧 640×480 NV12 → 回调收到码流 | PASS（`MPP Encoder Info: open success w=640 h=480`） |
+| 码流长度 > 1 KB / 带 Annex-B 起始码 | PASS |
+| 把码流喂 `create_decoder()` → 吐出帧 | PASS（`run=…`，`MppDecoder` 这条路径**首次被执行**） |
+| 解码尺寸 = 编码尺寸 | PASS（640×480） |
+| 解码画面 Y 抽样非一色 | PASS（亮度跨度 > 16） |
+
+★ 修前这条解码路径一调必崩（`MppCtx*` 类型错 / 漏 `mpp_init` / `memcpy` 写到 `fb.data` 数组自身），
+原理见 BUG_CASES §2.48 —— **本轮才第一次真跑**。
+
+**构建 / 回归**
+
+| 项 | 结果 |
+| --- | --- |
+| `make` | **RC=0 / 0 warning** |
+| `make test` | **RC=0，11 个脚本全过**：T13 6/6、T12 6/6、T8 **20/20**、T9 ALL PASS、T11 115 PASS、T3 116、T5 65、T1/T2/T6/T7 ALL PASS（T7 264 项内） |
+| 单路冒烟（`/tmp/t13_node.json`：mp4 源 + 8650 端口 + `pool.blocks=12`，**不占用用户当时在跑的 8550/摄像头**） | `[rtsp1] encoder opened: 1920x1080 h265 fps=30 bitrate=4096kbps`（走工厂 `CreateEncoder()`）；`实测=29.88~30.63fps`；`rtsp1 ≈ 7.1~9.7 ms`（偶发 29.7 ms 抖动）；`FreeMem: 释放 50 块` → `[main] 进程正常退出` |
+
+**未做**：RKNN 搬进 `platform/ai`（档 3，要改 `librknnrt` 的 DT_NEEDED 归属 + T8/T11 断言，独立立项）；
+`zlm_push_server.h` 仍是 `module_push` 的实现头（推流侧接口化待办）；x86 软编/软解未复活
+（`ffmpeg_encoder.cpp` / `ffmpeg_decoder.cpp` 都还是旧 `FrameBuffer` 字段口径）。
+
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

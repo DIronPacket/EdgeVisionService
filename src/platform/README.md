@@ -11,10 +11,15 @@
 | 子库 | 源码 | 平台差异 | CMake 开关（默认 ON） |
 | --- | --- | --- | --- |
 | `capture` | `capture/ffmpeg_source/`（全平台）+ `capture/v4l2_source/`（仅 rk3588）+ 工厂 | `dev:` → V4L2；`file:`/`rtsp://` → FFmpeg | `BUILD_SOURCE_MODULE` |
-| `decoder` | `ffmpeg_decoder.cpp`（x86）/ `rk_mpp_decoder.cpp`（rk3588） | 按 `TARGET_PLATFORM` **二选一编译** | `BUILD_DECODER_MODULE` |
-| `encoder` | `rk_mpp_encoder.cpp`（rk3588）；ffmpeg 后端那行在 CMake 里是注释 | 同上 | `BUILD_ENCODER_MODULE` |
+| `decoder` | `rk_mpp_decoder.cpp`（rk3588）/ `null_decoder.cpp`（其余）；`create_decoder()` **两份 TU 各一份实现** | 按 `TARGET_PLATFORM` **二选一编译** | `BUILD_DECODER_MODULE` |
+| `encoder` | `rk_mpp_encoder.cpp`（rk3588）/ `null_encoder.cpp`（其余）；`CreateEncoder()` **两份 TU 各一份实现** | 同上 | `BUILD_ENCODER_MODULE` |
 | `rtsp` | `zlm_push_server.cpp`（ZLMediaKit C 包装） | 全平台 | `BUILD_RTSP_MODULE` |
 | `rga` | `rockchip_rga.cpp`（rk3588）/ `null_rga.cpp`（其余） | 按 `TARGET_PLATFORM` + `BUILD_RGA` **二选一编译** | `BUILD_RGA` |
+
+> ★ **编解码两侧现在都有工厂**（2026-12-07）：`CreateEncoder()` 与 `create_decoder()`（后者是历史小写名，
+> 声明早在 `decoder_interface.h` 里、实现却缺了半年，本轮补上）。上层只 include `*_interface.h` 调工厂，
+> **不再 `new` 具体类、也不再 include 实现头**。非 rk3588 走空后端（`open()` 恒 false），
+> 由调用方本来就有失败分支处理 —— 节点里一句 `#ifdef` 都不用写。
 
 > ⚠ `rga` 子库 **故意不挂进 `platform_api`**（`platform_api` 是 INTERFACE 库，挂进来
 > 会让 `evs_comm` / `evs_upgrade` 也 DT_NEEDED `librga.so`）。只有 `pipeline_api`
@@ -51,16 +56,30 @@ platform/
    `decoder_interface.h` / `processor_interface.h` 里只有 `FrameBuffer`、`PixelFormat`、`CodingType`
    这些自定义类型；MPP / FFmpeg / V4L2 的头只出现在**实现**的 `.h/.cpp` 里。
 2. **上层不 include 实现头**：`module_vi.cpp` 只用 `CaptureInterface` + `CreateCapture()`，
-   `module_push.cpp` 用 `MppEncoder`（它是 `EncoderInterface` 的实现，见 §4 的例外）。
+   `module_push.cpp` 用 `EncoderInterface` + `CreateEncoder()`（P0：2026-12-07 起；此前它直接
+   include `rk_mpp_encoder.h` 并按值持有 `MppEncoder`，等于把 `rockchip/*.h` 拖进 pipeline 的
+   头依赖链 —— 换芯片时第一个编不过的会是 `node_factory.cpp`）。断言在 `run_t13_adapters.sh` 断言 1。
 3. **依赖方向单向**：`platform` 依赖 `common`（`FrameBuffer` / `frame_pool_api`），
    `common` 绝不反向依赖 `platform`。
 
 ## 4. 已知的例外 / 不一致（改之前先看）
 
-1. `module_vi.h` 直接 `#include "rk_mpp_encoder.h"`、`module_push.h` 直接持有 `MppEncoder` ——
-   严格说违反了"只认接口"的约定，历史上是为了先跑通硬编码路径。新增后端时**不要**照抄这个写法。
-2. `encoder/CMakeLists.txt` 里 x86 的 `ffmpeg_encoder.cpp` 那行是**注释**状态：x86 上
-   `CreateEncoder` 不存在（也没有工厂），只有 rk3588 能真编码。
+1. **已消除（2026-12-07）**：`module_push.h` 曾直接 `#include "rk_mpp_encoder.h"` 并按值持有
+   `MppEncoder enc;`，`module_vi.h` 还留着一行死 include —— 两处都把 `rockchip/*.h` 拉进 pipeline
+   的头依赖链。现在 push 走 `EncoderInterface` + `CreateEncoder()`，vi 的死 include 已删；
+   `run_t13_adapters.sh` 断言 1 会 grep 整棵 `src/pipeline` 防回归。
+   **仍剩一处同类问题**：`module_push.h` 还 include `zlm_push_server.h`（ZLM 句柄/枚举直接出现在
+   节点里）。ZLM 跨平台、不在"换芯片"清单上，所以本轮没动；要收口就照 `encoder_interface.h`
+   的样子加一个 `push_interface.h`。
+2. `encoder/CMakeLists.txt` / `decoder/CMakeLists.txt` 里 x86 的 `ffmpeg_encoder.cpp` / `ffmpeg_decoder.cpp`
+   仍是**注释状态**：它们的签名/字段还是旧口径（`open(int,int,PixelFormat,…)`、`fb.linesize` /
+   `fb.pixel_fmt`），与当前 `EncoderInterface` / `DecoderInterface` / `FrameBuffer` 都对不上。
+   所以非 rk3588 平台编的是空后端（`null_encoder.cpp` / `null_decoder.cpp`，`open()` 恒 false）——
+   `CreateEncoder()` / `create_decoder()` **在所有平台都存在**，只是没有硬件时打不开。
+   复活软件编解码是独立任务。
 3. `desktop_source/` 是**空目录**（没有实现也没有 CMake 引用），不要以为有桌面采集后端。
 4. `processor_interface.h` 目前只有接口，没有实现类被任何节点使用（图像处理走 `common/preprocess`；
    硬件 2D 从 2026-12-07 起走 `rga_interface.h`，原因见 [include/README.md](include/README.md) §4-1）。
+5. **工厂命名不一致**：encoder 是 `CreateEncoder()`（PascalCase，与 `CreateCapture` / `CreateRga` 一致），
+   decoder 是 `create_decoder()`（历史小写名，早于命名约定）。统一改名会动 `decoder_interface.h` 的对外
+   契约，属独立任务；本轮只补实现、不改名，两处都在头注释里标了这一点。

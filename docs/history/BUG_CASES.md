@@ -60,6 +60,7 @@
 | B45 | `make test` 一直是红的，且**只跑到第 4 个脚本就停**：T3 `elements.size()==3` 断言过时 → `set -e` 让 T5~T11 全部没执行（T5 另有 `test_builder` target 缺失） | 断言与配置形状耦合（`config/osd.json` 加 `ai` 元素后变 4），且 `set -e` + 字母序 glob 把"第一个失败"变成"唯一可见的失败" | 工作树（2026-12-07，`t3_node_json.cpp` 期望值 4 + 元素类型断言；`BUILD_LEGACY_TEST` 开关；见 §2.45） | §2.45 |
 | B46 | 换机器后 ch1~ch3 **静默不出图**（进程正常退出 0、内存配平、其余三路正常），`config/ai.json` 的模型也读不到 | 配置把本机绝对路径（`/mnt/nvme/.../build/file/test1~3.mp4`、`.../install/.../yolov8n_rk3588.rknn`）焊死；`build/` 不入库 + `open` 失败只 `break` 掉该链路、无汇总 | 工作树（2026-12-07，`NodeConfigManager::ResolveAssetPath()` 按配置目录解析相对路径；ch1~3 改 `file:2.mp4` + 1080p30；见 §2.46） | §2.46 |
 | B47 | 新建 platform 子库后 `make` 在**链接期**炸掉：`out/lib/librga.so: undefined reference to imcrop / improcess / wrapbuffer_fd_t / imcheckHeader`（明明是我们自己的产物，却缺厂商符号） | 子库 target 取名 `rga`，产物 `out/lib/librga.so` 与厂商 `librga.so` **同 soname**；厂商库是 `DT_NEEDED librga.so` 的唯一提供者，链接器按 `-L out/lib` 先命中**我们自己的**那份 → 符号当然找不到。改名 `rga_api`（`librga_api.so`）后还要**删掉残留的旧 `out/lib/librga.so`**，否则第二轮仍报同一串错（增量构建不会替你删改名前的产物） | 工作树（2026-12-07，target 改 `rga_api`；`run_t12_rga.sh` 断言 2 把 SONAME 钉死；见 §2.47） | §2.47 |
+| B48 | 平台层声明了 `create_decoder()` 却没人实现，`MppDecoder` 编进 `libdecoder.so` 却零调用方 —— 145 行代码**从写下起从未执行**，里面 3 个必崩点一次没被触发过 | 「没调用方」= 死代码不等于「对的不跑」，而是「错的也不暴露」：`MppCtx*` 类型错（把指针变量的地址当句柄）、漏 `mpp_init()`、`memcpy` 写到 `FrameBuffer::data` 指针数组自身 | 工作树（2026-12-07，`rk_mpp_decoder.{h,cpp}` 修三处 + 补 `create_decoder()`；T13 编→解回环首次真跑；见 §2.48） | §2.48 |
 
 
 
@@ -2347,5 +2348,82 @@ collect2: error: ld returned 1 exit status   ← evs_media / test_ai / test_osd 
 定性靠两条命令：`objdump -p` 看 `SONAME`/`NEEDED`，`readelf -d` 看谁依赖谁。改法是把自研库统一叫
 `*_api`，删掉残留旧产物，并把 SONAME 写进验收脚本当断言 —— 这类"依赖闭包"问题，
 文档写得再清楚也不如一条测试，因为它只在链接期暴露。」
+
+---
+
+## 2.48 B48 · 145 行「没人调用」的解码器：三个必崩点被"死代码"一起藏了半年（2026-12-07）
+
+**现象**
+
+做「外层只调用」收口时盘点 platform 层，发现两件互相咬合的事：
+
+1. `src/platform/include/decoder_interface.h:45` 声明了工厂 `std::unique_ptr<DecoderInterface> create_decoder();`
+   —— `grep -rn create_decoder src/` **只命中这个头文件本身**，全仓没有任何 `.cpp` 实现它。
+2. `src/platform/decoder/rk_mpp_decoder.cpp`（145 行）**每天在编**（rk3588 分支必编进 `libdecoder.so`），
+   但**没有任何调用方** —— 进程里从头到尾没有一行 `new MppDecoder`。
+
+组合起来的后果是：这条解码路径**从写下那天起一次都没被执行过**。而它内部有三处一调就崩的写法：
+
+```cpp
+// rk_mpp_decoder.h（修前）
+MppCtx* m_mpp_ctx{nullptr};              // ★ MppCtx 本身就是 void* 句柄，这里多了一层
+// rk_mpp_decoder.cpp（修前，open()）
+MPP_RET ret = mpp_create(m_mpp_ctx, &m_mpp_api);   // 传 void**，本应传 &m_mpp_ctx
+// …然后直接进 control()
+m_mpp_api->control(m_mpp_ctx, MPP_DEC_GET_CFG, cfg);  // 句柄是「指针变量的地址」→ 野句柄
+// ⚠ 且全文没有 mpp_init()：MPP 的 ctx 在 init 之前不接受任何 control / put_packet
+// decode()：
+FrameBuffer fb{};                         // data[3] 三个元素全是 nullptr
+memcpy(fb.data, buf_ptr, total_size);      // ★ 往「数组自身的地址」写 → 立刻段错误/踩栈
+```
+
+**根因原理**
+
+1. **`MppCtx` 是句柄本身，不是句柄的指针**。MPP 的 C API 是
+   `mpp_create(MppCtx *ctx, MppApi **mpi)`，`MppCtx` 已 `typedef void*`，所以正确写法是
+   `MppCtx ctx; mpp_create(&ctx, &api)`。原实现声明成 `MppCtx* m_mpp_ctx`（= `void**`），
+   于是 `control(m_mpp_ctx, …)` 把**指针变量的地址**当句柄交出去 —— 类型上能过
+   （`void**` → `void*` 是隐式转换），行为上是把栈地址当对象用。这类错误**编译器不会吭声**，
+   只有真跑才炸，而"没有任何调用方"正好让它永远不用真跑。
+2. **`mpp_init()` 是 ctx 的"上电"**：`mpp_create` 只分配对象，`mpp_init(ctx, MPP_CTX_DEC, coding)`
+   才完成角色与协议的绑定。原实现跳过了它 → 即使句柄指对了，`decode_put_packet` 也会失败。
+   这类"缺一步"的 bug 在**只有一条路径、没有测试**的模块里存活成本极低。
+3. **`FrameBuffer::data` 是 `uint8_t*[3]`（指针数组），不是缓冲区**。`FrameBuffer fb{}` 之后
+   三个元素都是 `nullptr`，`memcpy(fb.data, src, n)` 的目标是**数组对象自身**（栈上 24 字节）
+   → 100% 踩栈。正确做法是先 `fb.Allocate(w, h, NV12)` 拿到真实内存，再按**源 `hor_stride` /
+   目标 `stride`** 逐行拷（NV12 的 UV 起点 = `hor_stride * ver_stride`，非 `w * h`）。
+4. **循环没有出口**：取帧原实现是 `do { … if (timeout) { usleep(1000); continue; } … } while (ret == MPP_OK)`，
+   `continue` 会跳过 `while` 的条件求值，于是"暂时没帧"= 每 1 ms 空转，且**永不退出**。
+   这类写法在有帧时看起来完全正常，只在"没帧"时把线程钉死 —— 又一个"要真跑才暴露"的点。
+5. **为什么能藏这么久（这是本条最值得记的部分）**：`decoder` 库本身在依赖闭包里、
+   `libdecoder.so` 每天都产出、"编译 0 warning"，三条都是真的 —— **它们只证明"能编"，
+   一点都不证明"能跑"**。这和 B45（一条断言红了两周没人管）是同一类认知错误：
+   把"构建绿 / 测试绿"当成"代码正确"，而漏掉了"这段代码根本没被跑到"。
+
+**解决措施**
+
+| 层次 | 做法 |
+| --- | --- |
+| 类型 | `MppCtx* m_mpp_ctx` → `MppCtx m_mpp_ctx{nullptr}`；`mpp_create(&m_mpp_ctx, &m_mpp_api)`；头文件里写清「`MppCtx` 本身就是 `void*` 句柄」 |
+| 生命周期 | `open()` 里补 `mpp_init(m_mpp_ctx, MPP_CTX_DEC, is_h265 ? HEVC : AVC)`（**自由函数**，不是 `MppApi` 成员 —— 第一次改我写成 `m_mpp_api->init(...)`，编译期就报 `MppApi has no member named 'init'`）；失败走 `close()` 回收 |
+| 输出 | 新增 `EmitDecoded(frame, cb, arg)`：`FrameBuffer::Allocate(w,h,NV12)` → 逐行按 `hor_stride`（源）/ `out.stride[0]`（目标）拷 Y 与 UV → 回调期间有效、返回后自动 `Release`（RAII 语义与 pipeline 的池块视图一致） |
+| 取帧 | 新增 `DrainFrames(wait_ms)`：`steady_clock` 截止时间 + `MPP_ERR_TIMEOUT` 时 `usleep(1000)` 有限重试；`frame == nullptr` **立即返回**；`info_change` 分支补 `MPP_DEC_SET_OUTPUT_FORMAT` + `MPP_DEC_SET_INFO_CHANGE_READY` |
+| 工厂 | 在原文件末尾补 `create_decoder()`（rk3588）+ 新增 `decoder/null_decoder.cpp`（非 rk3588，`open()` 恒 false）—— 声明与实现闭环，调用方不再需要 `new MppDecoder` |
+| 证据 | 新增 **T13** `scripts/tests/{t13_adapters.cpp,run_t13_adapters.sh}`：**编码 3 帧 → 收 Annex-B → 喂解码器 → 必须吐帧且尺寸对、Y 抽样非一色**；另加静态断言「`libdecoder.so` 必须导出 `create_decoder`」，让"声明了没实现"这种状态再也过不了 CI |
+
+**验证**：`test_adapters` 10/10 PASS（`MppDecoder open success` + 640×480 回环），`make test` 11 个脚本全过，
+`make` 零 warning；`src/platform/include/README.md` 里原来那句"`create_decoder()` 没有实现，别以为能调"已删除。
+
+**面试怎么讲**
+
+一句话 ——「**没被调用过的代码，不是"没问题的代码"，是"问题还没暴露的代码"**」。
+我看到 `decoder_interface.h` 声明了工厂却 `grep` 不到实现，`MppDecoder` 编进 `.so` 却零调用方，
+第一反应不是"补个工厂就完事"，而是"这条路径一次都没跑过，先让它真跑一次"。
+跑之前先把三个必崩点讲清楚：`MppCtx` 已经是句柄（`void*`），多套一层 `*` 就等于把栈地址当对象，
+而 `void**`→`void*` 是合法隐式转换，编译器不会拦；`mpp_create` 之后必须 `mpp_init` 才能 `control`；
+`FrameBuffer::data` 是指针数组，`fb{}` 之后往里 `memcpy` 是踩栈 —— 得先 `Allocate` 再按 stride 逐行拷。
+最后把"能编 ≠ 能跑"这件事变成机制：**编解码回环写成一个可执行的验收**（T13），
+里面包含一条符号表断言，谁再把工厂删掉、或者让实现掉出编译，测试会立刻红。
+
 
 ---

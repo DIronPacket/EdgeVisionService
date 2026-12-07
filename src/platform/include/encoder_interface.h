@@ -2,6 +2,7 @@
 #define ENCODER_INTERFACE_H
 #include "frame_buffer.h"
 #include <cstdint>
+#include <memory>
 
 /**
  * @brief 编码器抽象接口（回调版本）
@@ -50,4 +51,21 @@ public:
     virtual void close() = 0;
     virtual bool is_opened() const = 0;
 };
+
+/**
+ * @brief 编码器工厂 —— 平台层对外**唯一**入口
+ *
+ * 上层（pipeline/*）只 include 本头 + 调 CreateEncoder()，**不许**再 include
+ * rk_mpp_encoder.h 这类实现头。原因不是洁癖：实现头会继续 include
+ * rockchip/rk_mpi.h，于是 pipeline 层（含 node_factory.cpp）的编译就绑死在
+ * 厂商 SDK 上 —— 换芯片那天第一个编不过的是 pipeline，不是 platform。
+ *
+ *   rk3588         → MppEncoder（MPP 硬编，rk_mpp_encoder.cpp）
+ *   其它平台/关闭 → NullEncoder（open() 恒 false，null_encoder.cpp）
+ *
+ * 两份 TU 各自提供本函数，CMake 按平台二选一编译，不会重复符号。
+ * ★ 解码侧的工厂叫 create_decoder()（decoder_interface.h，历史命名）；
+ *   两处名字不统一，统一改名属独立任务（见 src/platform/README.md §4）。
+ */
+std::unique_ptr<EncoderInterface> CreateEncoder();
 #endif

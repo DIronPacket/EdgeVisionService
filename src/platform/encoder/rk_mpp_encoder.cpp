@@ -270,3 +270,13 @@ void MppEncoder::close()
 }
 
 bool MppEncoder::is_opened() const { return m_opened; }
+
+// ---------------------------------------------------------------------------
+// 平台层工厂：唯一一处 new MppEncoder()。
+// 上层（pipeline/module_push）只通过 EncoderInterface* 用它，见
+// src/platform/include/encoder_interface.h 的说明。
+// ---------------------------------------------------------------------------
+std::unique_ptr<EncoderInterface> CreateEncoder()
+{
+    return std::unique_ptr<EncoderInterface>(new MppEncoder());
+}

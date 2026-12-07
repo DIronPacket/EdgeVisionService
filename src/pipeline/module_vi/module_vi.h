@@ -3,7 +3,10 @@
 #include "capture_factory.h"
 #include "frame_buffer.h"
 #include "pipeline_node.h"
-#include "rk_mpp_encoder.h" // 引入RK MPP编码器头文件
+// 编码不在这里发生：ViNode 只负责采集，编码由下游 PushNode 通过平台层工厂
+// （CreateEncoder() → EncoderInterface）完成。原第 6 行 include 的
+// rk_mpp_encoder.h 在本文件里一次都没用到，却把 rockchip/*.h 拉进了 pipeline
+// 的头依赖链 —— 2026-12-07 删除。
 #include <iostream>
 #include <atomic>
 #include <chrono>

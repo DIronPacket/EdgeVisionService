@@ -26,6 +26,12 @@ private:
     void* m_user_arg{nullptr};
 
     MppApi* m_mpp_api{nullptr};
-    MppCtx* m_mpp_ctx{nullptr};
+    // ★ MppCtx 本身就是句柄（typedef void*），不能再声明成 MppCtx*：
+    //   那样 control(m_mpp_ctx, ...) 传进去的会是「指针变量的地址」而不是句柄。
+    MppCtx m_mpp_ctx{nullptr};
+
+private:
+    // 把解码器里已经出来的帧全部取走并回调；wait_ms 是「暂时没帧」时的轮询上界
+    void DrainFrames(int wait_ms);
 };
 #endif

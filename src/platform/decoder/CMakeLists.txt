@@ -2,8 +2,11 @@ set(TARGET_NAME decoder)
 add_library(${TARGET_NAME} ${MODULE_LIB_TYPE})
 
 target_sources(${TARGET_NAME} PRIVATE
-    $<$<STREQUAL:${TARGET_PLATFORM},x86_64>:ffmpeg_decoder.cpp>
+    # $<$<STREQUAL:${TARGET_PLATFORM},x86_64>:ffmpeg_decoder.cpp>   ← 旧实现，仍引用
+    #   FrameBuffer 已删除的字段（fb.linesize / fb.pixel_fmt），改造成可用软解属独立任务
     $<$<STREQUAL:${TARGET_PLATFORM},rk3588>:rk_mpp_decoder.cpp>
+    # 非 rk3588：空后端。两份 TU 各自提供 create_decoder()，同一时刻只有一份参与编译。
+    $<$<NOT:$<STREQUAL:${TARGET_PLATFORM},rk3588>>:null_decoder.cpp>
 )
 
 target_include_directories(${TARGET_NAME}

@@ -9,8 +9,8 @@
 | 头文件 | 接口 | 关键方法 | 实现方 |
 | --- | --- | --- | --- |
 | `capture_interface.h` | `CaptureInterface` | `open(src)` / `read_frame(FrameBuffer*)` / `set_output_size(w,h)` / `close()` / `is_opened()` | `FfmpegCapture`、`V4l2Capture` |
-| `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()` | `MppDecoder`（rk3588）/ FFmpeg 解码器（x86） |
-| `encoder_interface.h` | `EncoderInterface` + `CodingType` + `EncodeCallback` | `open(w,h,codec,fps,bitrate_kbps)` / `encode(FrameBuffer*)` / `set_encode_callback()` | `MppEncoder`（rk3588） |
+| `decoder_interface.h` | `DecoderInterface` + `create_decoder()` | `open(is_h265)` / `decode(data,len)` / `set_decode_callback()` | `MppDecoder`（rk3588）/ `NullDecoder`（其它平台，`open()` 恒 false） |
+| `encoder_interface.h` | `EncoderInterface` + `CodingType` + `EncodeCallback` + **`CreateEncoder()`** | `open(w,h,codec,fps,bitrate_kbps)` / `encode(FrameBuffer*)` / `set_encode_callback()` | `MppEncoder`（rk3588）/ `NullEncoder`（其它平台，`open()` 恒 false） |
 | `rga_interface.h` | `plat::RgaInterface` + `RgaImage` / `RgaRect` + `CreateRga()` | `ready()` / `backend()` / `last_error()` / `blit(src,srect,dst,drect)` / `crop_to_origin(src,srect,dst)` | `RockchipRga`（rk3588，`rga/rockchip_rga.cpp`）/ `NullRga`（`rga/null_rga.cpp`） |
 | `processor_interface.h` | `ProcessorInterface` | `process(src,dst)` | **暂无实现类**（图像处理走 `common/preprocess`；硬件 2D 走 `rga_interface.h`） |
 
@@ -49,9 +49,14 @@ using DecodeFrameCallback  = void(*)(const FrameBuffer&, void* user_arg);
    而 PiP 要"源矩形 → 目标矩形"、AI 要"整幅 → 落笔矩形（letterbox）"，都得有矩形与偏移；
    硬塞进去要么加一堆重载，要么把 `FrameBuffer` 的 stride 语义（3 字节格式是字节）带进接口。
    将来若真要合并，正确做法是把 `ProcessorInterface` 改成 `RgaInterface` 的别名，**不是**再写一份。
-2. `decoder_interface.h` 声明了工厂 `create_decoder()`，但**没有任何 .cpp 实现它**
-   （`grep -rn create_decoder src/` 只命中头文件）—— 目前想用解码器必须自己
-   `new MppDecoder` / `new FfmpegDecoder`。工厂是待补的口子，不是已通的路。
-   另外它不带参数（H.264/H.265 由 `open(bool)` 决定）。
+2. **编解码两侧的工厂都已闭环**（2026-12-07）：
+   * `CreateEncoder()` —— 新增，命名沿用 `CreateCapture` / `CreateRga`；rk3588 → `MppEncoder`，
+     其它平台 → `NullEncoder`。
+   * `create_decoder()` —— 声明早就在本目录的 `decoder_interface.h` 里，但**实现缺了半年**
+     （`grep -rn create_decoder src/` 只命中头文件，谁调谁链接失败）；本轮补上
+     （rk3588 → `MppDecoder`，其它平台 → `NullDecoder`），并用 T13 的「编码 → 解码」回环
+     第一次真把它跑起来（顺带修掉死代码里 3 个必崩点，见 BUG_CASES §2.48）。
+   * 两者都**不带参数**：编码格式由 `open(..., CodingType, ...)` 决定、H.264/H.265 由 `open(bool)` 决定。
+   * 命名不统一（一个 PascalCase 一个全小写）是历史包袱，统一改名属独立任务，别在本目录"顺手改"。
 3. 回调都是**裸函数指针**：要带上下文必须用 `void* user_arg`，没有类型安全。
 4. 接口没有 `dtor` 之外的生命周期保护：`close()` 之后再 `read_frame()` 是调用方的责任。
