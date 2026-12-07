@@ -70,6 +70,7 @@ AI 的 letterbox 用一次 `blit`（`drect` 就是落笔框，边条由调用方
 | `blit` NV12→NV12 贴到 (256,192) | 成功，框内=源、框外未被写 |
 | `blit` NV12→RGB888 整幅缩到 320×180 | 成功，Y=100 → (97,97,97) |
 | `blit` NV12→BGR888 | 成功（本板驱动支持；早期探针失败是自己 stride 传错） |
+| `blit` **YUYV422** 640×480 → NV12 1920×1080（色转 + 3 倍放大） | 成功，抽 4 点（含右下角）Y/UV 与源一致；**1.65 ms/帧**（同样的事 `sws_scale` ≈8 ms） |
 | 越界矩形 | **拒绝**并给出 `参数越界（src… 取自 …，dst… 放进 …）` |
 
 ## 5. 四个硬约束（改实现前必读）
@@ -78,6 +79,8 @@ AI 的 letterbox 用一次 `blit`（`drect` 就是落笔框，边条由调用方
    直接透传；但 `FrameBuffer::stride[0]` 对 3 字节格式记的是**字节**（`stride_w*3`），
    调用方必须先除 3（不换算 → `RGA_BLIT fail: Invalid argument`，DESIGN_AI §8 坑 9）。
 2. **YUV 4:2:0 的宽高与偏移必须偶数**，否则色度错半格（驱动行为，`Precheck` 会拒）。
+   ★ **4:2:2（`YUYV422`）只约束水平方向**（宽度与 `x`/`w` 偶数，高度不限）——
+   与 4:2:0 的检查分开写（`Is422Packed`），混用会把合法奇数高画面拒掉。
 3. **矩形必须整块落在各自图内**：RGA 不会帮你裁目标，越界会写到别人的内存上
    （比 CPU 路径危险得多）→ 一律返回 false，让调用方回退 CPU。
    ★ 但**不要**拿 `drect` 去和"源尺寸"比大小：letterbox 的画布（640×640）比源
@@ -85,3 +88,6 @@ AI 的 letterbox 用一次 `blit`（`drect` 就是落笔框，边条由调用方
 4. **本板不支持 RGA 填充 / 混合**：`imfill` / `imfillArray` / `imblend→NV12` /
    `imcvtcolor NV12↔RGBA` 全部 EIO（dma-buf 映射失败）。文本光栅化、半透明混合
    仍在 CPU（DESIGN_OSD §2.2），本模块只做搬运与色转。
+5. **源只认 dma-buf fd**（`RgaImage.fd`），不认裸指针：`BindMemory()` 出来的视图
+   `fd()==-1`，调用方要么放弃硬件路径、要么自己导出 fd（采集侧就是这么做的：
+   `VIDIOC_EXPBUF` 把 V4L2 的 MMAP 缓冲导成 fd 再交给 `blit`）。

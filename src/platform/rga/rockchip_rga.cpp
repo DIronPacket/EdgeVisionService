@@ -57,6 +57,7 @@ int RkFormat(plat::RgaFormat f)
   {
   case plat::RgaFormat::NV12: return RK_FORMAT_YCbCr_420_SP;
   case plat::RgaFormat::YUV420P: return RK_FORMAT_YCbCr_420_P;
+  case plat::RgaFormat::YUYV422: return RK_FORMAT_YUYV_422;
   case plat::RgaFormat::RGB888: return RK_FORMAT_RGB_888;
   case plat::RgaFormat::BGR888: return RK_FORMAT_BGR_888;
   default: return -1;
@@ -69,6 +70,10 @@ bool Is420(plat::RgaFormat f)
 {
   return f == plat::RgaFormat::NV12 || f == plat::RgaFormat::YUV420P;
 }
+
+// 打包 4:2:2（YUYV/Y0 U Y1 V）只有水平方向 2:1：约束宽度与水平偏移为偶数，
+// 高度不限（与 4:2:0 不同 —— 弄混了会把合法的奇数高画面拒掉）。
+bool Is422Packed(plat::RgaFormat f) { return f == plat::RgaFormat::YUYV422; }
 
 
 class RockchipRga final : public plat::RgaInterface
@@ -220,6 +225,19 @@ private:
       std::snprintf(buf, sizeof(buf),
                     "%s: NV12/YUV420P 的宽高与偏移必须为偶数（dst %dx%d，rect(%d,%d %dx%d)）",
                     op, dst.width, dst.height, drect.x, drect.y, drect.w, drect.h);
+      why = buf;
+      return false;
+    }
+    // 4:2:2（YUYV）：只有水平方向 2:1 下采样，所以只查宽度与水平偏移（高度不查）。
+    if ((Is422Packed(src.fmt) && (((src.width | srect.x | srect.w) & 1) != 0)) ||
+        (Is422Packed(dst.fmt) && (((dst.width | drect.x | drect.w) & 1) != 0)))
+    {
+      char buf[240];
+      std::snprintf(buf, sizeof(buf),
+                    "%s: YUYV422 的宽度与水平偏移必须为偶数（src %dx%d (%d,%d %dx%d)，"
+                    "dst %dx%d (%d,%d %dx%d)）",
+                    op, src.width, src.height, srect.x, srect.y, srect.w, srect.h,
+                    dst.width, dst.height, drect.x, drect.y, drect.w, drect.h);
       why = buf;
       return false;
     }

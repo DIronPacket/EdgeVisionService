@@ -3839,6 +3839,49 @@ PiP 的像素级校验仍依赖 T9 L 段的 CPU/RGA 对比（本次只加了"无
 `zlm_push_server.h` 仍是 `module_push` 的实现头（推流侧接口化待办）；x86 软编/软解未复活
 （`ffmpeg_encoder.cpp` / `ffmpeg_decoder.cpp` 都还是旧 `FrameBuffer` 字段口径）。
 
+### 5.81 L2 · V4L2 采集的「YUYV→NV12 + 缩放」改由 RGA 一次做完（1.65 ms vs sws 8.1 ms，2026-12-07）
+
+**判级 L-C**（改依赖闭包：`libcapture.so` 新增 `DT_NEEDED librga_api.so`；改采集默认转换后端）。
+
+**起因**：§5.78 的归因探针把可见光那一路的 **8.1~9.5 ms/帧** 拆开 —— ≈5.7 ms 是 `sws_scale`
+双线性放大（640×480 → 1920×1080）、≈2.45 ms 是 YUYV→NV12 色转，**全在 CPU**。RGA 的适配层
+（`platform/rga`，`dc8c89f`）已经在了，缺的只是「YUYV 输入格式 + 一条采集侧调用」。
+
+**改了什么**（细节见 WORKLOG 2026-12-07 第四条）
+
+| 文件 | 改动 |
+| --- | --- |
+| `platform/include/rga_interface.h` | `RgaFormat` 追加 `YUYV422`（打包 4:2:2，UVC 原生格式；**追加在末尾**，不动已有取值的数值） |
+| `platform/rga/rockchip_rga.cpp` | 映射 `RK_FORMAT_YUYV_422`；新增 `Is422Packed()` —— 4:2:2 只有水平 2:1，只约束**宽度与水平偏移**为偶数（与 4:2:0 的 `Is420` 分开，混用会拒掉合法奇数高画面） |
+| `platform/capture/v4l2_source/v4l2_capture.{h,cpp}` | 每块 MMAP 缓冲 `VIDIOC_EXPBUF` 导出 dma-buf（`V4L2Buffer::dma_fd`）→ `SelectConvertBackend()` 一次性二选一 → `read_frame()` 硬件路径一条 `blit`（源 = V4L2 dma-buf，目标 = 池块 dma-buf，CPU 不碰像素）；失败**一次即永久回落** sws；`EnsureSws()` 懒建；`close()` 先拆 RGA 再关 fd；新增 `convert_backend()`；`open()` 打一行后端日志 |
+| `platform/CMakeLists.txt` | `capture` **PRIVATE** 链 `rga_api`（写在 `add_subdirectory(rga)` 之后）。`platform_api` 仍不挂 rga，且 `evs_comm`/`evs_upgrade` 不链 `platform_api` → §2.5-8 的边界不破 |
+
+回落判据三条（任一不成立即走 sws，行为与改前**完全一致**）：`CreateRga().ready()` 为真 /
+每块缓冲 EXPBUF 成功 / 源宽高为偶数。
+
+**验收（T12 6 → 7 断言；探针新增第 ⑥ 段）**
+
+| 断言 / 用例 | 结果 |
+| --- | --- |
+| 6（新增）`libcapture.so` DT_NEEDED `librga_api` | PASS |
+| ⑥ `blit` YUYV422 640×480 → NV12 1920×1080（**色转 + 3 倍放大一步**） | PASS（返回 true） |
+| ⑥ 放大后 4 点抽样 (8,8)/(640,300)/(1280,700)/(1911,1071) | PASS，全 `Y=100 / UV=128`（= 源；双线性插值无错半格） |
+| ⑥ 计时（50 次均值） | **1.65 ms/帧** vs `sws_scale` ≈8 ms/帧（§5.78）→ 单路省 ≈6.4 ms/帧 |
+
+**构建 / 回归**
+
+| 项 | 结果 |
+| --- | --- |
+| `make` | RC=0；`v4l2_capture.cpp` 单独重编**无编译告警** |
+| `make test` | RC=0，11 个脚本全过（T12 **7/7**、T13 6/6、T8 20/20、T9/T11 ALL PASS、T3 116、T5 65） |
+| `readelf -d out/lib/libcapture.so` | 新增 `NEEDED librga_api.so`（其余仍是 av×3 + swscale，未多出别的依赖） |
+
+**未验证（必须写明）**：**真实摄像头端到端没跑** —— 全程 `/dev/video0` 被用户自己的
+`evs_media`（pid 97854）占着，既没停也没抢。上面拿到的是 ① RGA 原语级真 dma-buf 真像素证据、
+② 采集侧代码与链接正确性；只剩「UVC 的 vb2 dma-buf 能否被 RGA3 import」这一条真机实测。
+回落设计保证最坏情况 = 与改前一致（走 sws），不会更差。
+
+
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

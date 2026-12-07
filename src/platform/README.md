@@ -10,7 +10,7 @@
 
 | 子库 | 源码 | 平台差异 | CMake 开关（默认 ON） |
 | --- | --- | --- | --- |
-| `capture` | `capture/ffmpeg_source/`（全平台）+ `capture/v4l2_source/`（仅 rk3588）+ 工厂 | `dev:` → V4L2；`file:`/`rtsp://` → FFmpeg | `BUILD_SOURCE_MODULE` |
+| `capture` | `capture/ffmpeg_source/`（全平台）+ `capture/v4l2_source/`（仅 rk3588）+ 工厂 | `dev:` → V4L2（**YUYV→NV12+缩放 走 RGA**，2026-12-07）；`file:`/`rtsp://` → FFmpeg | `BUILD_SOURCE_MODULE` |
 | `decoder` | `rk_mpp_decoder.cpp`（rk3588）/ `null_decoder.cpp`（其余）；`create_decoder()` **两份 TU 各一份实现** | 按 `TARGET_PLATFORM` **二选一编译** | `BUILD_DECODER_MODULE` |
 | `encoder` | `rk_mpp_encoder.cpp`（rk3588）/ `null_encoder.cpp`（其余）；`CreateEncoder()` **两份 TU 各一份实现** | 同上 | `BUILD_ENCODER_MODULE` |
 | `rtsp` | `zlm_push_server.cpp`（ZLMediaKit C 包装） | 全平台 | `BUILD_RTSP_MODULE` |
@@ -24,6 +24,12 @@
 > ⚠ `rga` 子库 **故意不挂进 `platform_api`**（`platform_api` 是 INTERFACE 库，挂进来
 > 会让 `evs_comm` / `evs_upgrade` 也 DT_NEEDED `librga.so`）。只有 `pipeline_api`
 > PRIVATE 链接它；断言在 `scripts/tests/run_t12_rga.sh`。详见 [rga/README.md](rga/README.md)。
+
+> ★ **2026-12-07 起 `capture` 也 PRIVATE 链 `rga_api`**：V4L2 采集的「YUYV → NV12 + 缩放」
+> 由一条 `blit` 在硬件里做完（替掉 `sws_scale`，本板实测 **1.65 ms vs ≈8 ms**/帧），
+> 所以 `libcapture.so` 的 `DT_NEEDED` 里也出现 `librga_api.so`（T12 断言 6 守着）。
+> `evs_comm` / `evs_upgrade` 不链 `platform_api` → §2.5-8 的边界仍然成立。
+> 无 RGA / 驱动不支持 `VIDIOC_EXPBUF` 时自动回落 `sws_scale`（行为与改前完全一致）。
 
 > ⚠ `BUILD_RTSP_MODULE` 必须显式 `option()` 声明（见 `CMakeLists.txt` 注释）：不声明时新建构建目录
 > 会默认假 → `rtsp` target 不加入 → `module_push` / `module_vi` 拿不到 ZLM/FFmpeg 头路径而编译失败。

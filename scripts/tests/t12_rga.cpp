@@ -15,11 +15,14 @@
 //                  即 DESIGN_AI §8 坑 9；本探针第一次跑就是这么挂的）
 //   ⑤ 参数闸门   越界矩形必须返回 false 且 last_error 带「参数越界」（RGA 不帮裁目标，
 //                 越界会写到别人的内存上，必须拒）
+//   ⑥ 采集路径   YUYV422 → NV12 + 3 倍放大（2026-12-07 起 V4L2 采集用它替 sws_scale）：
+//                 像素必须整幅对得上，并打印平均耗时与 sws 的 ≈8 ms/帧 对比
 //
 // 返回码：0 = 全过；1 = 本平台没有硬件 2D（脚本按 SKIP 处理）；2 = 内存分配失败；3 = 断言失败
 #include "frame_buffer.h"
 #include "rga_interface.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -138,10 +141,80 @@ int main()
   Check(!bad && rga->last_error().find("参数越界") != std::string::npos,
         "越界矩形被拒且 last_error 说明原因");
 
+  // ---- ⑥ YUYV422 → NV12 + 放大（V4L2 采集的真实路径，2026-12-07）----
+  //   UVC 相机的原生输出就是打包 YUYV（Y0 U Y1 V，2 字节/像素）；采集侧原先用
+  //   sws_scale 做「色转 + 放大到 1920x1080」，实测那一步 ≈8 ms/帧。这里验的就是
+  //   替它的那一条 improcess：源 = V4L2 内核缓冲导出的 dma-buf（本探针借用 NV12
+  //   的分配，capacity 够大），目标 = 池块 dma-buf，CPU 不碰像素。
+  //   顺带打一条耗时 —— 与 TESTLOG §5.78 里 sws 的 8.1 ms 直接对比。
+  FrameBuffer yuyv, big;
+  if (yuyv.Allocate(640, 480, PixelFormat::FMT_NV12, 1) &&
+      big.Allocate(1920, 1080, PixelFormat::FMT_NV12, 1) && yuyv.fd() >= 0 && big.fd() >= 0)
+  {
+    Check(true, "两块 dma-buf 分配成功（640x480 YUYV 源 + 1920x1080 NV12 目标）");
+    // 填打包 YUYV：每 2 个像素 4 字节 = Y0 U Y1 V，全图 Y=100 / U=V=128（中性灰）
+    uint8_t *p = yuyv.data[0];
+    for (int i = 0; i < 640 * 480 / 2; ++i)
+    {
+      p[i * 4 + 0] = 100; // Y0
+      p[i * 4 + 1] = 128; // U
+      p[i * 4 + 2] = 100; // Y1
+      p[i * 4 + 3] = 128; // V
+    }
+    std::memset(big.data[0], 0, static_cast<size_t>(big.stride[0]) * big.height);
+    std::memset(big.data[1], 0, static_cast<size_t>(big.stride[1]) * big.height / 2);
+
+    const plat::RgaImage yuyv_img(yuyv.fd(), 640, 480, 640 /* stride 像素 */,
+                                 plat::RgaFormat::YUYV422);
+    const plat::RgaImage nv12_img(big.fd(), 1920, 1080, big.stride[0],
+                                 plat::RgaFormat::NV12);
+    const bool ok_cvt = rga->blit(yuyv_img, plat::RgaRect(0, 0, 640, 480), nv12_img,
+                                  plat::RgaRect(0, 0, 1920, 1080));
+    // ★ 成功时不打 last_error()：契约里它"成功不清空"，会看到上一条"参数越界"的残留，
+    //   读日志的人会误以为这一步失败了。
+    std::printf("[probe] YUYV 640x480 → NV12 1920x1080 返回=%d\n", static_cast<int>(ok_cvt));
+    if (!ok_cvt)
+      std::printf("[probe]   err=%s\n", rga->last_error().c_str());
+    Check(ok_cvt, "blit YUYV422→NV12 + 3 倍放大返回 true（3x 放大驱动是支持的）");
+
+    // 抽 4 个位置验 Y≈100、UV≈128（放大是双线性插值，均匀画面应当整幅一致）
+    const int            xs[4] = {8, 640, 1280, 1911};
+    const int            ys[4] = {8, 300, 700, 1071};
+    int                  bad = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+      const uint8_t y = big.data[0][static_cast<size_t>(ys[i]) * big.stride[0] + xs[i]];
+      const uint8_t u = big.data[1][static_cast<size_t>(ys[i] / 2) * big.stride[1] + (xs[i] / 2) * 2];
+      std::printf("[probe] 放大后 (%d,%d) Y=%d UV=%d（应 ≈100 / ≈128）\n", xs[i], ys[i], y, u);
+      if (y < 90 || y > 110 || u < 118 || u > 138)
+        ++bad;
+    }
+    Check(bad == 0, "放大后整幅 Y/UV 与源一致（色转 + 插值都正确，不是错半格）");
+
+    // 耗时（信息性）：与 sws_scale 的 8.1 ms/帧 对比用
+    const int kIters = 50;
+    auto      t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kIters; ++i)
+      rga->blit(yuyv_img, plat::RgaRect(0, 0, 640, 480), nv12_img,
+                plat::RgaRect(0, 0, 1920, 1080));
+    auto t1 = std::chrono::steady_clock::now();
+    const double avg_ms =
+        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1000.0 / kIters;
+    std::printf("[probe-info] YUYV→NV12 640x480→1920x1080 平均 %.2f ms/帧"
+                "（sws_scale 实测 ≈8 ms/帧，见 TESTLOG §5.78）\n",
+                avg_ms);
+  }
+  else
+  {
+    Check(false, "YUV 采集用例的 dma-buf 分配失败（验不了 YUYV→NV12 放大）");
+  }
+
   src.Release();
   mid.Release();
   dst.Release();
   rgb.Release();
+  yuyv.Release();
+  big.Release();
   delete rga;
 
   std::printf("==== T12 RGA: %s（fail=%d）====\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);

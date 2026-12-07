@@ -1142,5 +1142,47 @@ NV12 的 UV 起点 = `hor_stride * ver_stride`）；取帧改 `DrainFrames(wait_
 `has_encoder()` 之类的运行期能力查询没做（空后端走 `open()` 失败这条既有路径）。
 记录：TESTLOG §5.80（L2）、BUG_CASES §2.48（B48）、INTERVIEW §4.59、`src/platform/README.md` §1/§4、`src/platform/include/README.md` §1/§4。
 
+### 2026-12-07 · 可见光那 8 ms 里的「5.7 ms 放大 + 2.45 ms 色转」交给 RGA（采集侧替 sws_scale）
+
+起因：上一轮的性能归因（TESTLOG §5.78）把可见光那一路 **8.1~9.5 ms/帧** 拆成了
+≈5.7 ms `sws_scale` 双线性放大（640×480 → 1920×1080）+ ≈2.45 ms YUYV→NV12 色转。
+用户要求「先做 ①」——**用已经落地的 `platform/rga` 把这两步在硬件里一次做完**。
+（② mp4 三路的 sws、③ MPP 硬解 是后续候选，本轮不碰。）
+
+**关键判断：UVC 的缓冲不是我们的缓冲。** 池块是 MPP DRM 缓冲（有 `mpp_buffer_get_fd`，
+RGA 直接吃），而摄像头那一侧的数据在 V4L2 的 **MMAP 内核缓冲**里，RGA 只认 dma-buf fd、
+不认 CPU 虚拟地址 —— 所以缺的那一环是 `VIDIOC_EXPBUF`（把每块 MMAP 缓冲再导出一个 fd）。
+不支持 EXPBUF 的驱动也没有别的零拷贝路子（`wrapbuffer_virtualaddr` 在本板 libRGA 里
+连 `imfill` 都会 SIGSEGV，TESTLOG §5.35），只能退回 CPU。
+
+- **`RgaFormat` 加 `YUYV422`**：`RgaFormat` 原来只认 NV12 / YUV420P / RGB888 / BGR888，
+  而 UVC 的原生输出是打包 4:2:2（`Y0 U Y1 V`，2 字节/像素）。追加在枚举**末尾**是为了
+  不动 RGB888/BGR888 的数值（日志里出现过 `static_cast<int>(fmt)`，虽无持久化，稳定更省事）。
+- **4:2:2 的偶数约束与 4:2:0 不同**：420 是 2×2 下采样（宽高都偶），422 只有水平 2:1
+  （**高度随便**）。所以单独写 `Is422Packed()` 只查 `width | x | w`，不做「顺手复用 Is420」——
+  否则 1080 高的合法画面会被自己拒掉。
+- **`V4l2Capture` 的后端选择收敛成一个函数** `SelectConvertBackend()`：`CreateRga().ready()`
+  + 全部缓冲 EXPBUF 成功 + 源宽高偶数，三条都过才用 RGA；否则 `EnsureSws()` 建 sws 上下文。
+  RGA 可用时**不建 sws 上下文**（`sws_getContext` 1080p 要占几 MB 内部表），真失败时
+  在 `read_frame()` 里就地补建。日志一行：`[V4l2Capture] YUYV 640x480 → NV12 1920x1080 色转+缩放后端: rga`
+  —— 与 osd 的 `PiP 后端` / ai 的 `预处理后端` 同一口径，验收一眼看得出走的是硬件还是 CPU。
+- **失败一次就永久回落**：接口文档早就写了「`ready()` 为假不要每帧重试」；采集侧同理 ——
+  `blit` 失败打一条带 `last_error()` 的告警、`delete m_rga`、之后所有帧走 sws。慢但不花屏。
+- **资源清理顺序**：`close()` 里先 `delete m_rga` 再 `close(dma_fd)` 再 `munmap` 再关设备 fd；
+  EXPBUF 的 fd 是 dup 出来的**新** fd，必须自己关（不关就是每路 4 个 fd 泄漏，进程重启前一直在）。
+
+**实测**（`scripts/tests/t12_rga.sh`，探针第 ⑥ 段）：YUYV 640×480 → NV12 1920×1080 一条 `blit`
+**1.65 ms/帧**，放大后抽 4 点（含右下角 1911,1071）Y=100 / UV=128 与源一致；T12 断言 6
+（`libcapture.so` DT_NEEDED `librga_api`）PASS；`make` RC=0、`make test` RC=0（T12 7/7，
+其余 10 个脚本照旧全过）。
+
+**没验证的（写明）**：真机摄像头端到端 —— 本轮 `/dev/video0` 一直被用户自己的 `evs_media`
+占着（pid 97854，没停也没抢）。RGA 吃 MPP DRM 缓冲已验过多轮，吃 **vb2（V4L2）dma-buf**
+这一条要在摄像头空出来时补一次 30 s 冒烟：看日志里是否 `色转+缩放后端: rga`、`[print0] vi0`
+耗时是否从 8~9 ms 掉到 1~2 ms，以及画面是否正常（回落路径保证最坏也只是回到改前的 8 ms）。
+
+记录：TESTLOG §5.81（L2 · 含"未验证"声明）、`src/platform/rga/README.md` §4/§5、
+`src/platform/capture/v4l2_source/README.md` §1/§3/§4/§5、`src/platform/README.md` §1。
+
 
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

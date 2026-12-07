@@ -57,6 +57,18 @@ endif()
 add_subdirectory(rga)
 
 # ============================================================
+# V4L2 采集的「YUYV → NV12 + 缩放」也走硬件 2D（替代 sws_scale，2026-12-07）。
+# capture 编成 .so，所以 librga_api 会成为它的 DT_NEEDED —— 只在 rk3588 上有意义
+# （v4l2_capture.cpp 只在该平台参与编译），但 rga_api target 无条件存在
+# （BUILD_RGA=OFF 时是空后端），链接语句因此不需要加平台条件。
+# ★ 与上面"platform_api 不挂 rga"不矛盾：这里挂的是 **capture**；evs_comm /
+#   evs_upgrade 不链 platform_api（见 src/main/*/CMakeLists.txt）→ 依旧干净。
+# ============================================================
+if(BUILD_SOURCE_MODULE)
+    target_link_libraries(capture PRIVATE rga_api)
+endif()
+
+# ============================================================
 # T13 验收：编解码适配器（平台工厂 + 编→解回环）
 #   源码 scripts/tests/t13_adapters.cpp，由 scripts/tests/run_t13_adapters.sh 触发。
 #   · 断言 CreateEncoder() / create_decoder() **有实现**（decoder 侧曾长期只有声明）；

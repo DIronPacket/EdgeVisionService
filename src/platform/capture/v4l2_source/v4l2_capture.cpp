@@ -133,6 +133,19 @@ bool V4l2Capture::open(const std::string &src)
         if (m_buffers[i].start == MAP_FAILED)
             return false;
 
+        // 顺手把这块内核缓冲导出成 dma-buf：RGA 只认 fd，不认 mmap 出来的 CPU 地址。
+        // ★ 失败不是致命错误 —— 这版驱动/这个 UVC 不支持 EXPBUF 就走 sws_scale
+        //   （SelectConvertBackend() 会据此二选一）。每个 plane 一条 fd，YUV 打包
+        //   格式只有 plane 0。
+        struct v4l2_exportbuffer exp;
+        memset(&exp, 0, sizeof(exp));
+        exp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        exp.index = i;
+        exp.plane = 0;
+        exp.flags = O_CLOEXEC;
+        if (ioctl(m_fd, VIDIOC_EXPBUF, &exp) == 0)
+            m_buffers[i].dma_fd = exp.fd;
+
         if (ioctl(m_fd, VIDIOC_QBUF, &buf) < 0)
             return false;
     }
@@ -145,17 +158,78 @@ bool V4l2Capture::open(const std::string &src)
         return false;
     }
 
-    // 4. 初始化 sws_ctx (YUV 转换用)
+    // 4. 挑「YUYV→NV12 + 缩放」的后端：硬件 2D（RGA）优先，不可用/导出失败退 sws_scale
+    SelectConvertBackend();
+    m_opened = true;
+    return true;
+}
+
+// ==========================================
+// sws 上下文：只给 CPU 回退路径用
+// ==========================================
+bool V4l2Capture::EnsureSws()
+{
+    if (m_sws_ctx)
+        return true;
     m_sws_ctx = sws_getContext(
         m_src_width, m_src_height, AV_PIX_FMT_YUYV422,
         m_dst_width, m_dst_height, AV_PIX_FMT_NV12,
         SWS_BILINEAR, nullptr, nullptr, nullptr);
-    printf("open init m_sws_cts  src-h:%d , src-w:%d ,"
-           "dst-h::%d , dst-w:%d\n",
-           m_src_height, m_src_width,
-           m_dst_height, m_dst_width);
-    m_opened = true;
+    if (!m_sws_ctx)
+    {
+        fprintf(stderr, "V4l2Capture: sws_getContext 失败（%dx%d YUYV → %dx%d NV12）\n",
+                m_src_width, m_src_height, m_dst_width, m_dst_height);
+        return false;
+    }
     return true;
+}
+
+// ==========================================
+// 后端二选一（open() 里调一次）
+//
+// 判据三条，任一不成立就走 sws_scale：
+//   ① plat::CreateRga() 的 ready() —— 编译期有后端 + 运行期头/库版本一致；
+//   ② 每块 V4L2 缓冲都 EXPBUF 成功 —— 没有 dma-buf fd 就没法让 RGA 直接读；
+//   ③ 源宽为偶数 —— YUYV 是 4:2:2，奇数宽会被 RGA 参数闸门拒（提前判定，
+//      免得第一帧 blit 失败后才回落，白打一条告警）。
+// 为什么不用 sws 也建一份上下文兜底：RGA 真失败时 read_frame() 会就地
+// EnsureSws() 补建，没必要在成功路径上多留一份 8 MB 的 sws 内部表。
+// ==========================================
+void V4l2Capture::SelectConvertBackend()
+{
+    bool all_exported = !m_buffers.empty();
+    for (size_t i = 0; i < m_buffers.size(); ++i)
+        if (m_buffers[i].dma_fd < 0)
+            all_exported = false;
+
+    m_rga = plat::CreateRga(); // 工厂**不会**返回 NULL（见 rga_interface.h）
+    if (m_rga && !m_rga->ready())
+    {
+        printf("[V4l2Capture] RGA 不可用（%s）：%s\n", m_rga->backend(), m_rga->last_error().c_str());
+        delete m_rga;
+        m_rga = nullptr;
+    }
+    if (m_rga && !all_exported)
+    {
+        printf("[V4l2Capture] VIDIOC_EXPBUF 未导出全部缓冲（驱动不支持 dma-buf），"
+               "YUYV→NV12 回退 sws_scale\n");
+        delete m_rga;
+        m_rga = nullptr;
+    }
+    if (m_rga && ((m_src_width & 1) != 0 || (m_src_height & 1) != 0))
+    {
+        // NV12 目标本身已要求偶数（set_output_size 把关）；源 YUYV 只要求宽偶数，
+        // 但高为奇数时 RGA 的目标 420 半平面会错半格 —— 一并要求偶数最稳妥。
+        printf("[V4l2Capture] 源分辨率 %dx%d 不适合硬件缩放，YUYV→NV12 回退 sws_scale\n",
+               m_src_width, m_src_height);
+        delete m_rga;
+        m_rga = nullptr;
+    }
+    if (!m_rga)
+        EnsureSws();
+
+    printf("[V4l2Capture] YUYV %dx%d → NV12 %dx%d 色转+缩放后端: %s\n", m_src_width,
+           m_src_height, m_dst_width, m_dst_height, convert_backend());
 }
 
 // ==========================================
@@ -209,19 +283,56 @@ bool V4l2Capture::read_frame(FrameBuffer *frame)
     }
 
     // 3. 转码写入 FrameBuffer
-    const uint8_t *src_data[4] = {yuyv_data, nullptr, nullptr, nullptr};
-    int src_linesize[4] = {m_src_width * 2, 0, 0, 0}; // YUYV 一像素2字节
-
-    uint8_t *dst_data[4] = {frame->data[0], frame->data[1], nullptr, nullptr};
-    int dst_linesize[4] = {frame->stride[0], frame->stride[1], 0, 0};
-
-    int ret_h = sws_scale(m_sws_ctx, src_data, src_linesize, 0, m_src_height, dst_data, dst_linesize);
-    if (ret_h != m_dst_height)
+    //    · 硬件路径（m_rga 非空）：一条 improcess 同时做「YUYV→NV12 + 缩放」，
+    //      源是 V4L2 内核缓冲的 dma-buf、目标是池块的 dma-buf —— **CPU 一个像素
+    //      都不碰**。IM_SYNC 同步返回，返回时像素已经写完，可以直接交给下游。
+    //    · CPU 路径（m_rga 为空）：原 sws_scale 实现，作为回退保留（无 RGA /
+    //      EXPBUF 失败 / 该分辨率被硬件拒）。
+    bool wrote = false;
+    if (m_rga && m_buffers[buf.index].dma_fd >= 0 && frame->fd() >= 0)
     {
-        fprintf(stderr, "V4l2Capture: sws_scale 输出行数异常 ret_h=%d expect=%d\n",
-                ret_h, m_dst_height);
-        ioctl(m_fd, VIDIOC_QBUF, &buf);
-        return false;
+        const plat::RgaImage src(m_buffers[buf.index].dma_fd, m_src_width, m_src_height,
+                                 m_src_width /* stride 是像素：YUYV 2 字节/像素 */,
+                                 plat::RgaFormat::YUYV422);
+        const plat::RgaImage dst(frame->fd(), m_dst_width, m_dst_height, frame->stride[0],
+                                 plat::RgaFormat::NV12);
+        wrote = m_rga->blit(src, plat::RgaRect(0, 0, m_src_width, m_src_height), dst,
+                            plat::RgaRect(0, 0, m_dst_width, m_dst_height));
+        if (!wrote)
+        {
+            // 失败一次就永久退回 CPU：接口约定 ready() 只查一次，别每帧刷日志。
+            // 常见原因 = 该缩放倍率/裁剪框被驱动拒（如奇数宽），或 dma-buf 映射失败；
+            // 两种情况 CPU 路径都能出正确画面，只是慢。
+            fprintf(stderr,
+                    "[V4l2Capture] RGA blit 失败（%dx%d→%dx%d），永久回退 sws_scale：%s\n",
+                    m_src_width, m_src_height, m_dst_width, m_dst_height,
+                    m_rga->last_error().c_str());
+            delete m_rga;
+            m_rga = nullptr;
+        }
+    }
+    if (!wrote)
+    {
+        if (!EnsureSws())
+        {
+            ioctl(m_fd, VIDIOC_QBUF, &buf);
+            return false;
+        }
+
+        const uint8_t *src_data[4] = {yuyv_data, nullptr, nullptr, nullptr};
+        int src_linesize[4] = {m_src_width * 2, 0, 0, 0}; // YUYV 一像素2字节
+
+        uint8_t *dst_data[4] = {frame->data[0], frame->data[1], nullptr, nullptr};
+        int dst_linesize[4] = {frame->stride[0], frame->stride[1], 0, 0};
+
+        int ret_h = sws_scale(m_sws_ctx, src_data, src_linesize, 0, m_src_height, dst_data, dst_linesize);
+        if (ret_h != m_dst_height)
+        {
+            fprintf(stderr, "V4l2Capture: sws_scale 输出行数异常 ret_h=%d expect=%d\n",
+                    ret_h, m_dst_height);
+            ioctl(m_fd, VIDIOC_QBUF, &buf);
+            return false;
+        }
     }
     // 4. 更新元数据
     frame->width = m_dst_width;
@@ -260,9 +371,23 @@ void V4l2Capture::close()
         m_sws_ctx = nullptr;
     }
 
+    // 硬件 2D 实例与它读的 dma-buf fd 都是本对象的资源：先拆 RGA 再关 fd，
+    // 顺序反过来在"驱动还持有引用"时更容易掩盖泄漏（关掉 fd 后 RGA 侧不会报错）。
+    delete m_rga;
+    m_rga = nullptr;
+
     for (auto &b : m_buffers)
     {
-        munmap(b.start, b.length);
+        if (b.dma_fd >= 0)
+        {
+            ::close(b.dma_fd); // EXPBUF 给的是 dup 出来的 fd，必须自己关
+            b.dma_fd = -1;
+        }
+        if (b.start && b.start != MAP_FAILED)
+        {
+            munmap(b.start, b.length);
+        }
+        b.start = nullptr;
     }
     m_buffers.clear();
 
