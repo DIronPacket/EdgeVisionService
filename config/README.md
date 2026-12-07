@@ -12,6 +12,7 @@
 | `push.json` | ✅ | **兼容配置（v0）**：单链路 `vi → push(rtsp) → print`，`node.json` 不存在或被显式指定时才用 |
 | `ai.json` | ✅ | **AI 检测节点（`module_ai`）的配置**（2026-12-06）：普通对象（没有 osd 那种 `general`/`channels` 分段），`enable` 默认 **false** = 纯透传。由 `node.json` 里 ch0 的 `{"include": "ai.json"}` 引用；字段全集见 `src/pipeline/module_ai/README.md` §2，设计见 `DESIGN_AI.md` §6.2 |
 | `comm.json` | ✅ | **通信进程（`evs_comm`）的通道配置**：`channels[]`（`type` udp/mqtt · `role` server/client · `host`/`port`/`topic` …）。媒体进程不读它（见 §11） |
+| `node.3ch.json` | ✅ | **三光参考配置（2026-12-07）**：可见光 ch0（摄像头）+ 中波 ch1 + 短波 ch2，**三路都挂 `ai`**（`vi → ai → osd → push → print`），ch1/ch2 当前用 `file:2.mp4` 模拟 1920×1080@30。**不替换 `node.json` 基线**（T3/T5/T9/T11 与冒烟仍按 `node.json`），跑法 `cd out && ./bin/evs_media ../config/node.3ch.json`，说明与接真相机改法见 §6 |
 | `mosquitto.conf` | ✅ | **设备侧 MQTT broker 配置**（`make run-broker` / `evs-broker.service` 用）：`listener 1883 0.0.0.0`、首期匿名、`persistence false`、`max_packet_size 1 MiB`；不带 `-c` 时 mosquitto 2.x 只监听 127.0.0.1（见 §12） |
 | `upgrade.json` | ✅ | **升级进程（`evs_upgrade`）的配置**：`install_root`/`data_root` · `release.*` · `source.*`（file/http） · `verify.public_key` · `target.hw/abi` · `health.*` · `rollback.boot_count_max` · `services.{media,units,allowed,systemctl_bin,tar_bin,stop_timeout_sec,start_timeout_sec,restart_self}` · `components`（release 里的组件全集）· `own_lib_prefixes`（哪些 `DT_NEEDED` 算自研库，`E_DEPS` 只判这些）· `platform_lib_dirs`（平台基线库目录）· `abi.require_stamp`（缺 `abi.json` 是否算失败）· `comm.*`（`protocol=mqtt/none`）。字段语义见 `docs/design/DESIGN_UPGRADE.md` §10.2 与 §12.3（M3 新增四项，2026-12-04） |
 | `2.mp4` (32.6 MB) | ✅ 已入库（`45466ae`） | 测试素材（推流/解码验证用）；体积大，只作冒烟，不要新增同类文件 |
@@ -253,6 +254,38 @@
 - 不静默：解析后打印 `[configmgr] <where>.src: 相对路径按配置目录解析 "file:2.mp4" -> "config/2.mp4"`，
   换机后一眼看出实际用了哪个文件。
 - 绝对路径、`dev:` / `rtsp://` 等其它前缀 → 原样使用（行为与以前完全一致）。
+
+## 6. 参考配置：三光三路 `node.3ch.json`（2026-12-07）
+
+现场要「可见光 + 中波红外 + 短波红外」三路同时出流、**三路都跑 AI**，而基线 `node.json` 是 4 路
+（ch0 摄像头 + ch1~ch3 三个 mp4）且只有 ch0 挂 `ai`。`node.3ch.json` 是按该场景单独写的一份**参考配置**，
+**不替换 `node.json`**（T3 / T5 / T9 / T11 / 冒烟全部按基线跑，改这个文件不会动它们）。
+
+| 路 | 链路 | 采集源 | OSD 走哪段 |
+| --- | --- | --- | --- |
+| ch0 可见光 | `vi → ai → osd → push(ch0) → print` | `dev:/dev/video0` 1920×1080@30 | 命中 `channels["0"]` |
+| ch1 中波 | 同上（`push(ch1)`） | `file:2.mp4` 1920×1080@30（**模拟**） | `general` |
+| ch2 短波 | 同上（`push(ch2)`） | `file:2.mp4` 1920×1080@30（**模拟**） | `general` |
+
+- **不拼屏 → 不插 `vpss`**：三路各出各的画面，不需要缩放/拼接（`VpssNode` 目前也是桩，
+  预处理门面未实现、恒透传）。要"三路统一成一个画面"必须先补 RGA 缩放，那时才在本文件里插 `vpss`。
+- **三路都跑 AI**：`ai` 段只写 `{"include": "ai.json"}`，三路共用同一份参数与**同一个 NPU context**
+  （`AiEngine` 单例按 `channel` 分槽，`pending` 深度 1 覆盖式）。`target_fps=8 × 3 路 = 24 次/s`，
+  单帧推理 15~18 ms ⇒ 占空约 35%~42%（实测 32 s 共 760 次 ≈ 24.5 次/s、`dropped=0`，见 TESTLOG §5.77）。
+  提到 15 fps（三路 45 次/s ≈ 66% 占空）只改 `ai.json` 的 `target_fps`，不用动本文件。
+- **接真实红外机芯**：只改该路 `vi.src`（内核已出设备 → `dev:/dev/videoN`；网口裸流 → `rtsp://…`），
+  并同步该路 `vi` / `push` 的宽高与 fps（FFmpeg 路**不缩放**，配错就花屏）；PAL / HD-SDI / CameraLink
+  需外置转换板（RK3588 无原生接口）。
+- 跑法（`make run-media` 固定用 `node.json`，所以要显式传路径）：
+
+  ```bash
+  cd out && ./bin/evs_media ../config/node.3ch.json
+  # 期望： [main] 配置来源: ../config/node.3ch.json（v1 node.json） / 链路 3 条
+  #        [builder] 汇总: 建成 3 条, 失败 0 条, 跳过 0 条
+  ```
+
+- 与 `node.json` 一样的两条规矩：`channel` 唯一（队列名 = 节点名 + channel），`push.stream` 不重名；
+  文件源必须留 `"loop": true`。
 
 ## 7. 拓扑规则（`PipelineBuilder` 校验，违反则该链构建失败）
 

@@ -1029,4 +1029,19 @@ ai 元素关 → `ai=0` 且无计数行；均 `FreeMem 50 块 / 150 槽位` + `R
 与 `HANDOFF` / `STATUS` 冲突时以它们为准；`delivery/` 只写通用技术内容（不含甲方型号 / 合同指标 / 现场拓扑）。
 **未改任何代码 / 配置 / CMake**（纯文档，故未重新编译、未重跑 `make test`）。
 
+### 2026-12-07 · 三光三路参考配置 `config/node.3ch.json`（可见光 + 中波 + 短波，三路都跑 AI）
+
+需求口径（用户 2026-12-07）：可见光 = 现有 ch0 摄像头；ch1/ch2 = `file:2.mp4` **模拟**中波/短波（规格按现状 1920×1080@30）；
+**ch3 去掉**；**不拼屏**；**三路都要跑 AI**。
+
+* 新增 `config/node.3ch.json`：三条链路 `vi → ai → osd → push → print`（ch0 摄像头、ch1/ch2 文件源），
+  `ai` 只写 `{"include":"ai.json"}`、`osd` 用 `include`，**不插 `vpss`**（不拼屏不需要缩放，`VpssNode` 仍是桩）。
+* **不动基线**：`config/node.json` / `ai.json` / `osd.json` 一字未改，`make test`（T3/T5/T9/T11）与冒烟仍按 4 路基线；
+  新文件是"拿来就跑"的参考配置，跑法 `cd out && ./bin/evs_media ../config/node.3ch.json`（`make run-media` 固定用 `node.json`）。
+* 文件内 `_comment` 已写清接**真实红外机芯**的三种改法（`dev:/dev/videoN` / `rtsp://…` / PAL-SDI 需外置转换板）、
+  只改该路 `vi.src` + 同步该路 `vi`/`push` 宽高 fps、以及三路 AI 的预算口径（`target_fps=8 × 3 = 24 次/s`）。
+* 文档：`config/README.md` §1 目录 +1 行、新增 §6「参考配置：三光三路」；`docs/HANDOFF.md` §1.9 +1 行。
+* 实测见 TESTLOG §5.77（32 s 三路 29.81 / 29.92 / 30.69 fps、三路 AI `dropped=0`、`run=760 ≈ 24.5 次/s`、
+  `FreeMem 50 块/150 槽位`）。**未改代码，故未重编 / 未重跑 `make test`**。
+
 [返回文档索引](../README.md) · [接手入口](../HANDOFF.md)

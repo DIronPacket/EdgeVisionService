@@ -3664,6 +3664,39 @@ for d in $(find src -type d); do [ -f "$d/README.md" ] || echo "MISS $d"; done
 `src/algorithm/` 与 `platform/capture/desktop_source/` 空目录、`src/main/test/main_testpool.cpp` 等旧文件与当前头文件不同步
 （本轮只给这些 target 加了开关，没删代码）、混合 `printf/cout/cerr` 无日志级别。
 
+### 5.77 L2 · 三光三路参考配置 `config/node.3ch.json`（可见光 + 中波 + 短波，三路都跑 AI）（2026-12-07）
+
+**需求口径**（用户 2026-12-07）：① 可见光 = ch0 现状（`dev:/dev/video0` 1080p30）；② ch1/ch2 用 `file:2.mp4`
+模拟中波 / 短波，**规格按现状**（1920×1080@30）；③ **ch3 去掉**；④ **不拼屏**（各路出各自画面）；⑤ **三路都跑 AI**。
+
+**做了什么**：新增 `config/node.3ch.json` —— 一份**独立参考配置**，`config/node.json` 基线**一字未动**
+（T3 / T5 / T9 / T11 / 冒烟全部按 `node.json` 跑，不受影响）。三条链路均为
+`vi → ai → osd → push → print`；`ai` 只写 `{"include":"ai.json"}`（三路共享一份参数），`osd` 用 `include`
+（ch0 命中 `channels["0"]`，ch1/ch2 走 `general`）；**不插 `vpss`**（不拼屏就不需要缩放，且 `VpssNode` 仍是桩）。
+
+**实测（本轮全部真跑）**
+
+| 项 | 结果 |
+| --- | --- |
+| `python3 -m json.tool config/node.3ch.json` | OK；`pipelines=3`，节点序列均为 `['vi','ai','osd','push','print']` |
+| 32 s 冒烟 `cd out && EVS_MEDIA_COMM=0 timeout -s INT 32 ./bin/evs_media ../config/node.3ch.json` | `[builder] 汇总: 建成 3 条, 失败 0 条, 跳过 0 条`；`[main] 配置来源: ../config/node.3ch.json（v1 node.json） / 链路 3 条` |
+| 帧率（末次 `[printN]`，第 930~960 帧） | ch0 **29.81** / ch1 **29.92** / ch2 **30.69** fps |
+| 三路 AI | `[ai] ch0/ch1/ch2 infer=15.2~18.1ms dropped=0 rga_fail=0 run_fail=0`；末行 `run=760` ⇒ **31 s ≈ 24.5 次/s ≈ 3×`target_fps=8`**；`[ai0] draw=693` / `[ai1] draw=937` / `[ai2] draw=929` 帧 |
+| 单帧开销（末次同帧） | ch0 `vi0=16.7 ai0=0.02 osd0=3.85 rtsp0=7.82` · ch1 `vi1=7.55 ai1=0.08 osd1=0.76 rtsp1=8.42` · ch2 `vi2=7.75 ai2=0.05 osd2=0.84 rtsp2=7.25`（ms） |
+| 退出 | `[MemManager] FreeMem: 释放 50 块 / 150 个槽位` + `[main] FreeMem 完成，进程正常退出`；`pgrep evs_media` → none（无残留） |
+
+**两个观测（配置注释里写的就是这两条）**
+
+- `[ai] … run=` 是 **全局 `run_cnt`**（`ai_engine.cpp:861` / `:870`：每 40 次推理打一行，`ch%d` 只是那一帧所属通道），
+  **不是单通道计数** —— 三路共享一个 NPU context 时只有按"全局次数"算才和 `target_fps` 对得上（24.5 ≈ 3×8）。
+- 三路同时跑时 **ch0 的 `vi0` 从基线 8.1 ms 抬到 13~23 ms**（`rtsp0` 还出现过 25~33 ms 尖峰），ch0 仍稳在
+  29.7~30.5 fps；`vi1/vi2` 保持 5.9~9.0 ms。判为"三路软解 + 三路 H.265 编码争 CPU/带宽"的抖动而非丢帧
+  （`FreeMem` 仍是 50 块，与 4 路基线一致）。
+
+**未做**：未改任何代码，未改 `config/node.json` / `ai.json` / `osd.json`，故**未重跑** `make` / `make test`
+（`git status` 只有本配置一个新增文件）；`target_fps=15`（三路 45 次/s）与真实红外机芯
+（MIPI/UVC/RTSP，分辨率不一定是 1080p）下的表现**未实测**。
+
 ## 6. 记录规矩（分工 / 折叠 / 订正）
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。

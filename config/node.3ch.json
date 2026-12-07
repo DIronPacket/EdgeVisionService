@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "_comment": [
+    "EdgeVisionService 三光链路参考配置（可见光 + 中波红外 + 短波红外，v1）。2026-12-07 新建。",
+    "",
+    "== 这是什么 ==",
+    "ch0 = 可见光（当前硬件摄像头 dev:/dev/video0，1920x1080@30）",
+    "ch1 = 中波红外（**当前用 config/2.mp4 模拟**，1920x1080@30；接真相机只改 vi.src）",
+    "ch2 = 短波红外（**当前用 config/2.mp4 模拟**，1920x1080@30；接真相机只改 vi.src）",
+    "三路**都挂 AI 检测节点**（vi → ai → osd → push → print），三路各自出 RTSP：",
+    "  rtsp://<板端IP>:8550/live/ch0 | /ch1 | /ch2",
+    "",
+    "== 与 config/node.json 的关系 ==",
+    "node.json 是**四路基线**（ch0 摄像头 + ch1~ch3 文件），`make test` / 冒烟 / TESTLOG §5.76 都按它；",
+    "本文件是**独立参考配置**，不替换 node.json，不影响任何既有验收。",
+    "`make run-media` 固定用 config/node.json（Makefile 的 CFG），所以跑本文件要显式传路径：",
+    "  ./out/bin/evs_media config/node.3ch.json",
+    "（加载顺序见 config/README.md §2：命令行给了路径就只用该路径，失败直接退出、不静默回退。）",
+    "",
+    "== 为什么不需要 vpss（不拼屏）==",
+    "需求明确「不拼屏」：三路各出各的画面、各自分辨率，所以不需要缩放/拼接节点。",
+    "且 VpssNode 当前是**桩**（module_vpss.cpp 的预处理门面未实现，恒透传），挂了也没有实际处理。",
+    "若将来要求「三路统一成一路 / 统一分辨率输出」，必须先补 VpssNode 的 RGA 缩放",
+    "（实测 1080p→640 约 1.73 ms），那时才需要在本文件 ch1/ch2 里插 vpss 节点。",
+    "",
+    "== 三路都跑 AI 的实际预算（实测口径）==",
+    "ai.json 是**全局共享**一份参数（没有 osd 那种 channels 分段），三路共用同一个 NPU context 排队；",
+    "target_fps=8 × 3 路 = 24 次/秒；NPU 单帧推理实测 14.6~17.4 ms → 占空约 35%~42%，留有余量。",
+    "抽帧间隔 125 ms 远大于单帧推理时间，深度 1 覆盖槽不会丢帧（[ai] 行的 dropped 应为 0）。",
+    "要提到 15 fps（3 路 = 45 次/秒，占空约 66%）只改 ai.json 的 target_fps；25 fps 需盯 dropped。",
+    "AI 画框只写 Y 平面；中波/短波画面上框的颜色取亮度（纯绿 → Y=149）。",
+    "",
+    "== 接真实红外相机时怎么改（只改 vi.src，其余不动）==",
+    "1) MIPI / LVDS / USB UVC（内核已出 /dev/videoN）→ src 写 \"dev:/dev/videoN\"；",
+    "   要精确控制分辨率和格式就写全 5 段：\"dev:/dev/video2:640:512:NV12:30\"（中波/短波常见 640x512@25/30/50）。",
+    "2) 网口出 H.264/H.265 裸流（很多红外机芯自带）→ src 写 \"rtsp://user:pass@ip:554/...\"，走 FFmpeg 软解；",
+    "   **FFmpeg 路不做缩放**（只有 v4l2 路有 sws_scale）：vi.width/height 必须等于码流真实尺寸，否则花屏。",
+    "3) PAL / HD-SDI / CameraLink 模拟或并行口 → RK3588 无原生接口，需要**外置转换板**（如 SDI→MIPI/UVC）",
+    "   先出 /dev/videoN 再按第 1 条接。属新增硬件 + 驱动工作，不在当前交付边界内。",
+    "4) 改完同步改该路 vi.width/height/fps 与 push.width/height/fps（push 用 1000000/fps 算时间戳间隔，",
+    "   配得比源高会让播放端看起来「加速」；见 config/README.md §9 常见错误对照）。",
+    "5) channel 必须唯一（队列名 = 节点名 + channel，重名会串流）；push.stream 也不要重名。",
+    "",
+    "== 中波/短波画面上要显示自己的名字（可选）==",
+    "本文件三路都挂了 osd（include osd.json）。osd.json 里没有 channels[\"1\"] / channels[\"2\"] 段，",
+    "所以 ch1/ch2 走 general（其十字线坐标 512,288 是按 1024x576 写的，1080p 上会偏左上）。",
+    "要正确的文字/坐标：在 config/osd.json 的 channels 里加 \"1\" / \"2\" 整段（整段替换 general），本文件不用动。",
+    "",
+    "== 填的时候必须遵守（与 node.json 同规则）==",
+    "1) vi.width/height/fps 与素材/机芯实际一致，并同步改该路 push 的宽高与 fps。",
+    "2) 文件源保留 \"loop\": true，否则 mp4 播完（几分钟）后该路静默停摆。",
+    "3) channel 与 stream 各链路唯一。",
+    "4) RTSP 端口只在 global.media.rtsp.port 配一处。",
+    "5) 素材相对路径按**本文件所在目录**（config/）解析（ResolveAssetPath，2026-12-07 起）。",
+    "",
+    "== 性能提示（本机实测）==",
+    "三路 1080p30 的节点单帧开销合计约 18.6 ms（vi 8.1 / osd 3.4 / push 7.1，见 TESTLOG §5.64），",
+    "30 fps 预算 33.33 ms → 余量约 44%。要把可见光提到 50/60 fps，先削掉采集侧 sws_scale（YUYV422→NV12 的 8 ms），",
+    "否则 60 fps 的 16.67 ms 预算装不下 18.6 ms。",
+    "pool.blocks = 路数 × (queue_depth + 2) = 3 × 10 = 30，这里沿用基线 64 留突发余量",
+    "（注意 T10a 未接线，pool.* 目前仍用 MemInit() 默认值，改这里不改变实际占用）。"
+  ],
+
+  "global": {
+    "log": {
+      "level": "info",
+      "file": ""
+    },
+    "pool": {
+      "blocks": 64,
+      "queue_depth": 8,
+      "quota_per_channel": 10,
+      "images": [
+        { "name": "nv12", "width": 1920, "height": 1080, "fmt": "nv12" }
+      ]
+    },
+    "media": {
+      "rtsp": {
+        "port": 8550,
+        "bind_ip": "0.0.0.0",
+        "app": "live"
+      }
+    }
+  },
+
+  "pipelines": [
+    {
+      "name": "ch0",
+      "channel": 0,
+      "enable": true,
+      "_comment": "可见光（硬件摄像头 dev:/dev/video0）。ai 放在 osd 之前、push 之前：ai 画的框会被 osd 静态元素盖住，且 push 编码的是叠加后的那一帧。没有 vpss 节点：不拼屏就不需要缩放（且 VpssNode 目前是桩）。",
+      "nodes": [
+        {
+          "type": "vi",
+          "name": "vi",
+          "config": {
+            "src": "dev:/dev/video0",
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
+          }
+        },
+        {
+          "type": "ai",
+          "name": "ai",
+          "_comment": "AI 检测（RKNN + YOLOv8n）。参数不写在这里：config/ai.json 集中管理，本节点只 include。三路共用同一份参数、同一个 NPU context 排队。",
+          "config": {
+            "include": "ai.json"
+          }
+        },
+        {
+          "type": "osd",
+          "name": "osd",
+          "_comment": "声明式叠加，内容在 config/osd.json（channels[\"0\"] 存在 → 不用 general）。必须放在 push 之前。",
+          "config": {
+            "include": "osd.json"
+          }
+        },
+        {
+          "type": "push",
+          "name": "rtsp",
+          "config": {
+            "enable": true,
+            "width": 1920,
+            "height": 1080,
+            "codec": "h265",
+            "protocol": "rtsp",
+            "transport": "tcp",
+            "fps": 30,
+            "bitrate_kbps": 4096,
+            "gop": 30,
+            "stream": "ch0"
+          }
+        },
+        {
+          "type": "print",
+          "name": "print",
+          "config": {
+            "enable": true,
+            "interval": 30
+          }
+        }
+      ]
+    },
+    {
+      "name": "ch1",
+      "channel": 1,
+      "enable": true,
+      "_comment": "中波红外（**当前用 config/2.mp4 模拟** 1920x1080@30）。接真相机：只改本路 vi.src（dev:/dev/videoN 或 rtsp://…），并同步改 vi/push 的宽高与 fps。",
+      "nodes": [
+        {
+          "type": "vi",
+          "name": "vi",
+          "config": {
+            "src": "file:2.mp4",
+            "loop": true,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
+          }
+        },
+        {
+          "type": "ai",
+          "name": "ai",
+          "config": {
+            "include": "ai.json"
+          }
+        },
+        {
+          "type": "osd",
+          "name": "osd",
+          "_comment": "ch1 没有 channels[\"1\"] 段 → 走 osd.json 的 general（十字线坐标按 1024x576 写，1080p 上偏左上；要正确就在 osd.json 里加 channels[\"1\"]）。",
+          "config": {
+            "include": "osd.json"
+          }
+        },
+        {
+          "type": "push",
+          "name": "rtsp",
+          "config": {
+            "enable": true,
+            "width": 1920,
+            "height": 1080,
+            "codec": "h265",
+            "protocol": "rtsp",
+            "transport": "tcp",
+            "fps": 30,
+            "bitrate_kbps": 4096,
+            "gop": 30,
+            "stream": "ch1"
+          }
+        },
+        {
+          "type": "print",
+          "name": "print",
+          "config": {
+            "enable": true,
+            "interval": 30
+          }
+        }
+      ]
+    },
+    {
+      "name": "ch2",
+      "channel": 2,
+      "enable": true,
+      "_comment": "短波红外（**当前用 config/2.mp4 模拟** 1920x1080@30）。与 ch1 读同一个文件，各自独立 seek/解码，互不影响。",
+      "nodes": [
+        {
+          "type": "vi",
+          "name": "vi",
+          "config": {
+            "src": "file:2.mp4",
+            "loop": true,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30
+          }
+        },
+        {
+          "type": "ai",
+          "name": "ai",
+          "config": {
+            "include": "ai.json"
+          }
+        },
+        {
+          "type": "osd",
+          "name": "osd",
+          "config": {
+            "include": "osd.json"
+          }
+        },
+        {
+          "type": "push",
+          "name": "rtsp",
+          "config": {
+            "enable": true,
+            "width": 1920,
+            "height": 1080,
+            "codec": "h265",
+            "protocol": "rtsp",
+            "transport": "tcp",
+            "fps": 30,
+            "bitrate_kbps": 4096,
+            "gop": 30,
+            "stream": "ch2"
+          }
+        },
+        {
+          "type": "print",
+          "name": "print",
+          "config": {
+            "enable": true,
+            "interval": 30
+          }
+        }
+      ]
+    }
+  ]
+}
+
