@@ -25,7 +25,7 @@
 
 ## 三条硬要求（完整 12 条见 `.clinerules/00-handoff.md` 与 HANDOFF §2）
 
-1. **`git push` 前必须先问用户**：报「推哪几笔 + 哪个分支 + 哪些文件」，得到明确同意才推；上次同意不延续。
+1. **执行类指令按字面执行**（用户 2026-12-09）：说"更新"就只更新、说"推送"就直接 `commit` + `push` 不先问；细则 `.clinerules/02-intent.md`。仍禁止 `push --force`、推 `main`。
 2. **测试必须留痕**：改代码 / 改配置 → `docs/history/TESTLOG.md` 记一行；没记录 = 未验证。
 3. **修完问题必须写「原因 + 解决措施」**：有原理含量的进 `docs/history/BUG_CASES.md`，全部进 `docs/interview/INTERVIEW.md` §4（现象 → 根因原理 → 解决措施 → 面试怎么讲）。
 

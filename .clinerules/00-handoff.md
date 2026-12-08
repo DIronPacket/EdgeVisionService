@@ -35,6 +35,7 @@ grep -nE '^#{1,2} ' docs/HANDOFF.md     # 一次拿全部章节行号（行号�
 | 复盘 bug / 面试怎么讲 | `docs/history/BUG_CASES.md` / `docs/interview/INTERVIEW.md` §4 |
 | 敲命令（构建/运行/内存/探针/git） | `docs/ops/COMMANDS.md` |
 | **终端怎么用 / 关掉多余的集成终端** | **`.clinerules/01-terminal.md`**（单 agent 单终端 · 命令自证结束 · 收尾不留后台进程 · 存量清理 5 步）+ `docs/ops/COMMANDS.md` §13 |
+| **用户说"更新" / "推送"时该怎么执行** | **`.clinerules/02-intent.md`**（执行类指令按字面做 · "推送"=授权，直接推不许再问 · 禁止顺手扩写/先审计后执行） |
 | 全量接手 / 换人 | `docs/HANDOFF.md` 全文 |
 | **对外交付 / 甲方评审 / 外场调试**（把项目当交付项目讲） | **`docs/delivery/README.md`**（总览 `DELIVERY_OVERVIEW.md` · 专题 `TOPIC_PIPELINE/AI/UPGRADE.md` · 排障 `FIELD_DEBUG.md` · 边界 `ACCEPTANCE.md`） |
 
@@ -49,7 +50,8 @@ grep -nE '^#{1,2} ' docs/HANDOFF.md     # 一次拿全部章节行号（行号�
 7. 不做任务范围之外的"顺手修"（格式化、改名、重构）。
 8. **测试必须留痕**：改代码 / 改配置后按 `docs/history/TESTLOG.md` 分级写记录（L1 一行 / L2 任务小节 / L3 里程碑），无记录视为未验证。
 9. **修 bug 必须写档案**："有原理含量"的 bug（跨层根因 / 并发时序 / 资源所有权 / 曾被误判方向）→ `docs/history/BUG_CASES.md` 案例 + 更新其 §1 索引；与代码同批提交。
-10. **`git push` 之前必须先问用户**：报「推哪几笔 + 哪个分支 + 哪些文件」，拿到明确答复才推；上次同意不延续，收尾流程里也不许"顺手推"。
+10. **`git push` 只在用户说"推送"时做；说了就是授权，立刻推，不许再问**（细则 `.clinerules/02-intent.md` §5）。
+    仍然禁止：`git push --force`、推 `main`、改其他远程分支、有未提交改动时 `git reset --hard`。
 11. **修完任何问题必须写「原因 + 解决措施」**（用户 2026-11-30 明确要求）：`docs/interview/INTERVIEW.md` §4 追加一题，固定四段 = **现象 → 根因原理（到函数级代码位置）→ 解决措施 → 面试怎么讲**；同时按第 9 条写 BUG_CASES、按第 8 条写 TESTLOG。只改代码不写"为什么 + 怎么修的"视为未交付。
 12. **文档按 `docs/HANDOFF.md` §2.10 判级后再写**（用户 2026-12-03 明确要求）：
     **L-A 内部 / 未入库试验**（未进 CMake、未接总线、不改基线）→ 只写 TESTLOG L1 一行（**例外**：若本轮修了 bug 或纠正了有原理含量的错误判断，仍按第 11 条写 INTERVIEW §4）；

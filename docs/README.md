@@ -13,6 +13,7 @@
 | 搞清**分层、数据流、内存/线程模型、怎么加一个节点** | [ARCHITECTURE.md](ARCHITECTURE.md) | 根 |
 | 看**模块完成度、P0/P1 清单、哪些功能是假的** | [STATUS.md](STATUS.md) | 根 |
 | **敲命令**：构建 / 运行 / 看内存 / 探针 / git / 崩溃 / 自启 | [ops/COMMANDS.md](ops/COMMANDS.md) | `ops/` |
+| **用户说"更新" / "推送"时该怎么执行** | [../.clinerules/02-intent.md](../.clinerules/02-intent.md)（执行类指令按字面做 · "推送" = 授权，直接推不许再问） | `.clinerules/` |
 | **终端怎么用 / 关掉多余的 VS Code 集成终端** | [../.clinerules/01-terminal.md](../.clinerules/01-terminal.md)（纪律）+ [ops/COMMANDS.md](ops/COMMANDS.md) §13（清理脚本与判据） | 仓库根 / `ops/` |
 | **程序崩了 / 卡死 / 要抓 core 看变量** | [ops/CRASH_DUMP.md](ops/CRASH_DUMP.md) | `ops/` |
 | 记测试结果 / 证明"已修复" / 查回归 | [history/TESTLOG.md](history/TESTLOG.md) | `history/` |

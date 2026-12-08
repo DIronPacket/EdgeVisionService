@@ -53,7 +53,7 @@
 | 两个进程（2026-11-14 拆分，已入库） | **`src/main/media/` → `out/bin/evs_media`（进程 1）**：`media_service.{h,cpp}` 是编排真源（崩溃 handler → `load_with_fallback` → `MemInit` → `build_all` → SIGINT → `stop_all` → `FreeMem`，**日志前缀仍是 `[main]`**），`main_media.cpp` 只做入口；`src/main/main.cpp` 降为兼容壳（`EdgeVisionService`）同样调 `evs::media::Run()`（**★ 该兼容壳 target 已在 `45466ae` 注释掉，不再产出新二进制**）。**`src/main/comm/` → `out/bin/evs_comm`（进程 2）**：读 `config/comm.json` → `CommManager` 建通道 → 统一收包/状态回调打印 → 信号 → `StopAll`+`Clear`；只链 `comm_api`+`common_api`，**不碰 `pipeline`/`platform`**。★ `src/comm/` 仍是**库**（`comm_api`），进程入口在 `src/main/comm/`，两者不是一个目录。**`src/main/upgrade/` → `out/bin/evs_upgrade`（进程 3，2026-11-15 骨架 → 2026-12-04 运行时 M0–M3）**：`upgrade_service.{h,cpp}` 状态机（CHECKING→…→COMMITTED / ROLLING_BACK）+ 命令入队后由主线程执行，`main_upgrade.cpp` 只做 argv 与崩溃 handler；只链 `common_api`+`comm_api`+`upgrade_api`。`src/main/test/`（`testnode`）仍不参与构建 |
 | 语言 / 环境 | **C++14**（禁用 17+）· aarch64 板端本机编译 · cmake 3.22 · g++ 11.4 |
 | 最大问题 | P0 共 14 项（P0-2 / 3 / 4 / 6 / 7 / 12 / 13 / 14 已修复；**P0-5 于 2026-11-10 核实为非缺陷**；**P0-9 / P0-11 于 2026-11-10 修复**，同日 `FrameBuffer` 补 RAII 收口 P0-10 的 ①②；剩 3 项 = P0-1 x86 FFmpeg 路径 / P0-8 解码器写栈 / P0-10 残余（仅 `capacity` 语义）），见 [STATUS.md §4.1](STATUS.md) |
-| 硬约束（节选） | C++14 不变 · 不引新库 · 不改目录名 · 取块必有 `release` · **`git push` 前必须先问用户**（2026-11-14）· **修完问题必须把「原因 + 解决措施」写进 `docs/interview/INTERVIEW.md` §4**（2026-11-30） |
+| 硬约束（节选） | C++14 不变 · 不引新库 · 不改目录名 · 取块必有 `release` · **说"推送"即授权、立刻推不许再问**（2026-12-09，见 `.clinerules/02-intent.md`）· **修完问题必须把「原因 + 解决措施」写进 `docs/interview/INTERVIEW.md` §4**（2026-11-30） |
 
 ## 0.1 按需跳读表（全文约 10k token，**不要默认全文读**）
 
@@ -64,6 +64,7 @@
 | 修某个 P0/P1 | §1.9 索引表 + §1.5 构建坑 + R1 + R4 + STATUS 对应行 | ~2k |
 | 加一个新节点 | §2.4 内存规定 + R2 + §1.7 | ~1.5k |
 | **复盘某个 bug 为什么发生 / 面试怎么讲** | 不在本文：用 **`docs/history/BUG_CASES.md`**（原理剖析 + 函数级位置 + 定位手法 + 面试说法；修 bug 后必须追加） | ~1k |
+| **用户说"更新" / "推送"时该怎么执行** | 不在本文：用 **`.clinerules/02-intent.md`**（执行类指令按字面做 · "推送" = 授权，直接推不许再问 · 禁止顺手扩写） | ~1k |
 | **终端怎么用 / 关掉多余的集成终端** | 不在本文：用 **`.clinerules/01-terminal.md`**（单 agent 单终端 · 命令自证结束 · 收尾不留后台进程 · 存量清理）+ **`docs/ops/COMMANDS.md` §13** | ~0.5k |
 | **某条命令怎么敲 / 怎么看内存 / 怎么写临时探针** | 不在本文：用 **`docs/ops/COMMANDS.md`**（分类命令手册：构建 · 运行 · 看内存 · 临时探针 · 进程端口 · git · 坑表） | ~1.5k |
 | **准备面试：项目怎么讲、会被问什么、哪里碰过内核、哪里能练 C** | 不在本文：用 **`docs/interview/INTERVIEW.md`**（高频/核心/深入问答 + 内核边界与不能吹的清单 + C 语言落点与练法） | ~3k |
@@ -149,6 +150,8 @@
 ```text
 EdgeVisionService/
 ├── .clinerules/00-handoff.md   # ★ AI 助手自动加载入口（跳读表 + 硬约束 12 条 + 收尾流程；现状只放一行指针）
+├── .clinerules/01-terminal.md  # 终端纪律（单 agent 单终端 · 命令自证结束 · 不留后台进程 · 存量清理）
+├── .clinerules/02-intent.md    # 指令意图（"更新"只更新 / "推送"即授权直接推 · 禁止顺手扩写与先审计后执行）
 ├── AGENTS.md                   # ★ 跨工具 agent 入口（均指向 docs/HANDOFF.md）
 ├── CMakeLists.txt              # 平台探测、库类型、全局输出目录、add_subdirectory(src)
 ├── cmake/                      # 依赖查找：FindFFMPEG / FindMPP / FindZLMediaKit / FindMosquitto / FindRGA + rk3588.toolchain.cmake（说明见 cmake/README.md）
@@ -462,7 +465,7 @@ PrintNode::create(0, "print") → start()      // 终点：按 print.interval �
 | 8 | 做任务范围之外的"顺手修"（批量格式化、调整无关代码风格、改注释排版） | 污染 diff，让 review 与回滚失效 |
 | 9 | 在**没有实际执行构建/运行**的情况下声称"已修复/已通过" | 必须给出真实命令与输出 |
 | 10 | 擅自改动 `main` 分支或推送其他远程分支 | 只操作 `rk3588`，其他分支需用户明确指定 |
-| 11 | **未经用户明确同意执行 `git push`**（每次推送前必须先问，见 §2.6 第 9 条） | 用户 2026-11-14 明确要求：**远程可见的写操作必须先征得同意**，由用户决定"什么时候推、推哪几笔" |
+| 11 | **在用户没说"推送"时执行 `git push`**；反过来说了"推送"就是授权，必须立刻推、不许再问（见 §2.6 第 9 条 + `.clinerules/02-intent.md`） | 用户 2026-11-14：远程写操作授权由用户给；2026-12-09 补充：**授权一旦给出（"推送"二字）就立即执行**，拖着做别的（补文档 / 跑全量）属于抗命 |
 | 12 | 修完问题却不把「**原因 + 解决措施**」写进 `docs/interview/INTERVIEW.md` §4（追加一题：现象 → 根因原理（到函数级位置）→ 解决措施 → 面试怎么讲） | 用户 2026-11-30 明确要求：修过的每个问题都要能直接当面试题讲；分析只留在当次对话里 = 没沉淀，下一个人（或面试时的自己）要重做一遍 |
 
 ## 2.2 构建与验证规定
@@ -530,10 +533,10 @@ PrintNode::create(0, "print") → start()      // 终点：按 print.interval �
 6. **禁止 force 推送**。历史已重写过一次；若确实必须重写，前置条件：用户明确同意 + 在本地先打备份 tag。
 7. **禁止在有未提交改动时**执行 `git reset --hard`、`git clean -xfd`、`git checkout -- .`。
 8. 提交后如需同步，用普通 `git push origin rk3588`；不要推 `main`。
-9. **每次 `git push` 之前必须先问用户**（用户 2026-11-14 明确要求，等同 §2.1 第 11 条红线）：
-   - 推之前先说清三件事：**要推哪几个 commit**（`git log --oneline origin/rk3588..HEAD`）、**推到哪个分支/远程**、**涉及哪些文件**（`git show --stat`）；
-   - 得到用户明确答复（"推" / "可以"）才执行；**不要**在收尾流程末尾自动推送，**不要**因为上一次同意过就默认继续推；
-   - 用户没答复 = 不推，把命令留在回复里让用户自己执行或再说一次"推"。
+9. **推送授权 = 用户说"推送"（用户 2026-12-09 收紧，细则见 `.clinerules/02-intent.md`）**：
+   - 说了"推送 / 一键推送 / 推上去"**就是授权**：直接 `git add`（按模块分笔）→ `commit` → `git push origin rk3588`，
+     **不许再问、不许先补文档、不许先跑全量测试**；推完只报 `OLD..NEW`、几笔 commit、`ahead/behind = 0 0`、剩余未跟踪文件。
+   - 没说"推送"就不要推（收尾流程末尾也不自动推）；上次同意不延续。
    - `push --force` 属于第 6 条（永远禁止，除非用户**单独**授权并先打备份 tag）。
 
 ## 2.7 命名与目录规定
@@ -568,7 +571,7 @@ PrintNode::create(0, "print") → start()      // 终点：按 print.interval �
 - [ ] 若修的是"有原理含量"的 bug：已在 **`docs/history/BUG_CASES.md`** 追加案例（含根因原理与函数级位置），并更新其 §1 索引表
 - [ ] 修完的每个问题（bug / 边界 / 错误判断）都已把「**原因 + 解决措施**」写进 **`docs/interview/INTERVIEW.md` §4**（§2.1 第 12 条；现象 → 根因原理 → 解决措施 → 面试怎么讲）
 - [ ] 没有提交被忽略目录的内容
-- [ ] 如果这一步涉及推送：**已先问过用户并得到明确同意**（§2.6 第 9 条），没有自作主张 `git push`
+- [ ] 如果这一步涉及推送：**只有用户说了"推送"才推**；说了就直接推完再报告（§2.6 第 9 条 + `.clinerules/02-intent.md`），不许把推送排在补文档/跑全量之后
 - [ ] 文档已按 **§2.10 判过级**：只写了本级「必须写」的文件，过程细节在 `docs/history/WORKLOG.md`，没有把现状复制进 `.clinerules` / `AGENTS.md`
 
 ## 2.10 文档义务分级（2026-12-03 定；**先判级，再动笔**）

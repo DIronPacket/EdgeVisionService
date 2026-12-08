@@ -721,8 +721,9 @@ docs: 新增 docs/ops/COMMANDS.md 常用命令手册
 
 ### 7.3 推送 + 校验（远端到底有没有这笔）
 
-> 🚫 **推送前必须先问用户**（`docs/HANDOFF.md` §2.6 第 9 条 / §2.1 第 11 条红线；用户 2026-11-14 明确要求）。
-> 先把「要推什么」摆出来，等用户明确答复「推」之后再执行 `git push`：
+> 📌 **用户说"推送"就是授权**（`docs/HANDOFF.md` §2.6 第 9 条 / §2.1 第 11 条 + `.clinerules/02-intent.md`；
+> 2026-12-09 收紧）：说了就直接 `add` → `commit` → `push`，**不许先问、不许先补文档、不许先跑全量**；
+> 没说就不要推。推完只报四件事（下面 §7.4 的校验命令用来出这四件事，不是征询意见）。
 >
 > ```bash
 > git --no-pager log --oneline origin/rk3588..HEAD     # 要推哪几笔
@@ -753,7 +754,7 @@ git --no-pager show --name-only --format='' HEAD | grep -E '^(src|cmake|config|s
 
 ```bash
 # ✗ git push --force   ✗ git reset --hard   ✗ 提交 out/ build/ install/ 3rdparty/ .vscode/
-# ✗ 未经用户同意就 git push（每次推送前必须先问，HANDOFF §2.6 第 9 条）
+# ✗ 用户没说“推送”就 git push（说了就直接推，不许再问，HANDOFF §2.6 第 9 条）
 git check-ignore -v out/bin/testnode     # 确认忽略规则生效
 ```
 
