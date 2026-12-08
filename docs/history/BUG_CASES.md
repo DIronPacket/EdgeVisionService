@@ -3094,7 +3094,7 @@ qp=33 只有正常量化损失），再把 pts 和「帧是否被混」排掉，
 | --- | --- |
 | `common/MemManager/MemMeta.h` | 新增 `FrameRef`（借用视图）+ `slot_free<FrameRef*>` 特化（只删包装体）；新增 `frame(name)` —— 所有权型 `MemSlot<FrameBuffer*>` 与借用型 `MemSlot<FrameRef*>` **两种挂法都认**，其它类型静默返回空 |
 | `pipeline/module_vpss/module_vpss.cpp` | `next_out_frame()` 每帧从环里取一帧、`set_ptr(out_slot_, new FrameRef(dst))`；`release_out_frames()` 负责环的释放（`stop()` / 析构都调）；`ZoomRoi()` 保证 4:2:0 偶数对齐 + 帧内 + ≥2×2 |
-| `pipeline/module_push/module_push.cpp` | 取帧改 `_memMeta->frame(src_slot_)`；新增可配 `src_slot`（默认 `nv12`）；取不到时回退 `nv12` + **告警一次**（黑屏比"没变倍"难查得多） |
+| `pipeline/module_push/module_push.cpp` | 取帧改 `_memMeta->frame(src_slot_)`；新增可配 `src_slot`（默认 `nv12`）；取不到时回退 `nv12` + **告警一次**（黑屏比"没变倍"难查得多）（**B58 起**：`vpss.enable_=true` 时 `VpssNode` 每帧都挂 `out_slot_`，`src_slot="vpss_out"` 全倍率常驻；"取不到就回退 + 告警一次"只在槽位名真配错时发生 —— 旧口径把运行期契约当成了解释不了的边界） |
 | `pipeline/module_vpss/module_vpss.cpp`（门控） | `need_process_` 与 `run()` 的透传判据都算上 `zoom_enabled_`（只配变倍时 `pre_opened_` 本来就是 false） |
 | `scripts/tests/t15_vpss.cpp` + `run_t15_vpss.sh` | ROI 纯函数 29 项断言 + 配置口径 4 项 + **源码守卫 3 条 grep**（`need_process_`/`run()` 判据/`FrameRef`），专治"改回去" |
 
@@ -3104,7 +3104,7 @@ qp=33 只有正常量化损失），再把 pts 和「帧是否被混」排掉，
   `实测=24.87~25.68 fps`、`[PushNode] src_slot=vpss_out` 无回退告警；
 - 像素判据（同场景连拍两帧 PSNR）：**中心 2× 假设 24.0 dB** ≫ 未变倍 11.6 dB ≫ 3× 13.9 dB；
 - 退出 `media_rc=0`、无残留；`VmHWM` 开/关变倍都 ≈43 MB（MPP DRM 缓冲 CPU 不落笔，不进 RSS）；
-- `make test` RC=0（含 T15 39 PASS）。
+- `make test` RC=0（含 T15 39 PASS；2026-12-09 加 `mount_src_as_output` 守卫后为 **41** 项，见 §2.58）。
 
 **遗留（写明）**
 

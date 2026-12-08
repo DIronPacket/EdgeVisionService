@@ -1477,6 +1477,21 @@ top -H -p "$(pgrep -f evs_media)"                              # 每线程占用
 | 版本戳跟着**打包**走：同一份二进制重打包就换版本号，设备判重永不命中 | `Makefile`（`stamp` target / `.build_stamp`）、`manifest.cpp::CheckManifest`、`slot_manager.cpp::CurrentVersion` | BUG_CASES §2.38（B38）+ 本文 §4.44 |
 | 头文件里有 `im_nn_t`/`imquantize`，RGA3 却做不出 int8（`improcess` 返回成功但静默丢 offset）；同期 `rknn_create_mem` 的 `virt_addr` 读到陈旧值 | `im2d_single.h:264`（`imquantize`）、`im2d_type.h:275-282`/`:303`（`im_nn_t`/`nn`）、`rknn_api.h:85`（cacheable 警告） | BUG_CASES §2.39（B39）+ 本文 §4.45 |
 | 接手文档里「HEAD = 具体 hash / 领先 N 笔未推」每次提交后都失真（自指字段 + 外部状态无法离线自证） | `docs/HANDOFF.md` §0 事实卡（只写死**代码校准点**；HEAD / 领先笔数 / 工作树改为 `git log`·`git status` 查询命令） | 本文 §4.46 |
+| 一条过时断言红了两个星期没人发现（`FAIL: E10 ch0 是 7 节点`）：验收脚本从没被执行 + `test_builder` 被默认关掉 | `scripts/tests/t3_node_json.cpp:200`、`scripts/tests/run_t5_builder.sh`、`src/main/CMakeLists.txt:103`（`BUILD_LEGACY_TEST`） | BUG_CASES §2.45（B45）+ 本文 §4.47 + TESTLOG §5.66 |
+| AI 预处理 `improcess(NV12→RGB888)` 一律 `Invalid argument`：`wstride` 的单位是**像素**不是字节 | `src/platform/include/rga_interface.h::RgaInterface::blit()` + `src/platform/rga/rockchip_rga.cpp`（`wrapbuffer_fd_t` 参数闸门；老位置 `module_ai/ai_preprocess.cpp::nv12_to_rgb888()` 已在 2026-12-07 收敛进 platform 层，见 §4.58） | BUG_CASES §2.40（B40）+ 本文 §4.48 |
+| 四路 AI 压测三路每帧 `参数越界`：闸门拿「整块画布」跟每一路源比大小 | `src/pipeline/module_ai/ai_engine.cpp::ComputeDstRect()`（letterbox 落笔矩形）+ `src/platform/rga/rockchip_rga.cpp` 的参数闸门 | BUG_CASES §2.41（B41）+ 本文 §4.49 |
+| 「推理线程崩了别带死视频」能做到哪一步：异常兜底 + 熔断 + 看门狗 | `src/pipeline/module_ai/ai_engine.cpp`（`fail_streak` / `Impl::OnFrameOk()`）、`module_ai.cpp::run()`（本帧跳过 + 限流日志） | 本文 §4.50 + TESTLOG §5.68 + `DESIGN_AI.md` §6.4 |
+| 一条报文里两个时间戳必须同一基准（`steady_clock` 混进跨系统字段，差三个数量级） | `src/main/media/media_command_bridge.cpp::NowMs()` → `report.detect` 的 `ts` 与 `frame_ts`（都要 epoch ms） | BUG_CASES §2.42（B42）+ 本文 §4.51 |
+| 「配好了却没框」：三层静默降级（模型路径 / 引擎 / OSD 元素），每层都只管自己那一行 | `config/ai.json`（`model` 默认值）、`src/pipeline/module_ai/module_ai.cpp`、`src/pipeline/module_osd/module_osd.cpp`（`needs_ai()` 决定是否查槽位） | 本文 §4.52 + `src/pipeline/module_ai/README.md`；同批真 bug = BUG_CASES §2.43（B43：`_comment` 里的 `${REPO}` 让整份配置被拒） |
+| 按时间触发：`last = now` 会漂，`next_due += interval` 不会（`target_fps=8` 实跑 7.5） | `src/pipeline/module_ai/module_ai.cpp` 的抽帧闸门（`target_fps` / `next_due`） | BUG_CASES §2.44（B44）+ 本文 §4.53 |
+| 跨节点传业务数据：加一个元素类型比「改参数模型三条链」便宜；顺带冷启动误告警 | `src/pipeline/module_ai/module_ai.cpp::run()`（`set_ptr<AiResult*>(kAiResultSlot, …)`）、`src/pipeline/module_osd/osd_params.h/.cpp`（`OsdElementType::AI` + `ParseElement`）、`module_osd.cpp::run()` | 本文 §4.54 + TESTLOG（OSD `ai` 元素 O 段 51 项） |
+| `make test` 因 `set -e` 只跑前 4 个脚本、后 8 个一年没执行 | `Makefile`（`test` target 的 `set -e` + 串行执行） | BUG_CASES §2.45（B45）+ 本文 §4.55 |
+| 配置里写本机绝对路径 → 换机器后三路静默不出图（进程正常退出、内存配平） | `config/*.json` 一律仓库相对路径 + `node_config_manager.cpp` 的路径解析 | BUG_CASES §2.46（B46）+ 本文 §4.56 |
+| 「可见光 1080p 那 8 ms 要不要改 FFmpeg 转码」：先量出是缩放还是色彩转换 | `src/platform/capture/ffmpeg_source/ffmpeg_capture.cpp` 的 `sws_scale` 路径 vs `v4l2_source/v4l2_capture.cpp::ConvertYuv420ToNv12()` 手写快路径 | 本文 §4.57 + TESTLOG §5.78 |
+| RGA 调用散在两个节点 → 收敛成 `src/platform/rga/` 平台模块（顺手踩到自研库与厂商库同名） | `src/platform/include/rga_interface.h` + `src/platform/rga/{rockchip_rga.cpp,null_rga.cpp}`、`rga_api` 目标 | 本文 §4.58 + BUG_CASES §2.47（B47：`librga.so` 同名导致链接期 `undefined reference`） |
+| 「接口声明了、库也编了，一次都没跑过」：死代码里 3 个必崩点 | `src/platform/include/decoder_interface.h::create_decoder()` → `src/platform/decoder/rk_mpp_decoder.cpp`（145 行零调用方）、`null_decoder.cpp` | BUG_CASES §2.48（B48）+ 本文 §4.59 |
+| `EIO` 不一定是参数错：三平面 `YUV420P` 被派到 RGA2E，而它映射不了 dma-buf | `src/platform/rga/rockchip_rga.cpp` 的格式选择 / `RgaFormat` 枚举（`src/platform/include/rga_interface.h`；`YUV420P` 在本板是装饰性枚举值） | BUG_CASES §2.49（B49）+ 本文 §4.60 |
+| `BUFFER_FULL` 是背压、`MPP_OK` 也不代表有帧：逐包喂硬解一帧都出不来 | `src/platform/decoder/rk_mpp_decoder.cpp::decode()`（`decode_put_packet` 返回码 + 一帧多包） | BUG_CASES §2.50（B50）+ 本文 §4.61 |
 | 推流时间轴：时间戳单位（µs 喂给收 ms 的接口）、一帧多包按包推、`ver_stride` 没按 16 对齐 | `zlm_push_server.cpp::sendFrame()`（改按帧推 + 单位换算）、`rk_mpp_encoder.cpp::open()`（`prep:ver_stride` 取 1088） | BUG_CASES §2.51（B51）+ 本文 §4.62 |
 | `push.gop` 配了没接线 → I 帧 5 s 一个 → 直播恒定「起播落后」 | `EncoderInterface::open()` 第 6 参 `gop`、`module_push.cpp::start()`、`rk_mpp_encoder.cpp::open()` 的 `rc:gop` | BUG_CASES §2.52（B52）+ 本文 §4.63 |
 | 编码器输入缓冲走 MPP 默认组（可能 cached）且从不 `sync` → 运动时横条 | `rk_mpp_encoder.cpp::open()`（`mpp_buffer_group_get_internal(..., MPP_BUFFER_TYPE_DRM)`）、`::encode()`（`mpp_buffer_sync_end`） | BUG_CASES §2.53（B53）+ 本文 §4.64 |
@@ -2976,7 +2991,7 @@ m_mpp_api->encode_put_frame(m_mpp_ctx, frame);           // 交给 VPU 硬件编
 
 **实测**：探针 1.0~7.0× 均 1.2~1.9 ms、8× `IM_STATUS_FAILED`；节点 `vpss0=1.78~1.98 ms`、
 `实测=24.9~25.7 fps`；像素判据 PSNR：中心 2× 假设 **24.0 dB** ≫ 未变倍 11.6 dB / 3× 13.9 dB；
-`make test` RC=0（T15 39 PASS）。证据 TESTLOG §5.88、原理档案 BUG_CASES §2.55。
+`make test` RC=0（T15 **39 PASS**；该轮之后加源码守卫增到 41 项，见 §4.69）。证据 TESTLOG §5.88、原理档案 BUG_CASES §2.55。
 
 **面试怎么讲**
 
