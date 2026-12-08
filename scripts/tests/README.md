@@ -19,6 +19,8 @@
 | `run_t12_rga.sh` | T12：**RGA 适配层**（`platform/rga` → `librga_api.so`）—— 静态：库存在、SONAME 不与厂商 `librga.so` 撞名、`libpipeline_api.so` / `libcapture.so` 正确 `DT_NEEDED librga_api`、不画图的进程（`evs_comm`/`evs_upgrade`）不许被 `DT_NEEDED`；动态：像素级探针（`crop_to_origin`、`blit` NV12→NV12 / NV12→RGB888、越界拒绝、YUYV422→NV12 3 倍放大、YUV420P 被驱动拒） | **7** | 静态无；动态需 rk3588（否则 SKIP） | TESTLOG §5.79 / §5.82 |
 | `run_t13_adapters.sh` | T13：**编解码适配器**（`CreateEncoder()` + `create_decoder()`）—— 静态：`src/pipeline` 无 RK 实现头 include、`libencoder.so` 导出 `CreateEncoder`、`libdecoder.so` 导出 `create_decoder`（历史孤儿声明已闭环）、不推流的进程无编解码依赖；动态（`t13_adapters.cpp` 内 10 条）：工厂建实例 → 编码 3 帧 → Annex-B → 解码回环 640×480 + Y 抽样非一色 | **6** | 静态无；动态需 rk3588（否则 SKIP） | TESTLOG §5.80 |
 | `run_t14_demux_mpp.sh` | T14：**mp4 采集直通硬解**（`EncodedPacketSource` → `MppDecoder`）—— 静态 3 条：`libcapture.so` 导出 `CreatePacketSource`、`MppDecoder::set_extradata` 是真 override（不是吃接口默认空实现）、`src/pipeline`+`src/comm` 不 include `ffmpeg_capture.h`；动态（`t14_demux_mpp.cpp` 内 12 条）：`CreatePacketSource()` 有实现、未 open 前 `read_packet()==false`、旧软解路径回归 1920×1080、`read_packet()` 取到包、包以 `00 00 00 01` 开头、`extradata()` 给出 SPS/PPS、`needs_annexb()==true`、**逐包喂硬解出帧**、尺寸 = 流分辨率、Y 非一色、**剥掉内联 SPS/PPS 靠预热仍能解** | **4** | 静态无；动态需 rk3588（否则 SKIP） | TESTLOG §5.83 |
+| `run_t15_vpss.sh` | T15：**`VpssNode` 电子变倍**—— 4 步：① 编译 `test_vpss`（链接 `pipeline_api`，复用**同一份** `VpssNode::ZoomRoi`）② 离线 **29 项**（关闭档 ratio≤1/0/负 → 空矩形；几何 1920×1080@2.0→(480,270)960×540、@4.0→(720,404)480×270、@7.0→(822,462)274×154（与 RGA 探针同值）、16:9 不变形；取景中心 cx/cy=0/1/0.25 的**夹紧而非越界**；奇数源 1919×1079、1024×576@1.5→682×384；极小源 4×4、2×2；幂等）③ 配置口径（`zoom.ratio∈[1,7]`、`out_frames∈[2,32]`、`cx/cy∈[0,1]`、**`push.src_slot` 与 `ratio` 必须自洽**）④ 源码守卫 3 条 grep（`need_process_` 含 `zoom_enabled_`、`run()` 判据含 `zoom_enabled_`、输出帧用 `FrameRef`）—— 后两组专治"变倍配了没反应"这类静默降级回归 | **39** | 无（纯函数 + 文本 grep，不碰 RGA/不读视频） | TESTLOG §5.88 |
+| `run_t16_cmd.sh` | T16：**媒体进程三类控制命令**（OSD 开关 / 变倍 / 录像开关）—— 4 步：① 编译 `test_cmd`（同时链 `comm_api` + `pipeline_api`，复用**同一份**解码与节点实现）② 协议层 **52 项**（`zoom.ratio` 250→`{"zoom":{"ratio":2.5}}` / 100 / 700；越界 99·800、类型错、selector 被拒；`record.enable` 与 `osd.enable` 的 `top_enable` 形状；二进制 TLV 与 JSON 编出同一个 patch；`commands[].node` 归属 osd/vpss/record；未分配 0x0140 → `kUnknownCmd`）③ 节点层（`VpssNode::hot_apply_patch` 改期望倍率、越界不改、enable=false 拒单；`RecordNode::hot_set_enabled` 让 `wants_encoded_packet()` 翻转、nv12 模式不索取）④ 源码守卫 9 条（分发器按 `spec->node` 分流、push 每帧重算、record 用 `live_enable_` + 参数集探针、vpss 帧边界 `reconcile_zoom()`、`media.json` 每条命令有合法 node、生成物 `--check` 无漂移） | **63** | 无（纯 CPU + 文本 grep，不碰 RGA/broker/相机） | TESTLOG §5.89 |
 
 配套文件：
 
@@ -32,7 +34,9 @@ scripts/tests/
 ├── t12_rga.cpp                                                              ← T12：链 rga_api（定义 test_rga 目标，在 src/platform/rga/CMakeLists.txt）
 ├── t13_adapters.cpp                                                         ← T13：链 encoder + decoder（定义 test_adapters 目标）
 ├── t14_demux_mpp.cpp                                                        ← T14：链 capture + decoder（定义 test_demux_mpp 目标）
-├── run_t1_zlm_rtsp_key.sh  run_t2_node_config.sh  run_t3_node_json.sh  run_t5_builder.sh  run_t6_comm.sh  run_t7_upgrade.sh  run_t8_deps.sh  run_t9_osd.sh  run_t11_ai.sh  run_t12_rga.sh  run_t13_adapters.sh  run_t14_demux_mpp.sh
+├── t15_vpss.cpp                                                             ← T15：链 pipeline_api（定义 test_vpss 目标；复用 VpssNode::ZoomRoi）
+├── t16_cmd.cpp                                                              ← T16：链 comm_api + pipeline_api（定义 test_cmd 目标，在 src/comm/CMakeLists.txt）
+├── run_t1_zlm_rtsp_key.sh  run_t2_node_config.sh  run_t3_node_json.sh  run_t5_builder.sh  run_t6_comm.sh  run_t7_upgrade.sh  run_t8_deps.sh  run_t9_osd.sh  run_t11_ai.sh  run_t12_rga.sh  run_t13_adapters.sh  run_t14_demux_mpp.sh  run_t15_vpss.sh  run_t16_cmd.sh
 └── fixtures/            ← T2/T3 的输入样例（正向 1 个 + 反向 6 个）
     ├── node_v1_ok_ref.json           正向基线
     ├── node_v1_missing_type.json     缺 type → 应报错

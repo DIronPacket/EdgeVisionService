@@ -31,8 +31,15 @@ public:
      * @param fmt 帧像素格式（NV12等，PixelFormat在frame_buffer.h定义）
      * @param fps 帧率
      * @param bitrate_kbps 码率，单位 kbps
+     * @param gop 关键帧（IDR）间隔，单位**帧**；<=0 表示后端自己兜底（用 fps = 1 秒一个 I 帧）
+     *
+     * ★ gop 为什么必须走接口暴露（2026-12-08 加）：
+     *   RTSP 播放端**只能从 IDR 开始解码**，服务端给新客户端补的正是「上一个 IDR 之后缓存的
+     *   那一小段」。所以 I 帧间隔直接决定「一连上就落后多少秒」，而这个落后量**之后不会缩小**
+     *   （媒体时间轴与真实时间 1:1 前进，见 TESTLOG 2026-12-08）。
+     *   原来 MppEncoder 内部写死 fps*5（5 s），播放端启动慢 0~5 s，表现就是"延迟好几秒"。
      */
-    virtual bool open(int w, int h, CodingType fmt, int fps, int bitrate_kbps) = 0;
+    virtual bool open(int w, int h, CodingType fmt, int fps, int bitrate_kbps, int gop) = 0;
 
     /**
      * @brief 送入一帧原始图像进行编码

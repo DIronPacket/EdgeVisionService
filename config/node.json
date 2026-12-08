@@ -65,13 +65,13 @@
       "name": "ch0",
       "channel": 0,
       "enable": true,
-      "_comment": "硬件摄像头。dev: 前缀 = V4L2 设备；这条不加 loop。",
+      "_comment": "硬件摄像头。dev: 前缀 = V4L2 设备；这条不加 loop。src 写全五段 = 设备:宽:高:格式:fps；格式写 MJPG 才是**真 1080p**（该相机 YUYV 1080p 只有 5 fps：USB2 带不动 1920*1080*2B*30 ≈ 124 MB/s），只写 dev:/dev/video0 会退回 640x480 再经 RGA 放大 3 倍（画面糊 = 「残影」的直接来源，BUG_CASES §2.54）。",
       "nodes": [
         {
           "type": "vi",
           "name": "vi",
           "config": {
-            "src": "dev:/dev/video0",
+            "src": "dev:/dev/video0:1920:1080:MJPG:30",
             "width": 1920,
             "height": 1080,
             "fps": 30
@@ -80,12 +80,19 @@
         {
           "type": "vpss",
           "name": "vpss",
+          "_comment": "图像处理节点（电子变倍 + 格式转换）。enable=false = 纯透传（零拷贝、零额外内存，接进链路与不接等价）。★ 默认基线（2026-12-09 起）= enable=true + zoom.ratio=2.0 + 下游 push.src_slot=\"vpss_out\"（= 真机 E2E 验证过的状态；T3 不再断言 enable 的取值，只校验「vpss ↔ push.src_slot 口径一致」，见 TESTLOG §5.90）。要回到全幅：把 zoom.ratio 改成 1.0（要么走总线命令 0x0120 发 100，要么手改本文件后重启——ratio<=1 时本节点不发 vpss_out，push 会回退 nv12 并告警一次，所以两者要一起改）。开电子变倍三步：① 本段 enable=true、zoom.ratio 设 1.0~7.0（>4 会告警画质，8 被 RGA 驱动拒单）；② push 段 src_slot 改成 \"vpss_out\"（否则推流仍编码全幅）；③ 输出分辨率不变（1920x1080），push/record 的 width/height 不用动。倍率可总线下发热更（命令 0x0120 = int 100…700，帧边界生效、不落盘），enable 本身不支持运行期改。实现 = 一条 RGA blit（裁 ROI + 放大 + 色转），1.7 ms/帧，CPU 不碰像素；字段全集见 src/pipeline/module_vpss/README.md §2 与 config/README.md §5.2。",
           "config": {
-            "enable": false,
+            "enable": true,
             "src_slot": "nv12",
             "out_slot": "vpss_out",
             "dst_fmt": "",
-            "align": 16
+            "align": 16,
+            "zoom": {
+              "ratio": 2.0,
+              "cx": 0.5,
+              "cy": 0.5
+            },
+            "out_frames": 12
           }
         },
         {
@@ -117,12 +124,13 @@
             "fps": 30,
             "bitrate_kbps": 4096,
             "gop": 30,
-            "stream": "ch0"
+            "stream": "ch0",
+            "src_slot": "vpss_out"
           }
         },
         {
           "type": "record",
-          "_comment": "录像三种 format（config 里选）：fmp4（默认，编码流 → 可播 .mp4 分段，每关键帧一个分片，掉电最多丢当前分片）| es（编码流原样落 Annex-B 裸流 .h265/.h264，零封装开销，段首自带 VPS/SPS/PPS，但无时间戳/索引、不能拖进度）| nv12（原始帧 .nv12 + 同名 .json 元数据，不经编码器，1080p30 ≈ 93 MB/s，只适合短时留存/算法回灌）。fmp4/es 的段首必须是 IDR（实际段长 = 不小于 segment_seconds 的整数个 GOP），nv12 到点直接按帧切段；编码类型跟随 push.codec。三种格式共用 .tmp → fsync → rename 与 max_files / retention_days / min_free_mb。",
+          "_comment": "录像三种 format（config 里选）：fmp4（默认，编码流 → 可播 .mp4 分段，每关键帧一个分片，掉电最多丢当前分片）| es（编码流原样落 Annex-B 裸流 .h265/.h264，零封装开销，段首自带 VPS/SPS/PPS，但无时间戳/索引、不能拖进度）| nv12（原始帧 .nv12 + 同名 .json 元数据，不经编码器，1080p30 ≈ 93 MB/s，只适合短时留存/算法回灌）。fmp4/es 的段首必须是 IDR（实际段长 = 不小于 segment_seconds 的整数个 GOP），nv12 到点直接按帧切段；编码类型跟随 push.codec。三种格式共用 .tmp → fsync → rename 与 max_files / retention_days / min_free_mb。★ 运行期可用总线命令 0x0130 record.enable（bool）开关录制：不重启、不落盘（重启回本文件的值），fmp4/es 从下一个 IDR 开新段，关闭时录制线程在帧边界收口。",
           "name": "rec",
           "config": {
             "enable": false,

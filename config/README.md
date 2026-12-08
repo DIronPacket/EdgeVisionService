@@ -93,14 +93,21 @@
 | `fps` | int | **必须接近素材实际帧率**（mp4 实测 23.976 → 写 24），偏高会让播放端时间戳走快 |
 | `loop` | bool | 文件源**必须 `true`**，否则 mp4 播完该路静默停摆；`dev:` 不需要 |
 
-### 5.2 `vpss`（预处理，可选）
+### 5.2 `vpss`（预处理：电子变倍，可选）
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `enable` | bool | 当前 ch0 为 `false`（不启用缩放/转换） |
-| `src_slot` / `out_slot` | string | 输入/输出槽位名（对应池内图像规格） |
+| `enable` | bool | `false` = 纯透传（零拷贝、零额外内存）。**默认基线（2026-12-09 起）= `true`**（ch0 在线电子变倍，真机 E2E 验证过的状态）；T3 不再断言这个取值，只校验「`vpss.enable && ratio>1` ⟺ `push.src_slot=="vpss_out"`」的口径一致（TESTLOG §5.90） |
+| `src_slot` / `out_slot` | string | 输入/输出槽位名（`nv12` → `vpss_out`） |
 | `dst_fmt` | string | 目标格式；空 = 不变 |
 | `align` | int | 宽高对齐（默认 16） |
+| `zoom.ratio` | float | **电子变倍倍率 1.0~7.0**（8× 被 RGA 驱动拒单，>4 只告警画质）；实现是一条 RGA `blit`（裁 ROI + 放大 + 色转），**输出分辨率不变** |
+| `zoom.cx` / `zoom.cy` | float | 取景中心（0~1，相对整幅；越界夹紧） |
+| `out_frames` | int | 节点自持输出帧环（2~32，默认 12） |
+
+**运行期覆盖**：`zoom.ratio` 可用总线命令 `0x0120` 热更（int **100…700** = 1.00×…7.00×），
+帧边界生效、**不落盘**（重启回本文件的值）。示例 → `src/comm/protocol/README.md` §11.11。
+★ `enable` 本身**不支持运行期改**（要重建输出帧环），只能改本文件后重启。
 
 ### 5.3 `push`（编码 + 推流）
 
@@ -113,7 +120,7 @@
 | `transport` | string | `tcp` / `udp`；只记录进日志，实际由播放端 SETUP 决定 |
 | `fps` | int | 编码帧率，同时决定推流时间戳间隔（`1000000/fps`） |
 | `bitrate_kbps` | int | MPP 硬编目标码率（实际输出，不是声明值） |
-| `gop` | int | **预留，未生效**（`EncoderInterface` 未暴露该参数） |
+| `gop` | int | 关键帧（IDR）间隔，单位**帧**；`<=0` → 用 `fps` 兜底（1 s 一个 I 帧）。**它也是延迟参数**：播放端只能从 IDR 起解码，服务端给新客户端补的是上一个 IDR 之后的缓存，所以它决定"一连上先落后多少秒"（2026-12-08 接通，见 `docs/history/BUG_CASES.md` §2.52） |
 | `stream` | string | 播放地址最后一段，**每路唯一**（当前 `ch0`~`ch3`） |
 
 ### 5.4 `print`（链路终点 + 统计）
@@ -131,13 +138,18 @@
 | `format` | string | `fmp4`（默认，可播分段）/ `es`（Annex-B 裸流 `.h264/.h265`）/ `nv12`（原始帧 + `.json` sidecar）；非法值只告警并保留默认 |
 | `dir` | string | 输出目录（相对启动 cwd；`make run-media` 下为 `out/recordings`） |
 | `stream` | string | 文件名前缀（与 `push.stream` 对齐即可，不强制） |
-| `segment_seconds` | int | 分段长度**下限**：fmp4/es 实际段长 = 不小于它的整数个 GOP（`push.gop` 未接线时 1080p30 约 5 s/段）；nv12 到点按帧切 |
+| `segment_seconds` | int | 分段长度**下限**：fmp4/es 实际段长 = 不小于它的整数个 GOP（GOP 由 `push.gop` 决定，默认 `30` 帧 ≈ 1 s；`segment_seconds=300` 时实际约 300 s/段）；nv12 到点按帧切 |
 | `max_files` | int | 本节点保留的最大段数，0 = 不限；超了删**本节点最旧**段（nv12 连带 `.json`） |
 | `retention_days` | int | 超过天数的段删除 |
 | `min_free_mb` | int | 磁盘水位：低于该值先删本节点最旧段，再决定是否开新段 |
 | `min_free_mem_percent` / `min_free_mem_mb` | int | 内存水位（`/proc/meminfo`，1 s 缓存）：低于阈值跳过写入，避免拖垮整机 |
 
 > 写盘统一 `.tmp` + `fsync`（文件与目录）+ 原子 `rename`：掉电最多丢当前分片，不会留半个可播文件。三种格式都只由 `module_record.cpp` 碰，`libav*` 只在 `mp4_muxer.cpp`（FFmpeg 头必须 `extern "C"`，见 BUG_CASES B15）。
+>
+> **运行期覆盖**：`enable` 可用总线命令 `0x0130 record.enable`（bool）热更 —— 不重启、不落盘
+> （重启回本文件的值）。fmp4/es 从**下一个 IDR** 开新段（最多等一个 GOP），nv12 从下一帧开；
+> 关的时候录制线程在帧边界收口（写 trailer + fsync + 原子 rename）。示例 → `src/comm/protocol/README.md` §11.12；
+> 背后踩过的三层"快照"坑 → BUG_CASES §2.56。
 
 ### 5.6 `osd`（叠加，可选）
 
@@ -335,7 +347,7 @@ scripts/run/out/start.sh
 | 两个 `push` 写不同 `port` | 启动第二个 RTSP 服务失败，日志有 `ZLM_ERR_*` | 端口只应在 `global.media.rtsp.port` 配一处 |
 | `codec` 写成 `h264x` / `protocol` 写 `rtmp` | 该链构建或推流失败（其余链仍跑） | 取值白名单：`h264|h265(avc|hevc)`、`rtsp|tcp|udp` |
 | 以为 `pool.blocks=64` 已生效 | 实际内存占用与配置对不上 | T10a 未接线，仍用代码默认值（启动日志有提示） |
-| 以为 `gop` 有效 | 关键帧间隔没变化 | `EncoderInterface` 未暴露该参数，属预留 |
+| ~~以为 `gop` 有效~~ | 关键帧间隔没变化 | **2026-12-08 已接线**：`gop` 经 `EncoderInterface::open()` 传给 MPP 的 `rc:gop`（单位帧，`<=0` 用 `fps` 兜底）。启动日志有 `encoder opened: … gop=30(1000ms)` 可核对 |
 
 ## 10. 素材（ch1~ch3 的 mp4）
 

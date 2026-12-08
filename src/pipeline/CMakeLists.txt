@@ -120,3 +120,14 @@ add_executable(test_ai
     ${PROJECT_SOURCE_DIR}/scripts/tests/t11_ai.cpp
 )
 target_link_libraries(test_ai PRIVATE pipeline_api)
+
+# ---------------------------------------------------------------
+# T15 验收：VpssNode 的电子变倍 ROI（`ZoomRoi`，纯函数）
+# （源码在 scripts/tests/t15_vpss.cpp，由 scripts/tests/run_t15_vpss.sh 触发）
+# 纯 CPU：不建节点、不碰 RGA、不读视频 —— 断言的是「4:2:0 偶数对齐 / 帧内夹紧 /
+# ≥2x2」这三条 RGA Precheck 约束，违反任一条都会让整帧 blit 失败。
+# ---------------------------------------------------------------
+add_executable(test_vpss
+    ${PROJECT_SOURCE_DIR}/scripts/tests/t15_vpss.cpp
+)
+target_link_libraries(test_vpss PRIVATE pipeline_api)

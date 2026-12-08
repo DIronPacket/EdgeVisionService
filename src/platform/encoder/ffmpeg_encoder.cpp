@@ -11,7 +11,7 @@ FfmpegEncoder::~FfmpegEncoder()
     close();
 }
 
-bool FfmpegEncoder::open(int w, int h, PixelFormat fmt, int fps, int bitrate_kbps)
+bool FfmpegEncoder::open(int w, int h, PixelFormat fmt, int fps, int bitrate_kbps, int gop)
 {
     if(m_opened) return false;
     // 默认H265，后续可扩展参数切换H264
@@ -24,7 +24,7 @@ bool FfmpegEncoder::open(int w, int h, PixelFormat fmt, int fps, int bitrate_kbp
     m_codec_ctx->time_base = {1, fps};
     m_codec_ctx->framerate = {fps,1};
     m_codec_ctx->bit_rate = bitrate_kbps * 1000;
-    m_codec_ctx->gop_size = fps;
+    m_codec_ctx->gop_size = (gop > 0 ? gop : fps);
     m_codec_ctx->max_b_frames = 0;
     m_codec_ctx->pix_fmt = AV_PIX_FMT_NV12;
 

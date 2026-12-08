@@ -23,12 +23,12 @@ namespace
 class NullEncoder final : public EncoderInterface
 {
 public:
-  bool open(int w, int h, CodingType type, int fps, int bitrate_kbps) override
+  bool open(int w, int h, CodingType type, int fps, int bitrate_kbps, int gop) override
   {
     std::fprintf(stderr,
-                 "[encoder] 空后端：本平台没有硬件编码器（%dx%d coding=%d fps=%d %dkbps），"
+                 "[encoder] 空后端：本平台没有硬件编码器（%dx%d coding=%d fps=%d %dkbps gop=%d），"
                  "上层按\"编码器打开失败\"处理\n",
-                 w, h, static_cast<int>(type), fps, bitrate_kbps);
+                 w, h, static_cast<int>(type), fps, bitrate_kbps, gop);
     return false;
   }
 

@@ -9,8 +9,8 @@
 
 | 文件 | 行数 | 内容 |
 | --- | --- | --- |
-| `module_record.h` | 158 | `RecordNode` 声明 + 三种格式的配置字段 + 分段/清理/水位状态 |
-| `module_record.cpp` | 1088 | 全部实现：`set_data` / `run` / `handle_packet` / `handle_frame` / 开段收口 / 保留策略 / 磁盘与内存水位 |
+| `module_record.h` | 198 | `RecordNode` 声明 + 三种格式的配置字段 + 分段/清理/水位状态 + 运行期开关（`live_enable_` / `hot_set_enabled` / 参数集探针） |
+| `module_record.cpp` | 1227 | 全部实现：`set_data` / `run` / `observe_packet` / `hot_*` / `handle_packet` / `handle_frame` / 开段收口 / 保留策略 / 磁盘与内存水位 |
 | `mp4_muxer.h` / `.cpp` | 65 / — | **pimpl 包装**的 fMP4 封装器：`CollectParamSets` / `open` / `write` / `close_and_commit` / `abort_and_remove` |
 
 `mp4_muxer` 把 FFmpeg 类型全部关在 `.cpp` 的 `Impl` 里 —— 对外头文件不暴露 `libav*`
@@ -61,12 +61,23 @@
 
 1. **参数集要先攒齐**：`CollectParamSets()` 从码流里摘 VPS/SPS/PPS（先到先得）；
    IDR 到了但参数集还没齐时不写段，只告警一次（`warned_no_param_sets_`）。
-2. **`wants_encoded_packet()`**：`enable && format != NV12` 时才向 push 索取编码包 ——
-   `nv12` 模式下游**零额外拷贝**。
-3. **块只读不删**：`"encoded"` 槽位归块（`MemMeta`）所有，节点读指针即可，**不要 delete**。
-4. **告警位**：`warned_missing_pkt_` / `warned_missing_frame_` / `warned_bad_frame_` /
+   ★ **2026-12-09**：`observe_packet()` 在**录制关闭时也跑**（只读码流、不写盘）——
+   MPP 只在流启动后的头几个 IDR 里带 VPS/SPS/PPS，默认配置 `enable=false` 时若不在
+   关闭期攒，运行期一开录就是"参数集不完整 → 封装器打开失败"（实测，TESTLOG §5.89）。
+2. **`wants_encoded_packet()`**：`format != NV12 && (live_enable || !param_ready_)` ——
+   ① 在录 → 要码流；② 没在录但参数集没齐 → 也要（探针，攒齐后立刻停发，回到零开销）；
+   ③ `nv12` 模式恒不要（落的是原始帧，不需要编码包）。
+   ★ 判据必须是**运行期** `live_enable_`，不能用配置项 `enable_`：否则通信指令打开录制后
+   push 不会发布编码包（一段都录不到且没有报错）。
+3. **运行期开关（`record.enable`，2026-12-09）**：`hot_set_enabled()` 只改一个
+   `std::atomic<bool> live_enable_`；真正的"开始/收口"由录制线程在帧边界做
+   （`run()` 里的开关跃变段）：开 → 从下一个 IDR 开新段；关 → `close_segment(true)`
+   收口当前段（写 trailer + fsync + 原子 rename）。**不要**从下发命令的线程去
+   `close_segment()` —— 那会和正在写段的线程抢 muxer / fd。
+4. **块只读不删**：`"encoded"` 槽位归块（`MemMeta`）所有，节点读指针即可，**不要 delete**。
+5. **告警位**：`warned_missing_pkt_` / `warned_missing_frame_` / `warned_bad_frame_` /
    `warned_no_idr_` / `warned_mem_pause_` 全是一次性，避免逐帧刷屏。
-5. 文件名 / 目录拼接全在 `make_final_path()`，改命名规则只改这一个函数。
+6. 文件名 / 目录拼接全在 `make_final_path()`，改命名规则只改这一个函数。
 
 ## 6. 已知限制
 

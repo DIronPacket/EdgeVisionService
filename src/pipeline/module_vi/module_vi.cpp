@@ -30,6 +30,10 @@ bool ResolveSrc(const std::string &raw, int fps, CaptureType &type, std::string 
     // 配置里通常只写设备路径（dev:/dev/video0），这里补上采集端参数：
     // 默认 640x480 NV12，与 T7 之前的默认采集参数一致。注意这不是输出尺寸——
     // 输出尺寸由 vi.width/height 经 set_output_size() 交给 sws 缩放，两者解耦。
+    // ★ 想要**真 1080p** 必须写全五段并把格式写成 MJPG（压缩帧 + libavcodec 软解）：
+    //   该相机 YUYV 1080p 只有 5 fps（USB2 带宽 1920*1080*2B*30 ≈ 124 MB/s 带不动），
+    //   而只写 dev:/dev/video0 会拿到 640x480 再由 RGA 放大 3 倍 —— 画面糊、画幅
+    //   比例也变（4:3 → 16:9），运动时就是用户报的「残影」。见 BUG_CASES §2.54。
     int segs = 1;
     for (size_t i = 0; i < body.size(); ++i)
     {
@@ -199,7 +203,7 @@ void ViNode::set_data(const char *config_str)
         {
           // 不静默降级：配置写错时必须能从日志看出「实际用了哪个源」
           std::cerr << "[ViNode] 无法解析 src=\"" << raw
-                    << "\"（支持 dev:/dev/video0、dev:/dev/video0:W:H:NV12:FPS、"
+                    << "\"（支持 dev:/dev/video0、dev:/dev/video0:W:H:MJPG|NV12:FPS、"
                        "file:/path/x.mp4、rtsp://…），保持默认 "
                     << m_src << std::endl;
         }

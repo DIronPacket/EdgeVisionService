@@ -31,7 +31,8 @@ MppCodingType MppEncoder::switchCodingType(CodingType type)
   }
   return MPP_VIDEO_CodingAVC;
 }
-bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
+bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps,
+                      int gop)
 {
   if (m_opened)
     return false;
@@ -40,6 +41,11 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
   m_height = h;
   m_fps = fps;
   m_bitrate = (uint64_t)bitrate_kbps * 1000;
+  // IDR 间隔：配置 <=0 时兜底成 fps（1 秒一个 I 帧）。
+  // 这个值不是"画质参数"而是**延迟参数**：RTSP 播放端只能从 IDR 起解码，服务端
+  // 给新客户端补的是上一个 IDR 之后的缓存，间隔 5 s 就意味着一连上先落后 0~5 s，
+  // 而且之后媒体时间轴 1:1 前进、永远追不回来（BUG_CASES §2.52）。
+  m_gop = (gop > 0) ? gop : ((fps > 0) ? fps : 30);
 
   ret = mpp_create(&m_mpp_ctx, &m_mpp_api);
   if (ret != MPP_OK)
@@ -59,6 +65,25 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
     return false;
   }
 
+  // 输入缓冲的缓冲组：显式 DRM（与池块 frame_mem.cpp 同类型，非 cacheable）。
+  // 见 rk_mpp_encoder.h 里 m_frm_grp 的说明；失败不致命，退回 MPP 默认组（旧行为）。
+  {
+    MPP_RET gret = mpp_buffer_group_get_internal(&m_frm_grp, MPP_BUFFER_TYPE_DRM);
+    if (gret != MPP_OK || !m_frm_grp)
+    {
+      m_frm_grp = nullptr;
+      fprintf(stderr,
+              "MPP Encoder Warn: DRM 缓冲组创建失败 ret:%d，回退 MPP 默认组"
+              "（运动画面可能出现横条，见 BUG_CASES §2.53）\n",
+              gret);
+    }
+    else
+    {
+      // 0/0 = 单块与总量都不限（同 frame_mem.cpp：别照搬 80MB 默认上限）
+      mpp_buffer_group_limit_config(m_frm_grp, 0, 0);
+    }
+  }
+
   MppEncCfg cfg = nullptr;
   mpp_enc_cfg_init(&cfg);
   ret = m_mpp_api->control(m_mpp_ctx, MPP_ENC_GET_CFG, cfg);
@@ -69,6 +94,11 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
     m_mpp_ctx = nullptr;
     m_mpp_api = nullptr;
     mpp_enc_cfg_deinit(cfg);
+    if (m_frm_grp) // 失败分支同样要放组（§2.4：取到的东西所有失败分支都要还）
+    {
+      mpp_buffer_group_put(m_frm_grp);
+      m_frm_grp = nullptr;
+    }
     return false;
   }
 
@@ -123,7 +153,7 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
   mpp_enc_cfg_set_s32(cfg, "rc:qp_init", 33);
   mpp_enc_cfg_set_s32(cfg, "rc:qp_min", 33);
   mpp_enc_cfg_set_s32(cfg, "rc:qp_max", 33);
-  mpp_enc_cfg_set_s32(cfg, "rc:gop", fps * 5); // 30fps →150帧，5秒I帧
+  mpp_enc_cfg_set_s32(cfg, "rc:gop", m_gop); // IDR 间隔（帧）：配置值 <=0 → fps（1 s 一个 I 帧）
   mpp_enc_cfg_set_s32(cfg, "prep:split_sps_pps", 1);
 
   // 帧率配置保留
@@ -143,12 +173,19 @@ bool MppEncoder::open(int w, int h, CodingType type, int fps, int bitrate_kbps)
     mpp_destroy(m_mpp_ctx);
     m_mpp_ctx = nullptr;
     m_mpp_api = nullptr;
+    if (m_frm_grp)
+    {
+      mpp_buffer_group_put(m_frm_grp);
+      m_frm_grp = nullptr;
+    }
     return false;
   }
 
   m_opened = true;
-  fprintf(stdout, "MPP Encoder Info: open success w=%d h=%d fps=%d bitrate=%llu\n",
-          w, h, fps, (unsigned long long)m_bitrate);
+  fprintf(stdout,
+          "MPP Encoder Info: open success w=%d h=%d fps=%d gop=%d(帧, %.1fs) bitrate=%llu\n",
+          w, h, fps, m_gop, (fps > 0 ? (double)m_gop / fps : 0.0),
+          (unsigned long long)m_bitrate);
   return true;
 }
 bool MppEncoder::encode(FrameBuffer *fb)
@@ -206,7 +243,9 @@ bool MppEncoder::encode(FrameBuffer *fb)
   const size_t uv_bytes = y_bytes / 2;
 
   MppBuffer buf = nullptr;
-  ret = mpp_buffer_get(NULL, &buf, y_bytes + uv_bytes);
+  // 用编码器自己的 DRM 组取输入缓冲（见头文件 m_frm_grp 的说明）；
+  // 组没建起来时 m_frm_grp 是 nullptr，语义等同旧代码的「MPP 默认组」。
+  ret = mpp_buffer_get(m_frm_grp, &buf, y_bytes + uv_bytes);
   if (ret != MPP_OK)
   {
     fprintf(stderr, "MPP Encoder Error: mpp_buffer_get fail\n");
@@ -240,6 +279,11 @@ bool MppEncoder::encode(FrameBuffer *fb)
     std::memcpy(dst_ptr + y_bytes + static_cast<size_t>(r) * m_hor_stride,
                 fb->data[1] + static_cast<size_t>(r) * src_stride_uv, copy_w);
   }
+  // CPU 写完 → 交给 VPU 之前做一次 cache 同步。
+  // DRM（非 cacheable）映射上是空操作；一旦缓冲组退化成 cached 映射（dma-heap），
+  // 这一步就是**必需**的：不做的话 VPU 按 DMA 去物理内存读到的是旧行，运动画面上会
+  // 散落 1 像素高的横条（静止时新旧像素相同所以看不出来）。BUG_CASES §2.53。
+  mpp_buffer_sync_end(buf);
   mpp_frame_set_buffer(frame, buf);
   mpp_buffer_put(buf);
   // 送入编码
@@ -291,6 +335,12 @@ void MppEncoder::close()
   {
     mpp_destroy(m_mpp_ctx);
     m_mpp_ctx = nullptr;
+  }
+  // 先 destroy ctx 再放组：ctx 内部可能还持有本组缓冲的引用（与 mpp_buffer_put 同序）。
+  if (m_frm_grp)
+  {
+    mpp_buffer_group_put(m_frm_grp);
+    m_frm_grp = nullptr;
   }
   m_cb = nullptr;
   m_user_arg = nullptr;

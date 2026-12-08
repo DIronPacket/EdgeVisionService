@@ -50,6 +50,19 @@ PATCH_SHAPES = {
     "top_enable": "PatchShape::kTopEnable",
     "element": "PatchShape::kElement",
     "raw": "PatchShape::kRaw",
+    "zoom": "PatchShape::kZoom",
+}
+
+# 命令落到哪一类节点 → C++ NodeTarget 枚举名（2026-12-09）
+# ★ 这是**分发器**要用的信息（去哪个节点调 hot_apply_patch），不是文档装饰：
+#   协议表里没有它，分发器就只能假设"所有命令都是 OSD"，或者按编号段去猜。
+# ★ 白名单是硬编码的（与 MESSAGE_TABLES 同一道理）：加一类新节点（例如 "ai"）
+#   必须同时改这里 + protocol_spec.h 的 NodeTarget + 分发器的 collect_* ——
+#   三个地方都得动，正是想要的"多一道人工确认"。
+NODE_TARGETS = {
+    "osd": "NodeTarget::kOsd",
+    "vpss": "NodeTarget::kVpss",
+    "record": "NodeTarget::kRecord",
 }
 
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -464,6 +477,13 @@ def validate(doc, path):
                     bad("%s.patch: shape=element 必须给合法 field（如 color / size）" % where)
                 if sel_mode == "forbidden":
                     bad("%s: shape=element 但 selector.mode=forbidden（元素级必须能寻址）" % where)
+            elif shape == "zoom":
+                # zoom 的键名也在 json 里给（现在是 ratio；将来加中心点就多一个命令，
+                # 不必改引擎）—— 与 element 同一口径：形状定结构，field 定键名。
+                if not isinstance(patch.get("field"), str) or not IDENT_RE.match(patch["field"]):
+                    bad("%s.patch: shape=zoom 必须给合法 field（如 ratio）" % where)
+                if sel_mode != "forbidden":
+                    bad("%s: shape=zoom 只做整节点级参数，selector 必须是 forbidden" % where)
             elif patch.get("field"):
                 bad("%s.patch: shape=%s 不该给 field" % (where, shape))
 
@@ -477,6 +497,19 @@ def validate(doc, path):
             bad("%s: shape=top_enable 只对 bool 有意义" % where)
         if shape == "raw" and isinstance(val, dict) and val.get("type") != "text":
             bad("%s: shape=raw 只对 text 有意义" % where)
+        # zoom 的值是"百分比整数"（100 = 1.0×）：wire 上只有 int/bool/color/text
+        # 四种值类型，没有 float —— 用整数百分比既不用给协议加浮点 TypeLV，
+        # 也不会出现 2.4999999 这种线上不一致（口径见 protocol/README.md §3）。
+        if shape == "zoom" and isinstance(val, dict) and val.get("type") != "int":
+            bad("%s: shape=zoom 只对 int 有意义（百分比倍数，100 = 1.0×）" % where)
+
+        # ---- 落到哪一类节点（2026-12-09，分发器要用）----
+        node = c.get("node")
+        if not isinstance(node, str) or node not in NODE_TARGETS:
+            bad("%s.node: 必须是 %s 之一（分发器据此选 collect_* / hot_*）"
+                % (where, "/".join(sorted(NODE_TARGETS))))
+        elif shape == "element" and node != "osd":
+            bad("%s: shape=element 只对 node=osd 有意义（别的节点没有 elements 树）" % where)
 
         if "since" in c and not isinstance(c["since"], int):
             bad("%s.since: 必须是整数" % where)
@@ -707,12 +740,13 @@ def gen_source(doc, digest, rel_json):
         shape = PATCH_SHAPES[patch["shape"]]
         field = c_str(patch["field"]) if patch.get("field") else "NULL"
 
-        out.append("  // %s：%s" % (c["name"], c.get("note", "")))
-        out.append("  {0x%04X, %s, %s, %s, %s, %s, %d, %d, %d, %s, %s, %s, %s}," % (
+        out.append("  // %s：%s（落到 %s）" % (c["name"], c.get("note", ""), c["node"]))
+        out.append("  {0x%04X, %s, %s, %s, %s, %s, %d, %d, %d, %s, %s, %s, %s, %s}," % (
             cid, c_str(c["name"]), c_str(c["cxx"]), vtype, spol, sdef,
             vmin, vmax, max_len, shape, field,
             "true" if c["action"] else "false",
-            c_str(c.get("note", ""))))
+            c_str(c.get("note", "")),
+            NODE_TARGETS[c["node"]]))
     out.append("};")
     out.append("")
     out.append("const size_t %sCount = sizeof(%s) / sizeof(%s[0]);" % (arr, arr, arr))
@@ -946,8 +980,8 @@ def gen_source(doc, digest, rel_json):
 def gen_markdown(doc):
     """命令表的 markdown（贴进 README 用）。与代码同源，杜绝文档漂移。"""
     out = []
-    out.append("| # | 编号 | 助记符 | `value` 类型 | 合法值 | `patch` 形状 | selector | 说明 |")
-    out.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    out.append("| # | 编号 | 助记符 | `value` 类型 | 合法值 | `patch` 形状 | selector | 落到 | 说明 |")
+    out.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for i, c in enumerate(doc["commands"], 1):
         val = c["value"]
         t = val["type"]
@@ -966,8 +1000,9 @@ def gen_markdown(doc):
         shape = "`%s`" % c["patch"]["shape"]
         if c["patch"].get("field"):
             shape += " / `%s`" % c["patch"]["field"]
-        out.append("| %d | `%s` | `%s` | %s | %s | %s | %s | %s |" % (
-            i, c["id"], c["name"], t, legal, shape, sel_txt, c.get("note", "")))
+        out.append("| %d | `%s` | `%s` | %s | %s | %s | %s | `%s` | %s |" % (
+            i, c["id"], c["name"], t, legal, shape, sel_txt, c.get("node", ""),
+            c.get("note", "")))
 
     reps = doc.get("reports")
     if reps:

@@ -23,16 +23,19 @@ out/bin/test_comm             ← T6 验收程序（源码在 scripts/tests/t6_c
 | 文件 | 职责 |
 | --- | --- |
 | `protocol/cmd_protocol.h/.cpp` | 信封 + 校验 + 编解码 + 回执（`TargetProcess` / `CmdMessage` / `CmdResult` / `ValidateEnvelope()` / `DecodeJson` / `EncodeResultJson`） |
-| `protocol/media_protocol.h/.cpp` | 媒体进程参数枚举 `MediaParam`（`0x0101`~`0x0105` + 预留）+ `DecodeMediaCommand()` + `MediaParamToPatch()`（出 `OsdNode::hot_apply_patch()` 认的 patch JSON） |
+| `protocol/media_protocol.h/.cpp` | 媒体进程段：`DecodeMediaCommand()`（信封 + **参数级校验**：类型/范围/selector 归一化 → `MediaCommand{param, channel, selector, value}`）+ `IsPatchParam()`（`query` / `save` 不是 patch）+ `MediaParamToPatch()`（出 patch JSON；`zoom.ratio` 在这一处由整数百分比折成 `{"zoom":{"ratio":v/100.0}}`，**唯一换算点**）；枚举与 `node` 归属表在生成物 `protocol/media_protocol_gen.{h,cpp}`（`FindMediaParam(cmd)->node`） |
 | `protocol/comm_protocol.h` / `protocol/upgrade_protocol.h` | 空骨架，占住 `0x02xx` / `0x03xx` 段 |
 
 `cmd` 高字节 = 目标进程（`0x01xx` media / `0x02xx` comm / `0x03xx` upgrade），`channel` 是独立字段
-（`0xFFFF` = 所有通道）。协议层**不链 `pipeline_api`**：它只负责把命令翻译成 patch JSON，
-由媒体进程交给 `OsdNode::hot_*`。现状与接法见 [`protocol/README.md`](protocol/README.md)。
+（`0xFFFF` = 所有通道）。协议层**不链 `pipeline_api`**：它只负责把命令翻译成 patch JSON +
+**声明归属节点**（`media.json` 每条命令的 `node` = `osd` / `vpss` / `record`），由媒体进程按归属
+交给对应节点的 `hot_*`。现状与接法见 [`protocol/README.md`](protocol/README.md)（**§11 = 13 条命令
+逐条可复制示例**）。
 **2026-12-03 起这 4 个 `.cpp` 已进 `comm_api`**（`libcomm_api.so` 里能找到 `DecodeMediaCommand` /
-`EncodeResultJson`），且 `evs_media` 已经真正订阅 `evs/v1/media/cmd/#` —— 收包 → 解码 → 分发到
-`OsdNode` → 回执 `/rpy` 的实现在 `src/main/media/media_command_bridge.{h,cpp}`，
-`DT_NEEDED` 仍不含 MPP/FFmpeg/ZLM/rga/pipeline（T8 守卫口径未变）。
+`EncodeResultJson`），且 `evs_media` 已经真正订阅 `evs/v1/media/cmd/#` —— 收包 → 解码 → **按 `node`
+分流**到 `OsdNode` / `VpssNode` / `RecordNode` → 回执 `/rpy` 的实现在
+`src/main/media/media_command_bridge.{h,cpp}`，`DT_NEEDED` 仍不含 MPP/FFmpeg/ZLM/rga/pipeline
+（T8 守卫口径未变）。
 
 依赖：`Threads`（标准）+ `mosquitto`（`install/<平台>/lib/libmosquitto.so`，2.0.22，`cmake/FindMosquitto.cmake` 查找，缺失即 `FATAL_ERROR`）。
 
@@ -233,7 +236,8 @@ MQTT 分支需要本机 broker：
    | **启动期**连不上（`Start()` 失败，接收线程没起来） | **调用方**（`evs_comm` 的 `main_comm.cpp` 主循环） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 30 s，连上即复位 | 库的 `Start()` 失败是**终态**（返回 false + `state=kError`），不会自己重试 —— 因为重连代码在 `ReceiveLoop()` 里，而那条线程恰恰没起来（`BUG_CASES` B19） |
    | **运行期**掉线（连接建立过之后断） | 库（`MqttComm::ReceiveLoop()`） | **指数退避**：`reconnect_delay_ms` 起步 ×2，封顶 `min(max(base×8, 5 s), 30 s)`；重连成功后重新 `SUBSCRIBE` 并复位 | 手写 `mosquitto_reconnect()`，**不是** libmosquitto 的自动重连，所以 `mosquitto_reconnect_delay_set()` 那组参数对这条路径不起作用 |
    运行期重连**不打日志**（避免刷屏），可观测性靠 `last_error()`（每次失败会写「重连 broker 失败 …（X ms 后重试）」）、broker 侧 `$SYS/broker/clients/connected` 或 `journalctl -u evs-broker`。
-9. **命令路由只接了一半**：`evs_media` 侧已经通了（订阅 → 解码 → `OsdNode::hot_*` → 回执 `/rpy`，
+9. **命令路由只接了媒体侧一半**：`evs_media` 侧已经通了（订阅 → 解码 → 按 `media.json` 的 `node`
+   分流到 `OsdNode` / `VpssNode` / `RecordNode` 的 `hot_*` → 回执 `/rpy`，
    见 `src/main/media/media_command_bridge.{h,cpp}` 与 `protocol/README.md` §5/§5.1；**`seq=0` 不回执**）；
    但 **`evs_comm` 仍只打印收包**（没有转发 / 确认 / 重发），`evs_upgrade` 未接。
    **上报已有发布路径（2026-12-06，P3）**：`CommBase::SendTo()` + `MediaCommandBridge::publish_reports()`

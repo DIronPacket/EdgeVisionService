@@ -83,7 +83,17 @@ private:
   int height_ = 1080;
   int fps_ = 30;
   int bitrate_kbps_ = 4096;
-  int gop_ = 30; // 预留：EncoderInterface 尚未暴露 GOP 参数
+  // 关键帧（IDR）间隔，单位帧，来自 config 的 push.gop；<=0 → 用 fps_ 兜底（1 秒一个 I 帧）。
+  // 它不只是画质参数：RTSP 播放端只能从 IDR 起解码，服务端补的是「上一个 IDR 之后的缓存」，
+  // 所以 gop 就是「客户端一连上先落后多少秒」的上界（2026-12-08 接通，BUG_CASES §2.52）。
+  int gop_ = 30;
+
+  // 编码哪一路画面：块上存放待编码帧的槽位名（2026-12-08 起可配）。
+  //   默认 "nv12" = ViNode 写的原始帧（全幅）；
+  //   配成 "vpss_out" = 编码 VpssNode 的输出（例如电子变倍后的画面）。
+  // 取不到该槽位时会回退 "nv12" 并告警一次 —— 否则槽位名配错 =
+  // 一帧都编不出来（黑屏），比"没变倍"难查得多。
+  std::string src_slot_ = "nv12";
 
   // 推流时间轴：由 push_frame_to_rtsp() 用 fps_ 精确换算成毫秒（帧号 × 1000 / fps）。
   // 不再预存"帧间隔微秒"：ZLM 的 mk_media_input_h264/h265 收的是**毫秒**，
@@ -93,11 +103,16 @@ private:
   // 分辨率不一致只告警一次，避免逐帧刷日志
   bool warned_size_mismatch_ = false;
 
+  // src_slot 取不到帧、回退 "nv12" 的告警（只打一次）
+  bool warned_src_slot_fallback_ = false;
+
   // ---- 单帧码流累积（录制发布与 RTSP 推送共用）----
   // MPP 一帧可能吐多个 packet（切片 / SPS-PPS 分离），整帧码流在这里拼好，
   // 帧边界（enc_->encode() 返回）之后：先 push_frame_to_rtsp()，再由
   // publish_encoded_packet() 把所有权移交给录制下游，每帧开头 clear()。
-  bool publish_encoded_ = false;          // start() 时扫下游得出
+  // ★ publish_encoded_ 现在**每帧重算**（录制开关可被通信指令在运行期打开，
+  //   start() 的一次性快照会永远为 false，见 .cpp 里的注释）。
+  bool publish_encoded_ = false;          // 本帧要不要把码流挂到 "encoded" 槽位
   std::vector<uint8_t> pending_encoded_;  // 本帧回调累积的 Annex-B 码流
   CodingType pending_codec_ = VIDEO_CodingH265;
   uint64_t pending_pts_us_ = 0;

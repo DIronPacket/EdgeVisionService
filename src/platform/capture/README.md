@@ -54,4 +54,6 @@
 3. 回调模式（推帧）是空实现，别照着它写新代码。
 4. 采集失败（`read_frame` 返回 false）没有内部重试：`ViNode` 只按帧率循环，不重连源
    （RTSP 断流需要外部重启进程）。
-5. 格式支持面窄：V4L2 只认 `NV12` / `YUV420P` 两种字符串（其他返回 false）。
+5. 格式支持面窄：V4L2 的 `src` 格式段只认 `NV12` / `YUV420P` / `MJPG`（其它返回 false）；
+   其中 `MJPG` 自 2026-12-08 起是真·高分辨率采集通路（压缩帧 + libavcodec 软解），
+   详见 [v4l2_source/README.md](v4l2_source/README.md) §3.1。

@@ -39,16 +39,39 @@ enum class SelPolicy : uint8_t
 
 const char *ToString(SelPolicy p); // "forbidden" / "empty_ok" / "default" / "required"
 
-// 编译成 OsdNode::hot_apply_patch 的形状。与组件无关的通用三种 + 无。
+// 编译成【目标节点】hot_apply_patch 的形状。
+// 名字里的 Osd 已不准确（2026-12-09 起 vpss / record 也有同名入口），但形状语义
+// 依然是「把一条命令编译成节点认识的最小 patch」：
 enum class PatchShape : uint8_t
 {
   kNone = 0,      // 动作型：不是 patch（query / save），由分发器直接调 hot_*
-  kTopEnable = 1, // {"enable":<bool>}               整节点级
-  kElement = 2,   // {"elements":[{"select":…,<field>:<value>}]}
+  kTopEnable = 1, // {"enable":<bool>}               整节点级（osd / vpss / record 通用）
+  kElement = 2,   // {"elements":[{"select":…,<field>:<value>}]}   仅 OSD
   kRaw = 3,       // 原样透出（escape hatch，仅 kText 用）
+  kZoom = 4,      // {"zoom":{"ratio":<double>}}     仅 vpss（值以百分比整数下发）
 };
 
-const char *ToString(PatchShape s); // "none" / "top_enable" / "element" / "raw"
+const char *ToString(PatchShape s); // "none" / "top_enable" / "element" / "raw" / "zoom"
+
+// 一条命令**落到哪一类节点**（2026-12-09）。
+//
+// 为什么这个信息必须在协议表里、而不是分发器里按编号段猜：
+//   · 分发器要知道去哪个节点调 hot_apply_patch。改造前它**默认所有命令都是 OSD**
+//     （collect_osd + OsdNode::hot_apply_patch）—— 加变倍 / 录像命令后这个假设
+//     就成了错的，而按「0x0120 一定是 vpss」的位运算去猜是又一处**协议真源之外
+//     的知识**（换人加 0x0140 时没人会去改分发器）。
+//   · 放进 ParamSpec 后：生成期校验取值、运行期 switch 分发，加命令只改 json。
+//   · 与 cmd_protocol.h 的 TargetOfCmd(action)（编号段 → 进程）是两层不同的路由：
+//     那一层回答「哪个进程」，这一层回答「进程内哪个节点」。
+enum class NodeTarget : uint8_t
+{
+  kOsd = 0,    // OsdNode（叠加）
+  kVpss = 1,   // VpssNode（电子变倍 / 转码）
+  kRecord = 2, // RecordNode（录像开关）
+};
+
+const char *ToString(NodeTarget t);                          // "osd" / "vpss" / "record"
+bool ParseNodeTarget(const char *text, NodeTarget *out);     // 不区分大小写
 
 // 一条命令的全部静态知识。POD，可静态初始化（生成物是编译期常量数组）。
 //
@@ -69,6 +92,10 @@ struct ParamSpec
   const char *field;    // shape==kElement 时的字段名（"color" / "enable" / "size"）
   bool is_action;       // true = 动作型（没有值，分发器直接调 hot_*）
   const char *note;     // 中文说明（生成到注释与 README 表格）
+  // ★ 2026-12-09 尾部追加：命令落到哪一类节点（分发器据此选 collect_* 与 hot_* 入口）。
+  //   为什么放最后一个字段：ParamSpec 是 POD 静态初始化，生成物按位置写字段 ——
+  //   只在尾部追加，旧的生成物最多"少读一格"而不会整体错位（protocol_spec.h 的规矩）。
+  NodeTarget node;
 };
 
 // 一条上报（上行 report）的全部静态知识。

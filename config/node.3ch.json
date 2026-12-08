@@ -90,13 +90,13 @@
       "name": "ch0",
       "channel": 0,
       "enable": true,
-      "_comment": "可见光（硬件摄像头 dev:/dev/video0）。ai 放在 osd 之前、push 之前：ai 画的框会被 osd 静态元素盖住，且 push 编码的是叠加后的那一帧。没有 vpss 节点：不拼屏就不需要缩放（且 VpssNode 目前是桩）。",
+      "_comment": "可见光（硬件摄像头 dev:/dev/video0）。格式段写 MJPG 才是真 1080p（YUYV 1080p 该相机只有 5 fps，只写 dev:/dev/video0 会退回 640x480 再 RGA 放大 3 倍，见 BUG_CASES §2.54）。ai 放在 osd 之前、push 之前：ai 画的框会被 osd 静态元素盖住，且 push 编码的是叠加后的那一帧。没有 vpss 节点：不拼屏就不需要缩放（且 VpssNode 目前是桩）。",
       "nodes": [
         {
           "type": "vi",
           "name": "vi",
           "config": {
-            "src": "dev:/dev/video0",
+            "src": "dev:/dev/video0:1920:1080:MJPG:30",
             "width": 1920,
             "height": 1080,
             "fps": 30

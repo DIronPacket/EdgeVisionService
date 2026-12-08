@@ -334,6 +334,25 @@ bool MediaParamToPatch(const MediaCommand &cmd, std::string *patch_json, CmdErro
     return true;
   }
 
+  // 变倍：{"zoom":{"ratio":<float>}}
+  // 值在线上是**百分比整数**（100 = 1.0×），到这里换成倍率浮点 —— 节点侧的配置项
+  // 本来就是 `"zoom": {"ratio": 2.0}`，不必让节点再记一套"百分之"口径。
+  if (spec->shape == PatchShape::kZoom)
+  {
+    if (spec->field == NULL)
+    {
+      Fail(code, err, CmdError::kBadValue,
+           std::string("patch: ") + spec->name + " 的 shape=zoom 缺少 field（media.json 配错）");
+      return false;
+    }
+    Json z;
+    z[spec->field] = static_cast<double>(cmd.value.i) / 100.0;
+    Json p;
+    p["zoom"] = z;
+    *patch_json = p.dump();
+    return true;
+  }
+
   // 元素级：{"elements":[{"select":…, <字段>: <值>}]}
   Json sel;
   std::string serr;

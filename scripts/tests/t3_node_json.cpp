@@ -253,9 +253,32 @@ int main(int argc, char **argv)
             bad("ch1 osd config_json 结构异常");
     }
 
+    // vpss 与 push 的口径必须一致（T15 第 3 步守的是同一条不变式）：
+    //   enable=false（纯透传，不发 out_slot）或 ratio=1（关变倍）→ push 只能取 nv12；
+    //   enable=true 且 ratio>1（电子变倍在跑）→ push 必须取 vpss_out，否则推流仍编全幅
+    //     （画面不变，人眼分不清是配置写错还是变倍没生效，BUG_CASES §2.55）。
+    // 2026-12-09 起不再断言「ch0 的 vpss 一定 enable=false」—— 那时 VpssNode 还是桩，
+    // 现在它是能用的电子变倍节点，断言改成校验**两侧口径一致**（换基线不用改测试）。
     json seg2;
+    const NodeDesc *pu0 = FindNode(mgr.pipelines()[0], "push");
     if (GetSeg(mgr.pipelines()[0].nodes[1].config_json, "vpss", seg2))
-        check(seg2.value("enable", true) == false, "ch0 的 vpss 当前为 enable=false（不在链路上）");
+    {
+        const bool vpss_on = seg2.value("enable", false);
+        double ratio = 1.0;
+        if (seg2.contains("zoom") && seg2["zoom"].is_object())
+            ratio = seg2["zoom"].value("ratio", 1.0);
+        check(ratio >= 1.0 && ratio <= 7.0, "ch0 zoom.ratio 在 [1,7]（8x 会被 RGA 驱动拒单）");
+
+        json puSeg;
+        const std::string push_slot = (pu0 && GetSeg(pu0->config_json, "push", puSeg))
+                                          ? puSeg.value("src_slot", std::string("nv12"))
+                                          : std::string("nv12");
+        const bool need_out_slot = vpss_on && ratio > 1.0;
+        check((push_slot == "vpss_out") == need_out_slot,
+              "ch0 vpss 与 push.src_slot 口径一致（enable=" +
+                  std::string(vpss_on ? "true" : "false") + ", ratio=" +
+                  std::to_string(ratio) + ", src_slot=" + push_slot + "）");
+    }
     else
         bad("ch0 vpss config_json 结构异常");
 
@@ -266,7 +289,17 @@ int main(int argc, char **argv)
         if (vi0 && GetSeg(vi0->config_json, "vi", seg))
         {
             check(StartsWith(seg.value("src", std::string()), "dev:"), "ch0 vi.src 以 dev: 开头");
-            check(seg.value("src", std::string()) == "dev:/dev/video0", "ch0 vi.src = dev:/dev/video0");
+            // 2026-12-08 起 ch0 写全五段并要求 MJPG：该相机 YUYV 1080p 只有 5 fps
+            // （USB2 带不动 1920*1080*2B*30 ≈ 124 MB/s），只写 dev:/dev/video0 会拿到
+            // 640x480 再被 RGA 放大 3 倍 —— 画面糊、画幅比例也变（BUG_CASES §2.54）。
+            // 这里断言的是「配置必须显式要到真分辨率」，不是某个具体字符串。
+            {
+                const std::string s = seg.value("src", std::string());
+                check(s == "dev:/dev/video0:1920:1080:MJPG:30",
+                      "ch0 vi.src 显式五段且用 MJPG（真 1080p30，非 640x480 放大）");
+                check(s.find(":MJPG:") != std::string::npos,
+                      "ch0 采集格式 = MJPG（YUYV 1080p 该机只有 5 fps）");
+            }
             check(!seg.contains("loop"), "ch0 vi 不写 loop（设备源无意义）");
         }
         else

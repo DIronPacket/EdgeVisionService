@@ -60,3 +60,18 @@ add_executable(test_comm
     ${PROJECT_SOURCE_DIR}/scripts/tests/t6_comm.cpp
 )
 target_link_libraries(test_comm PRIVATE comm_api)
+
+# ---------------------------------------------------------------
+# T16 验收：媒体进程的三类控制命令（osd.enable / zoom.ratio / record.enable）
+# （源码在 scripts/tests/t16_cmd.cpp，由 scripts/tests/run_t16_cmd.sh 触发）
+#
+# 为什么放在 comm/ 而不是 pipeline/：它同时要用 comm_api（协议解码 / patch 编译）
+# 和 pipeline_api（VpssNode / RecordNode 的 hot_*）。本目录是后加入的子目录，
+# 两个 target 都已存在 —— 反过来在 pipeline/CMakeLists.txt 里写 `comm_api`
+# 会被当成裸库名（那时 target 还没定义），链接期才炸。
+# 纯 CPU：不起线程、不碰 RGA / NPU、不读视频、不写录像文件。
+# ---------------------------------------------------------------
+add_executable(test_cmd
+    ${PROJECT_SOURCE_DIR}/scripts/tests/t16_cmd.cpp
+)
+target_link_libraries(test_cmd PRIVATE comm_api pipeline_api)

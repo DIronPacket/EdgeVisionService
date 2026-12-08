@@ -57,7 +57,7 @@ src/
 │   ├── media/              → evs_media（进程 1）
 │   │   ├── main_media.cpp          入口：argv → app_name="evs_media" → evs::media::Run()
 │   │   ├── media_service.{h,cpp}   编排真源（配置 → MemInit → build_all → 信号 → stop_all → FreeMem，日志前缀 [main]）
-│   │   ├── media_command_bridge.{h,cpp}  命令通道（2026-12-03）：订阅 evs/v1/media/cmd/# → 解码 → OsdNode::hot_* → 回执 /rpy；收包只入队，主循环 drain()；seq=0 不回执
+│   │   ├── media_command_bridge.{h,cpp}  命令通道（2026-12-03）：订阅 evs/v1/media/cmd/# → 解码 → 按 `node` 分流到 OsdNode/VpssNode/RecordNode 的 hot_* → 回执 /rpy；收包只入队，主循环 drain()；seq=0 不回执
 │   │   └── CMakeLists.txt          链 common_api + frame_pool_api + comm_api + pipeline_api + platform_api，-rdynamic
 │   ├── comm/               → evs_comm（进程 2）
 │   │   ├── main_comm.cpp           读 config/comm.json → CommManager 建通道 → 收包/状态打印 → 信号 → StopAll+Clear

@@ -60,7 +60,8 @@
 - **拓扑合法性**：`vi` 是否在首位、`print` 是否在末位、节点数是否 ≥2 → `PipelineBuilder::check_order()`。
 - **节点 type 是否存在** → `NodeFactory::create()`（未知 type 返回 `nullptr`）。
 - **热更**：本类是"启动时读一次"。运行期改参数走各节点自己的 `hot_apply_patch()`
-  （OSD 走 `media_command_bridge` → `OsdNode`），**不经过** `NodeConfigManager`。
+  （`media_command_bridge` 按 `media.json` 的 `node` 分流到 `OsdNode` / `VpssNode` / `RecordNode`），
+  **不经过** `NodeConfigManager`。
 
 ## 5. 已知限制
 

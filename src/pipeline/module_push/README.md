@@ -10,7 +10,7 @@
 | 文件 | 行数 | 内容 |
 | --- | --- | --- |
 | `module_push.h` | 90 | `PushNode` 声明 + 编码器/ZLM 句柄 + 推流参数 + `publish_encoded_` 状态 |
-| `module_push.cpp` | ~370 | 生命周期、`set_data()` 解析、`init_zlm_push()`、`run()`、`publish_encoded_packet()`、`sendFrame()` 静态回调 |
+| `module_push.cpp` | ~439 | 生命周期、`set_data()` 解析、`init_zlm_push()`、`run()`、`publish_encoded_packet()`（每帧重算下游是否要码流）、`sendFrame()` 静态回调 |
 
 ## 2. 数据流
 
@@ -32,8 +32,13 @@
 **顺序是"先攒录制包、再推 RTSP"**（`sendFrame` 里就是这两段）：`enable=false` 或端口被占
 （`m_handle == nullptr`）时**只发布不上推** —— 录像节点照样能拿到码流，这是有意的降级。
 
-`wants_encoded_packet()` 默认 `false`：**没有录制节点时零额外拷贝**（`publish_encoded_` 在
-`start()` 时扫下游得出，下游有 `record` 才置 true）。
+`wants_encoded_packet()` 默认 `false`：**没有录制节点时零额外拷贝**。
+
+★ **2026-12-09 改成每帧重算**（`publish_encoded_packet()` 里遍历 `next_nodes_`）：
+录制开关可以被通信指令 `record.enable` 在**运行期**打开，若只在 `start()` 时扫一次，
+配置里 `enable=false` 的链路会永远不发布编码包 → 命令打开了录制却一段都录不到，
+而 `RecordNode` 那边只打一行"块上没有编码包"（看起来像录像节点的 bug）。
+每帧一次遍历 + 一两次虚函数调用（纳秒级）相对一次编码（毫秒级）可忽略。
 
 ## 3. 配置
 
@@ -46,7 +51,7 @@
   "port": 8550, "app": "live", "stream": "ch0",
   "width": 1920, "height": 1080, "fps": 30,
   "bitrate_kbps": 4096,
-  "gop": 30                   // 预留：EncoderInterface 尚未暴露 GOP 参数
+  "gop": 30                   // 关键帧(IDR)间隔，单位帧 → 30fps 下 1 s
 }
 ```
 
@@ -70,7 +75,8 @@
 ## 5. 已知限制
 
 1. `protocol` 只支持 `rtsp`：`rtmp` / `rtp` 分支会明确告警并降级（后端未实现）。
-2. `gop` 解析了但**没生效**（`EncoderInterface` 未暴露 GOP）。
+2. `gop` **已接线**（2026-12-08）：`EncoderInterface::open()` 第 6 个参数，`<=0` → 用 `fps` 兜底。
+   取值直接决定"播放端一连上先落后多少秒"（RTSP 从 IDR 起解码），低延迟场景保持 = `fps`（1 s）。
 3. `transport` 只是记录：RTSP 的 TCP/UDP 由播放端决定，服务端不强制。
 4. 编码器是 `MppEncoder`（**rk3588 硬编码**）；x86 上 `encoder/CMakeLists.txt` 里 ffmpeg 后端那行是注释状态。
 5. 无音频：只有视频轨道。

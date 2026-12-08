@@ -278,7 +278,8 @@ void ListRecordings(const std::string &dir, const std::string &prefix,
 
 } // namespace
 
-RecordNode::RecordNode() : running_(false) {}
+RecordNode::RecordNode() : running_(false), live_enable_(true), param_ready_(false),
+                           param_probe_giveup_(false) {}
 
 RecordNode::~RecordNode() { stop(); }
 
@@ -335,6 +336,8 @@ void RecordNode::set_data(const char *config_str)
     cfg_ = j;
 
     enable_ = j.value("enable", enable_);
+    // 运行期开关以配置为起点（之后由通信指令 record.enable 改；enable_ 保持配置镜像）
+    live_enable_.store(enable_);
     format_ = ParseFormat(j.value("format", std::string(FormatName(format_))),
                           format_);
     dir_ = j.value("dir", dir_);
@@ -402,10 +405,134 @@ void RecordNode::set_data(const char *config_str)
   }
 }
 
+// ==========================================
+// 运行期录像开关（2026-12-09，通信指令 record.enable 的落点）
+//
+// 只改一个 atomic：真正的"开始 / 收口"是录制线程在帧边界做的（run() 的跃变段）。
+// 这样调用方线程永远不碰 muxer_ / fd_ / 段状态，也就不存在"正在写第一段时被
+// 另一个线程 rename 掉"的竞态。
+// ==========================================
+bool RecordNode::hot_set_enabled(bool on, std::string *err)
+{
+  if (err != NULL)
+    err->clear();
+
+  // 为什么不在"节点没 start"时拒单：这个开关的语义是**目标状态**（要不要录），
+  // 而不是"立即执行一次动作"。节点还没 start（链路正在建 / 重建）时把目标状态
+  // 记下来，启动后由 run() 自然生效 —— 拒单反而会让云端看到一个假的失败。
+  const bool started = running_.load();
+  const bool before = live_enable_.exchange(on);
+  if (before == on)
+    return true; // 幂等：云端重试同一条命令不算错，也不必重复打日志
+
+  std::cout << "[" << get_full_name() << "] 热更: record.enable="
+            << (on ? "true" : "false")
+            << (started ? (on ? "（录制线程从下个 IDR 起开新段）"
+                              : "（录制线程把当前段收口后停止）")
+                        : "（节点还没 start，启动后生效）")
+            << std::endl;
+  return true;
+}
+
+bool RecordNode::hot_apply_patch(const std::string &patch_json, std::string *err)
+{
+  if (err != NULL)
+    err->clear();
+
+  json patch;
+  try
+  {
+    patch = json::parse(patch_json);
+  }
+  catch (const std::exception &e)
+  {
+    if (err != NULL)
+      *err = std::string("patch: 不是合法 JSON: ") + e.what();
+    return false;
+  }
+  if (!patch.is_object() || !patch.contains("enable"))
+  {
+    if (err != NULL)
+      *err = "patch: record 只认 {\"enable\":true|false}";
+    return false;
+  }
+  if (!patch["enable"].is_boolean())
+  {
+    if (err != NULL)
+      *err = "patch: enable 必须是 true / false";
+    return false;
+  }
+  return hot_set_enabled(patch["enable"].get<bool>(), err);
+}
+
+void RecordNode::observe_packet(const EncodedPacket &pkt)
+{
+  // 已经攒齐 / 已放弃 → 什么都不做（push 那边也据此停止发布码流，回到零开销）
+  if (param_ready_.load() || param_probe_giveup_.load())
+    return;
+  if (pkt.data.empty())
+    return;
+
+  codec_ = pkt.codec;
+  Mp4Muxer::CollectParamSets(pkt, vps_, sps_, pps_);
+
+  const bool ok = (codec_ == VIDEO_CodingH264) ? (!sps_.empty() && !pps_.empty())
+                                              : (!vps_.empty() && !sps_.empty() && !pps_.empty());
+  if (ok)
+  {
+    param_ready_.store(true);
+    std::cout << "[" << get_full_name() << "] 参数集已就绪（"
+              << (codec_ == VIDEO_CodingH264 ? "SPS+PPS" : "VPS+SPS+PPS")
+              << "，各 " << vps_.size() << "/" << sps_.size() << "/" << pps_.size()
+              << " B）→ 运行期开录可直接开段，此后不再索取码流" << std::endl;
+    return;
+  }
+
+  // 兜底：正常流在启动后 1~2 个 GOP 内必带参数集；一直不带说明这条链路
+  // 本来也封不了 MP4（例如编码器没开 repeat headers 且流早已越过起点）。
+  // 不要无限索取码流 —— 那会让"没在录"的链路白付每帧一次 EncodedPacket 分配。
+  ++param_probe_frames_;
+  if (param_probe_frames_ >= 600)
+  {
+    param_probe_giveup_.store(true);
+    std::cerr << "[" << get_full_name()
+              << "] 连续 600 帧都没在码流里见到参数集（VPS/SPS/PPS），停止索取码流；"
+                 "此时打开录制会以\"参数集不完整\"失败 —— 请让录制从启动时就 enable=true，"
+                 "或确认编码器打开了 repeat headers"
+              << std::endl;
+  }
+}
+
 void RecordNode::run()
 {
+  // 运行期开关的"上一帧状态"：只活在本线程 —— 用来在**刚被关掉**的那一帧把当前段
+  // 收口（否则 .tmp 永远不 rename，文件打不开，且没人报错）
+  bool was_on = live_enable_.load();
+
   while (running_.load())
   {
+    // 0. 开关跃变（通信指令 record.enable，2026-12-09）
+    //   · 关 → 开：什么都不用做 —— 下面 handle_packet() 的"没开段 → 等 IDR"逻辑
+    //     天然从下一个关键帧开新段（参数集在停止时清过，会重新攒）
+    //   · 开 → 关：必须**在这里**收口。收口要写 trailer + fsync + rename，
+    //     只能由正在写段的线程做，不能从下发命令的线程去 close_segment()
+    const bool on = live_enable_.load();
+    if (was_on && !on)
+    {
+      close_segment(true);
+      // ★ 不清 vps_/sps_/pps_：编码器会话没变，参数集还是那一份 —— 清掉之后
+      //   再开录会「参数集不完整」（MPP 只在流启动时带 VPS/SPS/PPS）。
+      std::cout << "[" << get_full_name() << "] 录制已按命令停止（当前段已收口，累计 "
+                << segments_ << " 段）" << std::endl;
+    }
+    else if (!was_on && on)
+    {
+      std::cout << "[" << get_full_name() << "] 录制已按命令开始（"
+                << (format_ == Format::NV12 ? "下一帧" : "下一个 IDR") << "起开新段）"
+                << std::endl;
+    }
+    was_on = on;
+
     pool::MemBlock *block = m_queue.getBlock(100);
     if (!block)
       continue;
@@ -414,7 +541,7 @@ void RecordNode::run()
     if (profiler)
       profiler->begin(m_name);
 
-    if (enable_ && format_ == Format::NV12)
+    if (on && format_ == Format::NV12)
     {
       // nv12 落原始帧：不依赖编码器，只要上游有 "nv12" 槽位
       FrameBuffer *fb =
@@ -431,7 +558,7 @@ void RecordNode::run()
                      "如 vi → record）：本段不录像" << std::endl;
       }
     }
-    else if (enable_)
+    else if (on)
     {
       EncodedPacket *pkt = NULL;
       if (block->_memMeta)
@@ -447,6 +574,18 @@ void RecordNode::run()
                   << "] 块上没有编码包（enc 槽位为空）：录像节点必须接在 push 之后"
                   << "（push 负责编码并发布 EncodedPacket），本段不录像" << std::endl;
       }
+    }
+    else if (format_ != Format::NV12)
+    {
+      // 没在录：只**观察**码流攒参数集（不写盘、不建文件）。
+      // 为什么非做不可：MPP 只在流启动后的头几个 IDR 里带 VPS/SPS/PPS，之后不再带；
+      // 默认配置 record.enable=false，若不在关闭期攒，运行期一开录就是
+      // "参数集不完整 → 封装器打开失败"（实测，TESTLOG §5.89）。
+      EncodedPacket *pkt = NULL;
+      if (block->_memMeta)
+        pkt = block->_memMeta->data<EncodedPacket *>("encoded");
+      if (pkt)
+        observe_packet(*pkt);
     }
 
     if (profiler)

@@ -1,7 +1,7 @@
 // ============================================================
 // 本文件由脚本生成，**不要手改**（改了会在 --check 里被判为漂移）
 //
-//   源文件：src/comm/protocol/media.json（sha256 0f26d20ee0c2edc3…）
+//   源文件：src/comm/protocol/media.json（sha256 28db772f26ec1631…）
 //   重新生成：python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json
 //
 // 手工要改的东西请改 json。引擎（protocol_spec.h / CheckParam / 各线格式解码入口）
@@ -32,6 +32,8 @@ enum class MediaParam : uint16_t
   kOsdElementColor = 0x0111, // osd.element.color —— 任意元素颜色，selector 必填
   kOsdElementSize = 0x0112, // osd.element.size —— 任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略
   kOsdPatch = 0x011F, // osd.patch —— 逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）
+  kZoomRatio = 0x0120, // zoom.ratio —— 电子变倍倍数，**百分比整数**：100 = 1.00×（关），250 = 2.50×，上限 700 = 7.00×（8× 被 RGA 驱动拒单）；落到 VpssNode::hot_set_zoom，运行期生效、不落盘
+  kRecordEnable = 0x0130, // record.enable —— 录像开关：true = 开始录（下个 IDR 起开新段），false = 收口当前段后停；落到 RecordNode::hot_set_enabled，运行期生效、不落盘
   kOsdQuery = 0x0180, // osd.query —— 查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB
   kOsdSave = 0x0181, // osd.save —— 立刻回写 config/osd.json（动作型，调 hot_save_now）
 };
@@ -80,7 +82,7 @@ extern const size_t kMediaDirectionsCount;
 // 方向段 → 方向表项（未知返回 NULL；大小写敏感，与 topic 段一致）
 const DirectionSpec *FindMediaDirection(const char *segment);
 
-// 参数表：11 条命令的全部静态知识（引擎只读表，不认具体助记符）
+// 参数表：13 条命令的全部静态知识（引擎只读表，不认具体助记符）
 extern const ParamSpec kMediaSpecs[];
 extern const size_t kMediaSpecsCount;
 

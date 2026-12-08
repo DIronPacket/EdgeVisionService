@@ -165,6 +165,20 @@ void PushNode::set_data(const char *config_str) {
     app_ = j.value("app", app_);
     stream_ = j.value("stream", stream_);
 
+    // 3.1 编码哪一路画面（默认 nv12 = 原始全幅帧）。
+    //     配 "vpss_out" 就是编码 VpssNode 的输出（电子变倍后的画面）。
+    const std::string slot = j.value("src_slot", src_slot_);
+    if (slot.empty())
+    {
+      std::cerr << "[PushNode] src_slot 不能为空，回退 nv12（= ViNode 写的原始帧）"
+                << std::endl;
+      src_slot_ = "nv12";
+    }
+    else
+    {
+      src_slot_ = slot;
+    }
+
     // 4. 编码类型与推流协议
     apply_codec(j.value("codec", std::string("h265")));
     apply_protocol(j.value("protocol", std::string("rtsp")),
@@ -187,7 +201,8 @@ void PushNode::set_data(const char *config_str) {
     std::cout << "[PushNode] 推流配置已加载: " << width_ << "x" << height_
               << " codec=" << (codec_type_ == ZLM_FRAME_VIDEO_H264 ? "h264" : "h265")
               << " fps=" << fps_ << " bitrate=" << bitrate_kbps_ << "kbps"
-              << " gop=" << gop_ << "(预留未生效)"
+              << " gop=" << gop_ << "(帧,I帧间隔;<=0 用 fps 兜底)"
+              << " src_slot=" << src_slot_
               << " protocol=" << protocol_ << " transport=" << transport_
               << " url=rtsp://<板端IP>:" << rtsp_port_ << "/" << app_ << "/"
               << stream_ << std::endl;
@@ -287,7 +302,25 @@ void PushNode::run()
     if (!block)
       continue;
     pending_encoded_.clear();
-    FrameBuffer *fb = block->_memMeta->data<FrameBuffer *>("nv12");
+    // MemMeta::frame() 同时认"所有权型"（ViNode 的 nv12）与"借用型"（VpssNode
+    // 自持的变倍输出环）两种挂法；用 data<FrameBuffer*>() 取借用型会每帧刷一行
+    // "类型不是"的 stderr，把真正的告警淹掉。
+    FrameBuffer *fb = block->_memMeta->frame(src_slot_);
+    // 配了非默认槽位却取不到 → 回退 nv12 并告警一次。
+    // 为什么不直接丢帧：最常见的两个原因（VpssNode 没起来 / 槽位名拼错）都会让
+    // 整条流变成黑屏，现场很难判断；退回全幅画面至少能看出"链路是活的，只是没变倍"。
+    if (!fb && src_slot_ != "nv12")
+    {
+      fb = block->_memMeta->frame("nv12");
+      if (fb && !warned_src_slot_fallback_)
+      {
+        warned_src_slot_fallback_ = true;
+        std::cerr << "[PushNode] 块上没有 \"" << src_slot_
+                  << "\" 槽位，已回退编码 \"nv12\"（全幅原始帧）。"
+                     "检查上游 VpssNode 是否 enable=true 且已就绪"
+                  << std::endl;
+      }
+    }
     if (fb)
     {
       // 本节点耗时统计：开始时间戳（拿到 block 之后、编码之前）
@@ -310,14 +343,22 @@ void PushNode::run()
                     << "请把 config/push.json 的 width/height 改成实际输入分辨率"
                     << std::endl;
         }
-        // 编码器按帧真实尺寸打开，否则 MPP 会直接报错
-        if (enc_->open(fb->width, fb->height, codec_coding_, fps_, bitrate_kbps_))
+        // 编码器按帧真实尺寸打开，否则 MPP 会直接报错。
+        // gop 传配置值（帧）；配置 <=0 时用 fps 兜底 = 1 秒一个 IDR。
+        // 为什么在意 gop：RTSP 播放端只能从 IDR 起解码，服务端补给它的是「上一个 IDR
+        // 之后的缓存」，所以 IDR 间隔就是「新客户端一连上先落后多少秒」的上界，
+        // 且之后媒体时间轴 1:1 前进、这个落后量不会自行缩小（BUG_CASES §2.52）。
+        const int gop = (gop_ > 0) ? gop_ : fps_;
+        if (enc_->open(fb->width, fb->height, codec_coding_, fps_, bitrate_kbps_,
+                       gop))
         {
           encoder_ready = true;
           std::cout << "[" << get_full_name() << "] encoder opened: " << fb->width
                     << "x" << fb->height << " "
                     << (codec_coding_ == VIDEO_CodingH264 ? "h264" : "h265")
-                    << " fps=" << fps_ << " bitrate=" << bitrate_kbps_ << "kbps"
+                    << " fps=" << fps_ << " gop=" << gop
+                    << "(" << (gop * 1000 / (fps_ > 0 ? fps_ : 1)) << "ms)"
+                    << " bitrate=" << bitrate_kbps_ << "kbps"
                     << std::endl;
         }
         else
@@ -364,6 +405,23 @@ void PushNode::run()
 // 无码流时也挂一个空包：块是循环复用的，不覆盖会让下游读到上一帧残留在槽位里的包。
 void PushNode::publish_encoded_packet(pool::MemBlock *block, FrameBuffer *fb)
 {
+  // ★ 每帧重算「下游要不要编码包」，而不是只用 start() 时的那一次快照（2026-12-09）：
+  //   通信指令 record.enable 能在**运行期**打开录制。start() 那次扫描看到的是配置里
+  //   `enable=false` → publish_encoded_ 恒 false → 命令打开了录制却一段都录不到，
+  //   RecordNode 那边只会打一行"块上没有编码包"，看起来像录像节点的 bug。
+  //   代价：每帧遍历 next_nodes_ + 每个下游一次虚函数调用（30 fps、1~2 个下游，
+  //   纳秒量级），相对一次编码（毫秒级）可忽略。
+  publish_encoded_ = false;
+  for (std::list<PipelineNode *>::const_iterator it = next_nodes_.begin();
+       it != next_nodes_.end(); ++it)
+  {
+    if (*it && (*it)->wants_encoded_packet())
+    {
+      publish_encoded_ = true;
+      break;
+    }
+  }
+
   if (!publish_encoded_ || !block || !block->_memMeta)
     return;
 

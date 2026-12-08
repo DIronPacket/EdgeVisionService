@@ -12,7 +12,7 @@
 | `main_media.cpp` | 短 | 入口：argv → `app_name="evs_media"` → `evs::media::Run(opt)` |
 | `media_service.h` | 37 | `MediaServiceOptions{config_path, app_name, install_crash_handler}` + `int Run(opt)` 的**生命周期契约** |
 | `media_service.cpp` | 长 | **编排真源**：崩溃 handler → 读配置 → `MemInit` → `build_all` → 信号 → `start_all` → 有序停止 → `FreeMem` |
-| `media_command_bridge.h` / `.cpp` | 156 / 585 | 命令通道：订阅 `evs/v1/media/cmd/#` → 解码 → OSD 热更 → 回执；P3 起兼做检测结果上报 |
+| `media_command_bridge.h` / `.cpp` | 173 / 688 | 命令通道：订阅 `evs/v1/media/cmd/#` → 解码 → **按 `media.json` 的 `node` 分流**到 `OsdNode` / `VpssNode` / `RecordNode` 的 `hot_*` → 回执；P3 起兼做检测结果上报 |
 | `CMakeLists.txt` | 42 | `find_package(FFMPEG/ZLMediaKit)` + 链接 5 个库 + `-rdynamic` |
 
 ## 2. `Run()` 的五步（顺序不能变）
@@ -36,22 +36,30 @@ MQTT 收包（evs/v1/media/cmd/#）
   → CommManager 统一回调（**只入队**，不做解码 —— comm/README §5 第 1 条）
   → 主循环 drain()（脱离接收线程，可以慢慢解码）
   → cmd::ParseTopic → CheckTopicComponent → Decode → DecodeMediaCommand
-  → 按 channel 找 OsdNode（0xFFFF = 全部；找不到 → kNoChannel）
+  → FindMediaParam(mc.param)->node      → 目标节点类型（osd / vpss / record）
+  → 按 channel 收集该类型节点（0xFFFF = 全部；找不到 → kNoChannel）
   → MediaParamToPatch → node->hot_apply_patch  /  hot_dump()  /  hot_save_now()
   → EncodeResultJson → SendText 到 evs/v1/media/rpy
 ```
 
 要点：
 
-1. **解码搬到主循环**，不在收包回调里做 —— 回调跑在接收线程里，在里面解析 JSON + 改 OSD 参数
-   会同时拖慢"收下一帧命令"和"OSD 热更"（`OsdParams` 要写锁）。
-2. **队列给出背压边界**：broker 灌爆时丢最旧并计数（`dropped_count()`），不会无界吃内存。
-3. **`seq=0` 不回执**（`send_result` 入口统一判一次，不要在每个调用点各判）。
-4. **P3 上行**：同一通道把 `AiNode` 攒下的检测结果发到 `evs/v1/media/report/detect`；
+1. **解码搬到主循环**，不在收包回调里做 —— 回调跑在接收线程里，在里面解析 JSON + 改节点参数
+   会同时拖慢"收下一帧命令"和"热更本身"（三类节点各有写保护：`OsdParams` 写锁 /
+   `zoom_want_*` 互斥锁 / `live_enable_` 原子变量）。
+2. **`node` 是分发键，不是节点名**：`media.json` 每条命令声明归属（`osd` / `vpss` / `record`），
+   分发器只认这个枚举 —— 加节点类型 = 表里多一个 `NodeTarget` 取值 + 分发器多一个 `case`，
+   命令本身不用改。`CollectNodes<NodeT>()` / `ApplyPatchToNodes<NodeT>()` 两个模板把
+   "按 channel 找节点""逐个打补丁并汇总错误"各写一次。
+3. **队列给出背压边界**：broker 灌爆时丢最旧并计数（`dropped_count()`），不会无界吃内存。
+4. **`seq=0` 不回执**（`send_result` 入口统一判一次，不要在每个调用点各判）。
+5. **P3 上行**：同一通道把 `AiNode` 攒下的检测结果发到 `evs/v1/media/report/detect`；
    `publish` 只许在媒体主循环里做，**不在 `AiNode` 里直接发**。计数见
    `reports_sent()` / `reports_failed()` / `reports_dropped()`。
-5. **通道配置走环境变量**（不新增配置文件）：`EVS_MQTT_HOST`（默认 127.0.0.1）、
+6. **通道配置走环境变量**（不新增配置文件）：`EVS_MQTT_HOST`（默认 127.0.0.1）、
    `EVS_MQTT_PORT`（默认 1883）、`EVS_MEDIA_COMM=0` 关闭整条通道。
+7. **每条命令怎么发**（topic / JSON 原文 / 回执 / 失败码）：13 条命令的逐条示例在
+   [`../../comm/protocol/README.md`](../../comm/protocol/README.md) **§11**，不要在这里再抄一份。
 
 ## 4. 容错策略（三条一致的原则）
 
@@ -65,7 +73,9 @@ MQTT 收包（evs/v1/media/cmd/#）
 
 ## 5. 已知限制
 
-1. 运行期只能改节点内部参数（OSD 热更）；改链路拓扑（`nodes` 数组、端口）必须重启进程。
+1. 运行期能改的是**节点内部参数**：OSD（`osd.*` 五条 + 元素级）、变倍倍率（`zoom.ratio`）、
+   录像开关（`record.enable`）。改链路拓扑（`nodes` 数组、端口）或 `vpss.enable`（纯透传 ↔ 参与处理）
+   必须重启进程 —— 前者要重新装配，后者要重新分配输出帧环。
 2. 上报只有 `report/detect` 一路（AI 检测结果）；其他上报（状态汇聚、心跳）未接。
 3. `EVS_MEDIA_COMM` 等参数是环境变量，systemd 里要写进 `Environment=`（见 COMMANDS §12）。
 4. 视频帧不跨进程：`evs_comm` 拿不到帧，只能转消息（shm 环未落地）。

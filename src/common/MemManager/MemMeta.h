@@ -26,6 +26,30 @@
 // ==========================================
 template <typename T> inline void slot_free(T t) { delete t; }
 
+// ==========================================
+// 借用视图：槽位只持有"指向别人帧的指针"，不负责释放被指向的 FrameBuffer。
+//
+// 为什么要它（2026-12-08）：VpssNode 的电子变倍输出是**节点自持的环形缓冲**
+// （不挂在块上，见 module_vpss/README §2.1），但下游仍要按槽位名取帧。
+// 若直接用 set_ptr 把 FrameBuffer* 挂进槽位，就违反了"槽位即所有权"（第 22-23 行），
+// 退出时 MemMeta::clear() 和节点自己的 release_out_frames() 会**双重 delete**。
+//
+//   挂：block->_memMeta->set_ptr("vpss_out", new FrameRef(frame));
+//   取：block->_memMeta->frame("vpss_out");   // 兼容所有权型与借用型，见下面 frame()
+//
+// 生命周期约定：环深（多少帧后复用）由挂载方负责，见 VpssNode 的 out_frames 说明。
+// ==========================================
+struct FrameRef
+{
+  FrameBuffer *fb = nullptr;
+  FrameRef() = default;
+  explicit FrameRef(FrameBuffer *f) : fb(f) {}
+};
+
+// 只删包装体（它自己是 new 出来的）；fb 归挂载方所有，不在这里释放
+template <> inline void slot_free<FrameRef *>(FrameRef *r) { delete r; }
+
+
 // 新增：只为了让 void* 也能被安全销毁（虚析构）
 class MemSlotBase
 {
@@ -142,6 +166,34 @@ public:
   {
     std::lock_guard<std::mutex> lock(mtx_);
     return data_map_.find(name) != data_map_.end();
+  }
+
+  // ==========================================
+  // 2b. 取"帧"槽位：两种挂法都认，别的类型静默返回空
+  //   · 所有权型 MemSlot<FrameBuffer*>：ViNode 的 "nv12" 就是这种；
+  //   · 借用型   MemSlot<FrameRef*>：VpssNode 自持的变倍输出环（不转移所有权）。
+  // 为什么要有这一层：data<FrameBuffer*>() 遇到借用型会走"类型不符"分支，
+  // 每帧往 stderr 打一行 —— 30 fps 下就是刷屏，足以掩盖真正的告警。
+  // ==========================================
+  FrameBuffer *frame(const std::string &name)
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    auto it = data_map_.find(name);
+    if (it == data_map_.end())
+    {
+      return nullptr;
+    }
+    if (MemSlot<FrameBuffer *> *s =
+            dynamic_cast<MemSlot<FrameBuffer *> *>(it->second))
+    {
+      return s->getObj();
+    }
+    if (MemSlot<FrameRef *> *r = dynamic_cast<MemSlot<FrameRef *> *>(it->second))
+    {
+      FrameRef *ref = r->getObj();
+      return ref ? ref->fb : nullptr;
+    }
+    return nullptr;
   }
 
   // ==========================================

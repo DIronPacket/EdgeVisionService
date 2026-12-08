@@ -60,15 +60,43 @@ public:
   void create(int channel_id, const std::string &name) override;
   void set_data(const char *config) override;
 
-  // 告诉 PushNode：本链要消费编码包（enable=false 或 format=nv12 时不发布，
+  // 告诉 PushNode：本链要消费编码包（关闭时或 format=nv12 时不发布，
   // 零额外开销）。nv12 落的是上游 "nv12" 槽位里的原始帧，不需要编码包。
+  // ★ 2026-12-09：判据从配置项 enable_ 换成运行期开关 live_enable_ ——
+  //   通信指令 record.enable 能在运行期打开录制，用配置值判断会让
+  //   "命令开了录制但 push 从不发布编码包"（一段都录不到，且没有报错）。
+  // ★ 再加一条 `|| !param_ready_`：编码器只在**流启动后的头几个 IDR**里带
+  //   VPS/SPS/PPS，之后不再带。若启动时 `enable=false`（默认配置就是这样），
+  //   录制节点不接触码流 → 参数集永远是空的 → 运行期一开录，封装器就
+  //   "参数集不完整"打开失败（实测，TESTLOG §5.89）。所以**参数集没攒齐时
+  //   也要收码流**（只读、不写盘），攒齐后立刻停发，回到零开销。
   bool wants_encoded_packet() const override
   {
-    return enable_ && format_ != Format::NV12;
+    return format_ != Format::NV12 &&
+           (live_enable_.load() || (!param_ready_.load() && !param_probe_giveup_.load()));
   }
+
+  // ==========================================
+  // 运行期录像开关（线程安全；通信指令 `record.enable` 走这里，2026-12-09）
+  //
+  // 语义：true = 开始录（fmp4/es 从**下一个 IDR** 开新段，nv12 从下一帧开新段）；
+  //      false = 把当前段收口（写 trailer + fsync + 原子 rename）后停止。
+  // 为什么开关只动一个 atomic 就够：录制线程每帧读一次 live_enable_，
+  //   "收口当前段"这种必须成对做的动作由录制线程自己做（run() 里那段），
+  //   不从调用方线程去 close_segment()（那会和正在写段的线程抢 fd / muxer）。
+  // 命令不落盘：重启后回到 config/node.json 的 record.enable。
+  // ==========================================
+  bool hot_set_enabled(bool on, std::string *err = NULL);
+  // 通信指令的统一入口：{"enable":true}（与 top_enable 的 patch 形状一致）
+  bool hot_apply_patch(const std::string &patch_json, std::string *err = NULL);
+  bool hot_enabled() const { return live_enable_.load(); }
 
 private:
   void run();
+
+  // 只攒参数集、不落盘（录制关闭时也跑）：编码器只在流启动后的头几个 IDR 里带
+  // VPS/SPS/PPS，运行期才开录的话必须提前攒，否则封装器"参数集不完整"打开失败。
+  void observe_packet(const EncodedPacket &pkt);
 
   // fmp4 / es：处理一帧编码包（攒参数集 → 等首个 IDR → 按段时长轮转 → 落盘）
   void handle_packet(const EncodedPacket &pkt);
@@ -110,6 +138,11 @@ private:
 
   // 配置（来自 {"record": {...}}，缺省也能工作）
   bool enable_ = true;
+  // 运行期实际开关（2026-12-09）：set_data 用 enable_ 初始化，之后由
+  // hot_set_enabled()（通信指令 record.enable）改；run() 每帧读它决定录不录。
+  // ★ 为什么不再直接用 enable_：enable_ 是配置镜像，运行期改它会让
+  //   "配置里写了什么"和"现在是什么"混成一个变量（日志 / 回写都说不清）。
+  std::atomic<bool> live_enable_;
   Format format_ = Format::FMP4;     // fmp4 / es / nv12
   std::string dir_ = "recordings";
   std::string stream_ = "rec";       // 文件名前缀
@@ -132,6 +165,13 @@ private:
   std::vector<uint8_t> sps_;
   std::vector<uint8_t> pps_;
   CodingType codec_ = VIDEO_CodingH265;
+  // 参数集是否已攒齐（push 线程读 → 必须 atomic；写只在 run 线程）。
+  // false 时 wants_encoded_packet() 仍然要码流（见头部的说明）。
+  std::atomic<bool> param_ready_;
+  // 攒参数集的"探针"放弃标志：连续 N 帧都没见到参数集就不再索取码流
+  // （正常流在启动后 1~2 个 GOP 内必带；一直不带的流即使开录也封不了 MP4）。
+  std::atomic<bool> param_probe_giveup_;
+  int param_probe_frames_ = 0; // 只在 run 线程自增
 
   Mp4Muxer muxer_;                     // fmp4
   int fd_ = -1;                        // es / nv12 的裸文件描述符（-1 = 未打开）

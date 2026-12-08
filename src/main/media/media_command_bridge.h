@@ -2,7 +2,7 @@
 #define EVS_MAIN_MEDIA_MEDIA_COMMAND_BRIDGE_H
 
 // ============================================================
-// 媒体进程的命令通道：MQTT 订阅 evs/v1/media/cmd/# → 分发到 OsdNode
+// 媒体进程的命令通道：MQTT 订阅 evs/v1/media/cmd/# → 分发到三类节点
 //
 // 这就是 src/comm/protocol/README.md §5 那条链路的落地实现：
 //
@@ -13,10 +13,20 @@
 //     → cmd::CheckTopicComponent  topic 与信封头交叉自检（防跨进程越权）
 //     → cmd::Decode(JsonWire)     信封：v / component / action / msg
 //     → cmd::DecodeMediaCommand   参数级校验 + selector 归一化
-//     → 按 mc.channel 找 OsdNode（0xFFFF = 遍历全部；找不到 → kNoChannel）
+//     → 按 media.json 的 commands[].node（cmd::NodeTarget）选目标节点类型：
+//         osd    → OsdNode   （collect_osd；还支持 query / save 两个动作型命令）
+//         vpss   → VpssNode  （collect_vpss；zoom.ratio → hot_apply_patch）
+//         record → RecordNode（collect_record；record.enable → hot_apply_patch）
+//       channel 精确匹配（0xFFFF = 遍历全部；找不到 → kNoChannel）
 //     → cmd::MediaParamToPatch → node->hot_apply_patch
 //        或 kOsdQuery → hot_dump()（只进日志，不进回执）/ kOsdSave → hot_save_now()
 //     → cmd::EncodeResultJson → SendText → kMediaTopicReply（/rpy）
+//
+// ★ 为什么"落到哪类节点"由协议表回答而不是在这里按编号段判断（2026-12-09）：
+//   改造前本文件**假设所有命令都是 OSD**（collect_osd + OsdNode::hot_apply_patch）。
+//   加变倍 / 录像命令后这个假设就错了；而按"0x0120 一定是 vpss"去猜是又一处
+//   协议真源之外的知识（换人加 0x0140 时没人会回来改这里）。所以归属写进
+//   media.json，生成成 ParamSpec::node，生成期还有白名单校验。
 //
 // 为什么要把解码搬到主循环（而不是在收包回调里直接做）：
 //   · 回调跑在**接收线程**里，且每对象只有一条 —— 在里面做 JSON 解析 + 改 OSD 参数
@@ -53,6 +63,8 @@
 struct PipelineSet; // pipeline_builder.h（这里只持引用，不展开定义）
 class OsdNode;      // module_osd.h
 class AiNode;       // module_ai.h（P3：检测结果的上报源头；dynamic_cast 用）
+class VpssNode;     // module_vpss.h（zoom.ratio 的落点，2026-12-09）
+class RecordNode;   // module_record.h（record.enable 的落点，2026-12-09）
 
 namespace evs
 {
@@ -123,6 +135,11 @@ private:
 
     // 按 channel 收集目标 OSD 节点（kChannelAll = 本进程全部）
     void collect_osd(unsigned int channel, std::vector<OsdNode *> *out) const;
+
+    // 同理收集 vpss / record 节点（2026-12-09：命令不再只落到 OSD，
+    // 落到哪一类由 media.json 的 commands[].node 决定 —— cmd::NodeTarget）
+    void collect_vpss(unsigned int channel, std::vector<VpssNode *> *out) const;
+    void collect_record(unsigned int channel, std::vector<RecordNode *> *out) const;
 
     // 收集本进程全部 AiNode（按类型，不按名字 —— 与 collect_osd 同口径）
     void collect_ai(std::vector<AiNode *> *out) const;

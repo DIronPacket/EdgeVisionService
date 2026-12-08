@@ -12,11 +12,11 @@
 | 文件 | 内容 | 编号段 | 状态 |
 | --- | --- | --- | --- |
 | `cmd_protocol.{h,cpp}` | 公共信封：`TargetProcess` / `ValueType` / `CmdValue` / `CmdMessage` / `CmdResult` / `CmdError`，`ValidateEnvelope`，JSON 编解码，颜色工具 | — | 完整 |
-| `media_protocol.{h,cpp}` | 媒体进程（图像处理）参数：`MediaParam` 五条 + 预留 + 动作型，`DecodeMediaCommand`，`MediaParamToPatch` | `0x01xx` | 完整 |
+| `media_protocol.{h,cpp}` | 媒体进程参数：`MediaParam` + 预留 + 动作型，`DecodeMediaCommand`，`MediaParamToPatch` | `0x01xx` | 完整 |
 | `comm_protocol.h` | 通信进程参数 `CommParam` | `0x02xx` | **空骨架**（header-only） |
 | `upgrade_protocol.h` | 升级进程参数 `UpgradeParam` | `0x03xx` | **空骨架**（header-only） |
-| `protocol_spec.h/.cpp` | **参数表契约**（`ParamSpec` / `SelPolicy` / `PatchShape` + 查表 + 表自检）——手写一次，之后永不再动，与「有哪些命令」无关 | — | 完整 |
-| `media.json` | **媒体命令的唯一真源**（11 条命令的编号 / 助记符 / 值类型 / 范围 / selector 策略 / patch 形状 / 说明） | `0x01xx` | 完整 |
+| `protocol_spec.h/.cpp` | **参数表契约**（`ParamSpec` / `SelPolicy` / `PatchShape` / `NodeTarget` + 查表 + 表自检）——手写一次，之后永不再动，与「有哪些命令」无关 | — | 完整 |
+| `media.json` | **媒体命令的唯一真源**（13 条命令的编号 / 助记符 / 值类型 / 范围 / selector 策略 / patch 形状 / **落到哪类节点** / 说明） | `0x01xx` | 完整 |
 | `media_protocol_gen.h/.cpp` | **脚本生成物**（枚举 `MediaParam` + `kMediaSpecs[]` 表 + `ToString`/`ParseMediaParam`/`FindMediaParam`/`ValidateMediaParamTable`）。★ 不要手改 | `0x01xx` | 生成 |
 
 空骨架为什么是 header-only：没有状态也没有实现量，单独 `.cpp` 只会往构建里塞空目标；
@@ -54,26 +54,52 @@
 - JSON 侧允许写助记符，只是输入便利（MQTTX 手打），**编解码后一律只存编号** ——
   两种线格式必须同构。
 
-## 3. 媒体进程命令表（本轮落定）
+## 3. 媒体进程命令表（`--emit-md` 原样输出，2026-12-09 起 13 条）
 
-| # | 编号 | 助记符 | `value` 类型 | 合法值 | 落到的 `OsdNode` 入口 | selector 默认 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | `0x0101` | `osd.enable` | bool | true / false | `hot_apply_patch({"enable":…})` ≡ `hot_set_enabled` | 不接受 |
-| 2 | `0x0102` | `osd.color` | color | `#RRGGBB` / `[r,g,b]` | `hot_apply_patch({"elements":[{"select":…,"color":…}]})` | `text` |
-| 3 | `0x0103` | `osd.crosshair.enable` | bool | true / false | `hot_set_element_enabled("crosshair", …)` | `crosshair` |
-| 4 | `0x0104` | `osd.crosshair.color` | color | `#RRGGBB` | `hot_set_element_color("crosshair", …)` | `crosshair` |
-| 5 | `0x0105` | `osd.crosshair.size` | int | **1 … 4096**（单侧臂长，总跨度 `2N+1`） | `hot_apply_patch({…,"size":N})` | `crosshair` |
+| # | 编号 | 助记符 | `value` 类型 | 合法值 | `patch` 形状 | selector | 落到 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `0x0101` | `osd.enable` | bool | true / false | `top_enable` | forbidden | `osd` | 整节点开关；不接受 selector（元素级开关用 osd.element.enable） |
+| 2 | `0x0102` | `osd.color` | color | `#RRGGBB` | `element` / `color` | default（`text`） | `osd` | OSD 文字颜色；selector 缺省 = text（十字有专属命令） |
+| 3 | `0x0103` | `osd.crosshair.enable` | bool | true / false | `element` / `enable` | default（`crosshair`） | `osd` | 十字光标开关；selector 缺省 = crosshair（该通道全部十字） |
+| 4 | `0x0104` | `osd.crosshair.color` | color | `#RRGGBB` | `element` / `color` | default（`crosshair`） | `osd` | 十字光标颜色；selector 缺省 = crosshair |
+| 5 | `0x0105` | `osd.crosshair.size` | int | 1 … 4096 | `element` / `size` | default（`crosshair`） | `osd` | 十字光标单侧臂长（总跨度 2N+1） |
+| 6 | `0x0110` | `osd.element.enable` | bool | true / false | `element` / `enable` | required | `osd` | 任意元素开关，selector 必填 |
+| 7 | `0x0111` | `osd.element.color` | color | `#RRGGBB` | `element` / `color` | required | `osd` | 任意元素颜色，selector 必填 |
+| 8 | `0x0112` | `osd.element.size` | int | 1 … 4096 | `element` / `size` | required | `osd` | 任意元素尺寸；只有 crosshair 认 size |
+| 9 | `0x011F` | `osd.patch` | text | ≤ 4096 B | `raw` | forbidden | `osd` | 逃生口：直接给完整 patch JSON |
+| 10 | `0x0120` | `zoom.ratio` | int | **100 … 700** | `zoom` / `ratio` | forbidden | `vpss` | 电子变倍倍数（百分比：100=1.00×，250=2.50×，700=7.00×；8× 被 RGA 拒单） |
+| 11 | `0x0130` | `record.enable` | bool | true / false | `top_enable` | forbidden | `record` | 录像开关：true=开始录（下个 IDR 开新段），false=收口当前段后停 |
+| 12 | `0x0180` | `osd.query` | none | — | `none` | forbidden | `osd` | 查询当前参数（动作型）；回执默认不放 `hot_dump()` |
+| 13 | `0x0181` | `osd.save` | none | — | `none` | forbidden | `osd` | 立刻回写 `config/osd.json`（动作型） |
 
-预留（同一结构体、同一 decoder，加命令不用改信封）：
+**「落到」这一列是协议事实，不是文档说明**：它就是 `media.json` 的 `commands[].node`，
+生成成 `ParamSpec::node`（`cmd::NodeTarget`），分发器据此选 `collect_*` 与 `hot_*` 入口。
+加变倍 / 录像命令之前，分发器**假设所有命令都是 OSD** —— 这个假设一变，命令就会
+打到错的节点上（表现：回执 `ok`、画面/录像毫无变化）。
 
-| 编号 | 助记符 | 说明 |
-| --- | --- | --- |
-| `0x0110` | `osd.element.enable` | 任意元素开关，**selector 必填** |
-| `0x0111` | `osd.element.color` | 任意元素颜色，**selector 必填** |
-| `0x0112` | `osd.element.size` | 任意元素尺寸（配置里只有 crosshair 认 `size`，其它类型被静默忽略） |
-| `0x011F` | `osd.patch` | 逃生口：直接给完整 patch JSON（`hot_apply_patch`） |
-| `0x0180` | `osd.query` | 查询当前参数（动作型，`IsPatchParam=false`）；**回执默认不放 `hot_dump()`**（易超 4 KB，见 §6.7） |
-| `0x0181` | `osd.save` | 立刻回写：`hot_save_now()`（动作型） |
+> 这一节的 13 条命令**逐条都有可粘贴的发送示例**（主题 / 信封 / 回执 / 失败 code 对号入座）
+> → **§11 附录**。表改了记得同步改 §11（§10.3 的三道防漂移管不到文档）。
+
+### 3.1 三条"整机级"命令的语义边界（2026-12-09 加）
+
+| 命令 | 生效时机 | 落盘（关机回写） | 备注 |
+| --- | --- | --- | --- |
+| `osd.enable` | 下一个取到快照的帧 | **会**（`OsdParams` 的 dirty → `stop()` 回写 `config/osd.json`） | 老命令，语义没变 |
+| `zoom.ratio` | 下一个到达 `run()` 的块（≤100 ms + 1 帧） | **不会**（重启回到 `config/node.json` 的 `vpss.zoom.ratio`） | 见下面三条硬约束 |
+| `record.enable` | 下一个到达 `run()` 的块（≤100 ms） | **不会**（重启回到 `config/node.json` 的 `record.enable`） | 关闭时**先收口当前段**（写 trailer + fsync + rename） |
+
+`zoom.ratio` 的三条硬约束（都在节点侧拦，回执里是节点原话）：
+
+1. **`vpss.enable` 必须是 true**（配置项，不支持运行期改）——否则变倍无处可落，命令被拒；
+2. **倍率 100…700**（1.00×…7.00×），8× 会被 RGA 驱动 `IM_STATUS_FAILED` 拒单；
+3. **ratio=100 等于关变倍**：节点不再产出 `vpss_out` 槽位，若 `push.src_slot="vpss_out"`
+   就会回退编码全幅 `nv12` 并告警一次（与"启动时就没变倍"同一行为，不是新 bug）。
+   想"只转码 / 只叠加"而不放大，请配 `dst_fmt` 而不是把 ratio 设成 1.0 后指望出帧。
+
+`record.enable` 的前提：链路上**真的有一个 record 节点**（`config/node.json` 的 `type: "record"`），
+且 `format != nv12` 时上游 push 必须持续发布编码包 —— 这件事 `PushNode` 是**每帧**
+问一次下游 `wants_encoded_packet()` 的（不是 `start()` 时问一次），否则运行期打开录制
+会"一段都录不到且没有报错"。
 
 `hot_*` 的线程语义见 `src/pipeline/module_osd/README.md` §11：写时复制快照，**下一个取到
 快照的帧**就生效，不需要重建链路；`stop()` 时若 `dirty` 会自动原子回写 `config/osd.json`。
@@ -295,12 +321,18 @@ MQTT 收包（订阅 kMediaTopicCmdWildcard = evs/v1/media/cmd/#）
   → cmd::Decode(JsonWire{payload,…}, &msg, &code, &err)  // 信封：v / component / action / msg
   → cmd::CheckTopicComponent(topic, n, msg.hdr.component, &err)   // topic 与头交叉自检
   → cmd::DecodeMediaCommand(msg, &mc, &code, &err)       // 参数级校验 + selector 归一化
-  → 按 mc.channel 找 OsdNode（osd0 / osd1 …；0xFFFF = 遍历）
+  → cmd::FindMediaParam(mc.param)->node  → 目标节点类型（osd / vpss / record，2026-12-09）
+  → 按 mc.channel 收集该类节点（0xFFFF = 遍历；找不到 → kNoChannel）
   → cmd::MediaParamToPatch(mc, &patch, ...) → node->hot_apply_patch(patch, &err)
-      或 IsPatchParam(mc.param)==false → hot_dump() / hot_save_now()
+      或 IsPatchParam(mc.param)==false → OSD 的 hot_dump() / hot_save_now()
   → CmdResult{code, err = 下层原文, gen = 0（注 1）, dirty = node->hot_dirty()}
   → cmd::EncodeResultJson(res) 发到 kMediaTopicReply（**/rpy**；action 原样带回，靠它 + seq 关联）
 ```
+
+★ **节点归属由协议表回答**（`commands[].node` → `ParamSpec::node`）：分发器里不能按编号段
+猜（"0x0120 一定是 vpss"是协议真源之外的知识），也不能假设"都是 OSD"（2026-12-09 之前的
+真实形态）。加一类新节点必须三处同改：`gen_protocol.py` 的 `NODE_TARGETS`、
+`protocol_spec.h` 的 `NodeTarget`、分发器的 `collect_*` —— 这是有意保留的人工确认。
 
 ★ **结果 topic 不带 `<msg_id>`**（历史文档曾写 `evs/v1/media/ack/<msg_id>`，`ack` 后改名 `report`、
 再拆出 **`reply`（段名 `/rpy`）** 专用于命令结果）：`msg_id` 是
@@ -408,6 +440,15 @@ seq >= 1  →  发到 evs/v1/media/rpy，回执里带回同一个 seq
 12. **`seq = 0` 没有回执**（2026-12-03 起，见 §5.1）：**不要用"有没有收到回执"判断命令是否送达** ——
     回执只能回答"执行了、结果如何"。要送达保证就自己带 `seq >= 1` 并做超时重发（当前协议层
     **不做重试**：MQTT QoS1 保证到 broker，不保证对端处理）。
+13. **`zoom.ratio` / `record.enable` 不落盘**（2026-12-09）：运行期生效、进程退出即失，
+    重启回到 `config/node.json`。要持久化得走 `NodeConfigManager` 那条路（另一个任务）。
+    `osd.*` 例外 —— `OsdParams` 有 dirty → `stop()` 回写 `config/osd.json`。
+14. **`zoom.ratio` 有"关掉就换通路"的副作用**：ratio 回到 1.0 后 `VpssNode` 不再产出
+    `vpss_out` 槽位，配了 `push.src_slot="vpss_out"` 的链路会回退编码全幅 `nv12` 并告警一次。
+    这不是 bug（与"启动时就没变倍"同一条路径），但**下发 100 之前要知道会掉一档画质**。
+15. **`record.enable` 依赖三个参与者**（2026-12-09，原理见 INTERVIEW §4.67）：分发器送达、
+    `PushNode` **每帧**重算 `wants_encoded_packet()`、`RecordNode` 在关闭期也攒参数集。
+    任一处退回旧写法，表现都是"回执 ok、一段没录到"。T16 的源码守卫专治这三处回归。
 
 
 
@@ -433,7 +474,9 @@ T8 依赖守卫不受影响：`libcomm_api.so` 仍然不链 MPP / FFmpeg / ZLM /
 **加命令 = 改 `media.json` 再重跑脚本，C++ 一行不用改**（原因见 §10.1）：
 
 1. 在 `commands` 里加一条：`id`（段内唯一）、`name`（助记符）、`enum`、`value` 类型、
-   范围、`selector` 策略、`patch` 形状、`notes`。
+   范围、`selector` 策略、`patch` 形状、**`node`（落到 osd / vpss / record 哪一类节点）**、`notes`。
+   `node` 漏写会被生成器直接拒（白名单在 `gen_protocol.py` 的 `NODE_TARGETS`）；
+   新增一类节点要同时改那个常量、`protocol_spec.h` 的 `NodeTarget`、分发器的 `collect_*`。
 2. `python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json`
 3. 若这条命令要**落到节点**：在分发器里按 `IsPatchParam` / `MediaParamToPatch` 走 —— 只有
    出现**新类型**（`ValueType` / `SelPolicy` / `PatchShape`）或**新动作**时才改 C++，
@@ -476,7 +519,7 @@ T8 依赖守卫不受影响：`libcomm_api.so` 仍然不链 MPP / FFmpeg / ZLM /
 
 `media_protocol.cpp` 第一版 **484 行**，其中 **69%** 是把同一条命令的规则写了 **5 遍**：
 `ToString` / `ParseMediaParam` / `IsPatchParam` / `DecodeMediaCommand` 的 `switch` /
-`MediaParamToPatch` 的 `switch`。11 条命令 × 5 处 × 平均 6 行 ≈ 330 行。
+`MediaParamToPatch` 的 `switch`。**11 条命令**时就有 11 × 5 处 × 平均 6 行 ≈ 330 行（现 13 条）。
 
 改成「**一份 json + 一张表 + 一份通用引擎**」后：
 
@@ -502,8 +545,9 @@ python3 scripts/protocol/gen_protocol.py --in src/comm/protocol/media.json --che
 ```
 
 `--check` 会重新生成到内存与仓库文件比对，不一致 **exit 1** 并列出哪个文件该重新生成。
-`--emit-md` 打印**命令表 + 上报表**（与代码同源）。§3 那张命令表多一列"落到的 `OsdNode` 入口"
-—— 那是给人读的说明；**编号 / 助记符 / 合法值 / 类型必须与 `--emit-md` 输出逐字一致**。
+`--emit-md` 打印**命令表 + 上报表**（与代码同源）。§3 那张命令表多一列"落到哪个节点"
+（`osd` / `vpss` / `record`，即 `media.json` 的 `node`）
+—— 那是给人读的说明；**编号 / 助记符 / 合法值 / 类型 / 归属节点必须与 `--emit-md` 输出逐字一致**。
 
 **构建不依赖 python**：`CMakeLists.txt` 不调用本脚本，生成物是普通 `.cpp` 直接编。
 板端 / 交叉编译环境不需要 python3（`scripts/` 下只有这一个 `.py`，属系统自带解释器，不引第三方包）。
@@ -623,4 +667,273 @@ suffix 非法（含 '/' 或空）/ suffix 重复 / qos 不在 0..2 / retain 不�
 transport.directions 键不是正好 cmd / reply / report / evt / 方向段非法或重名
 transport.directions.<方向>.table 指向不存在的表 / 有表没被任何方向引用（死表）
 ```
+
+## 11. 附录：全部命令的发送示例（13 条逐条可粘贴，2026-12-09）
+
+> 本节是 §3 命令表的**可执行版本**：一条命令一段，粘到终端就能发。
+> 表仍然是唯一真源（`media.json` 生成），这里只把「表里的行 → 线上的字节」写死一次，
+> 免得每次手推编号 / 键名 / 值类型。改协议后**必须回来核对本节**（§10.3 三道防漂移管不到文档）。
+
+### 11.1 三条通用约定（先读这三行，后面的例子才抄得对）
+
+```bash
+# ① 下行主题只有一个：evs/v1/media/cmd（QoS 1，不 retain）
+# ② 要回执就必须带 seq >= 1；seq 缺省或 0 = 静默执行（§5.1）
+# ③ 回执主题只有一个：evs/v1/media/rpy
+mosquitto_sub -h 127.0.0.1 -t 'evs/v1/media/rpy' -v     # 另开一个终端挂回执
+```
+
+- `action` **写编号或助记符都行**（`258` ≡ `"osd.color"`），解出来内部只存编号；
+- `msg.channel` **省略 = `0xFFFF`**（该进程所有该类节点）；写具体值 = 只打那一路；
+- `value` 类型由命令决定：`bool` → `true/false`，`int` → 数字，`color` → `"#RRGGBB"`，`text` → 字符串；
+- 媒体进程共 **13 条**命令，按节点分三类（**osd 9 条 / vpss 1 条 / record 1 条** + 2 条 OSD 动作型），
+  顺序与 §3 表一致。
+
+### 11.2 osd —— `osd.enable`（`0x0101` = 257，bool）
+
+```bash
+# 关掉 ch0 的整个 OSD（selector 禁止：元素级开关走 0x0110）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":257,"seq":101,"msg":{"channel":0,"value":false}}'
+# → {"v":1,"component":"media","action":257,"seq":101,"msg":{"channel":0,"ok":true,"code":"ok","dirty":true}}
+
+# 打开（助记符写法，等价）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":"osd.enable","seq":102,"msg":{"channel":0,"value":true}}'
+
+# 所有通道一起关（省掉 channel → 0xFFFF）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":257,"seq":103,"msg":{"value":false}}'
+```
+
+`dirty=true` 说明关机时会回写 `config/osd.json`（§3.1 表）。
+
+### 11.3 osd —— `osd.color`（`0x0102` = 258，color）
+
+```bash
+# ch0 的文字改黄色；selector 缺省 = text
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":258,"seq":111,"msg":{"channel":0,"value":"#FFFF00"}}'
+# → ...{"channel":0,"ok":true,"code":"ok","dirty":true}
+```
+
+### 11.4 osd —— `osd.crosshair.enable`（`0x0103` = 259，bool）
+
+```bash
+# 开十字；selector 缺省 = crosshair（该通道全部十字元素）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":259,"seq":121,"msg":{"channel":0,"value":true}}'
+```
+
+### 11.5 osd —— `osd.crosshair.color`（`0x0104` = 260，color）
+
+```bash
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":260,"seq":131,"msg":{"channel":0,"value":"#00FF00"}}'
+```
+
+### 11.6 osd —— `osd.crosshair.size`（`0x0105` = 261，int 1…4096）
+
+```bash
+# 单侧臂长 60 → 总跨度 121 像素
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":261,"seq":141,"msg":{"channel":0,"selector":"crosshair","value":60}}'
+```
+
+### 11.7 osd —— `osd.element.enable`（`0x0110` = 272，bool，selector 必填）
+
+```bash
+# 只关 ch0 的 title 元素（元素 id 来自 config/osd.json：title / center / pip / ai）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":272,"seq":151,"msg":{"channel":0,"selector":"title","value":false}}'
+# → {"v":1,"component":"media","action":272,"seq":151,"msg":{"channel":0,"ok":true,"code":"ok","dirty":true}}
+
+# 漏 selector → 控制面就拦下（selector 策略 = required，code 是 bad_value）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":272,"seq":152,"msg":{"channel":0,"value":false}}'
+# → {"msg":{"channel":0,"ok":false,"code":"bad_value",
+#      "err":"selector: osd.element.enable 必须给元素 id 或类型名（如 \"center\" / \"crosshair\"）"}}
+
+# selector 指向不存在的元素 → 节点拒单，err 是下层原文（别自己重写）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":272,"seq":153,"msg":{"channel":0,"selector":"nope","value":false}}'
+# → {"msg":{"channel":0,"ok":false,"code":"rejected","err":"select: 没有匹配的元素（id=nope）"}}
+```
+
+### 11.8 osd —— `osd.element.color`（`0x0111` = 273，color，selector 必填）
+
+```bash
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":273,"seq":161,"msg":{"channel":0,"selector":"title","value":"#FF0000"}}'
+```
+
+### 11.9 osd —— `osd.element.size`（`0x0112` = 274，int，selector 必填）
+
+```bash
+# 只有 crosshair 认 size；打到别的元素上节点如实拒单
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":274,"seq":171,"msg":{"channel":0,"selector":"center","value":40}}'
+```
+
+### 11.10 osd —— `osd.patch`（`0x011F` = 287，text ≤4096 B，逃生口）
+
+`value` 是一段**完整的 patch JSON 字符串**（语义真源 = `OsdParams::ApplyPatch`，见
+`src/pipeline/module_osd/README.md` §5）：顶点级 `enable` / `src_slot` / `font` / `engine`，
+元素级 `elements[].select` + 要改的字段。
+
+```bash
+# 一次改两个元素（段级不动）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":287,"seq":181,"msg":{"channel":0,"value":"{\"elements\":[{\"select\":\"title\",\"enable\":false},{\"select\":\"ai\",\"color\":\"#00FFFF\"}]}"}}'
+
+# 只改引擎（blend / rga_pip）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":287,"seq":182,"msg":{"channel":0,"value":"{\"engine\":{\"blend\":\"rga\"}}"}}'
+```
+
+> 能正常发 `0x0110` / `0x0111` 就别用逃生口：`osd.patch` **绕过协议层的逐字段校验**，
+> 字段写错只有节点会拒（`bad_field` / `rejected`）。它也是唯一能改 `src_slot` / `font` 的运行期入口。
+
+### 11.11 vpss —— `zoom.ratio`（`0x0120` = 288，int 100…700，百分比）
+
+```bash
+# 3.00×
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":288,"seq":201,"msg":{"channel":0,"value":300}}'
+# → {"v":1,"component":"media","action":288,"seq":201,"msg":{"channel":0,"ok":true,"code":"ok","dirty":false}}
+#   节点日志：[vpss0] 热更: zoom ratio=3.00 … 变倍已生效（后端=rga）
+
+# 2.50×（助记符写法；value 仍是整数百分比，不是 2.5）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":"zoom.ratio","seq":202,"msg":{"channel":0,"value":250}}'
+
+# 关变倍（=1.00×）：不再产出 vpss_out，push 回退编码全幅 nv12（§3.1 第 3 条）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":288,"seq":203,"msg":{"channel":0,"value":100}}'
+```
+
+三种被拒的形态（回执能区分「控制面拦」和「节点拦」）：
+
+```bash
+# ① 超范围 → 控制面 bad_value（根本到不了节点）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":288,"seq":204,"msg":{"channel":0,"value":800}}'
+# → {"msg":{"channel":0,"ok":false,"code":"bad_value",
+#      "err":"value: zoom.ratio 必须在 100..700（当前 800）"}}
+
+# ② 没有这一路 vpss → 分发器 no_channel
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":288,"seq":205,"msg":{"channel":3,"value":200}}'
+# → {"msg":{"channel":3,"ok":false,"code":"no_channel","err":"没有 channel=3 的 vpss 节点"}}
+
+# ③ vpss.enable=false（配置项，不支持运行期改）→ 节点 rejected
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":288,"seq":206,"msg":{"channel":0,"value":200}}'
+# → {"msg":{"channel":0,"ok":false,"code":"rejected",
+#      "err":"本节点 enable=false（vpss 纯透传），变倍命令被拒；请先把 config/node.json 的 vpss.enable 设为 true（这一项不支持运行期改）"}}
+```
+
+### 11.12 record —— `record.enable`（`0x0130` = 304，bool）
+
+```bash
+# 开始录：下一个 IDR 起开新段
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":304,"seq":301,"msg":{"channel":0,"value":true}}'
+# → {"v":1,"component":"media","action":304,"seq":301,"msg":{"channel":0,"ok":true,"code":"ok","dirty":false}}
+#   日志：[rec0] 开始录像: recordings/ch0_20261208_145428.mp4 (1920x1080,h265)
+
+# 停止：先给当前段写 trailer + fsync + 原子 rename，再断开
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":"record.enable","seq":302,"msg":{"channel":0,"value":false}}'
+#   日志：[rec0] 录制已按命令停止（累计 1 段）
+```
+
+真机验收（2026-12-09，`ffprobe` 判 `hevc 1920x1080 / 13.834 s / 137843 B`）：
+
+```bash
+ffprobe -v error -show_entries stream=codec_name,width,height \
+        -show_entries format=duration,size -of default=nw=1 \
+        out/recordings/ch0_20261208_145428.mp4
+```
+
+> 这条命令最容易被误判成"功能没做"：回执 `ok` 但目录空 —— 见 §6 第 15 条与 INTERVIEW §4.67
+> （push 每帧重算 + 关闭期攒参数集，三处都对才出文件）。
+
+### 11.13 osd —— `osd.query` / `osd.save`（`0x0180` = 384 / `0x0181` = 385，动作型无值）
+
+```bash
+# 查询：回执只有 ok/dirty，参数内容进 evs_media 日志（[osd0] 当前参数: {...}）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":384,"seq":401,"msg":{"channel":0}}'
+# → {"v":1,"component":"media","action":384,"seq":401,"msg":{"channel":0,"ok":true,"code":"ok","dirty":true}}
+
+# 立刻回写 config/osd.json（等价 stop() 自动做的那一步，带原子替换）
+mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
+  -m '{"v":1,"component":"media","action":385,"seq":402,"msg":{"channel":0}}'
+# → {"...","msg":{"channel":0,"ok":true,"code":"ok","dirty":false}}   ← 回写完 dirty 归零
+```
+
+这两条 `value.type = none`（`ValueType::kNone`），**带 value 反而会被拒**。
+
+### 11.14 失败回执的 9 种 `code`（`CmdError` 全集，对号入座别自己编）
+
+| `code` | 枚举 | 谁判的 | 报文里 `err` 长什么样 | 排查方向 |
+| --- | --- | --- | --- | --- |
+| `ok` | `kOk` | 节点 | — | 看 `dirty` + 节点日志是否真落地 |
+| `bad_version` | `kBadVersion` | 协议层 | `v: 协议版本 2 != 1` | 信封 `v` 敲错 |
+| `bad_target` | `kBadTarget` | 协议层 | `component: comm 不是 media` | `component` 与编号段不一致（越权） |
+| `unknown_cmd` | `kUnknownCmd` | 协议层 | `action: 0x01A3 不是已知的媒体动作…` | 把**上报**编号当命令；或本进程没这条 |
+| `bad_value` | `kBadValue` | 协议层 | `value: zoom.ratio 必须在 100..700（当前 800）` / `selector: 272 … 必须给元素 id…` | 值类型/范围/长度不对；selector 策略 violated |
+| `no_channel` | `kNoChannel` | 分发器 | `没有 channel=3 的 vpss 节点` | channel 不存在 / 节点类型不匹配 |
+| `no_element` | `kNoElement` | （已定义，**当前无生产者**） | — | selector 命中 0 条；现在 OSD 走 `rejected` + 原文 |
+| `not_ready` | `kNotReady` | （已定义，**当前无生产者**） | — | 参数对象未装载（配置被拒 / 节点没起来） |
+| `rejected` | `kRejected` | 节点 | `select: 没有匹配的元素（id=nope）` / `本节点 enable=false（vpss 纯透传）…` | 下层拒绝：配置前提不满足或 patch 语义不对 |
+
+```json
+// 完整失败回执：头（component / action / seq）原样回带，体固定是 ReportBody
+{"v":1,"component":"media","action":288,"seq":205,
+ "msg":{"channel":3,"ok":false,"code":"no_channel","err":"没有 channel=3 的 vpss 节点","dirty":false}}
+```
+
+两条判读规则：**`code` 决定"该改谁"**（协议层 = 报文写错；分发器 = 通道/节点不存在；
+节点 = 配置前提或语义）；**`err` 永远是下层原文**，不要按关键字猜中文、也不要在中间层重写它。
+
+### 11.15 连发一串（要等回执 / 做流水线验收时用这个）
+
+```python
+#!/usr/bin/env python3
+# pip install paho-mqtt；每条都带 seq，配合 11.1 的 mosquitto_sub 看回执
+import json, paho.mqtt.client as mqtt
+
+TOPIC_CMD = "evs/v1/media/cmd"          # = kMediaTopicCmd
+_c = mqtt.Client(client_id="evs-cmd-demo")
+_c.connect("127.0.0.1", 1883)
+_c.loop_start()
+
+def send(seq, action, channel=0, value=None, selector=None):
+    msg = {"channel": channel} if channel is not None else {}
+    if selector: msg["selector"] = selector
+    if value is not None: msg["value"] = value
+    pkt = {"v": 1, "component": "media", "action": action, "seq": seq, "msg": msg}
+    _c.publish(TOPIC_CMD, json.dumps(pkt), qos=1)
+    print("→", json.dumps(pkt, ensure_ascii=False))
+
+send(11, 257, 0, False)     # osd.enable=false
+send(12, 288, 0, 300)       # zoom.ratio=3.00x
+send(15, 304, 0, True)      # record.enable=true
+send(16, 304, 0, False)     # record.enable=false
+send(17, 257, 0, True)      # osd.enable=true
+send(18, 288, 0, 100)       # zoom.ratio=1.00x（关）
+
+_c.loop_stop(); _c.disconnect()
+```
+
+### 11.16 本节**不**覆盖的东西（免得以为漏写）
+
+| 没写的 | 原因 | 看哪里 |
+| --- | --- | --- |
+| `0x02xx` 通信段 / `0x03xx` 升级段 | 目前**只有 `kNone`**（空骨架，没有任何成员） | `comm_protocol.h` / `upgrade_protocol.h`；OTA 走自己的 UDP 流程 → `src/upgrade/README.md` |
+| `report` 上行（7 条） | 不是命令，是媒体进程**发**出去的 | §4.3 表 + `MediaReportTopic()`；目前唯一有生产者的是 `0x01A6 report.detect` |
+| `BinWire`（二进制 TLV） | MQTT 只走 JSON；UDP 传输侧**还没接** | §10.5 / §10.6 |
+| 鉴权 / TLS / 重试 | 协议层不管：QoS1 只保证投递到 broker | §6 第 12 条 |
 

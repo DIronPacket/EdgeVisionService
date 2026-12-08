@@ -4,19 +4,32 @@
 // ============================================================
 // 媒体进程（图像处理）命令协议 —— 编号段 0x01xx
 //
-// 接收方：evs_media 里的 OsdNode（每通道一个实例：osd0 / osd1 …）
+// 接收方：evs_media 里**三类节点**（由 media.json 的 commands[].node 指定）：
+//   0x01xx 的 osd.*      → OsdNode   （每通道一个：osd0 / osd1 …）
+//   0x0120 的 zoom.*     → VpssNode  （每通道一个：vpss0 / vpss1 …）
+//   0x0130 的 record.*   → RecordNode（每通道一个：rec0 / rec1 …）
 // 落地方式：本文件只做「解码 + 校验 + 编译成 patch」，**不 include 任何 pipeline
 //   头文件**（comm 库不能反向依赖流水线）。媒体进程的分发器拿到 MediaCommand /
-//   patch JSON 后调 OsdNode 的 hot_* 入口，链路见 src/comm/protocol/README.md §5。
+//   patch JSON 后按 NodeTarget 调对应节点的 hot_* 入口，链路见
+//   src/comm/protocol/README.md §5。
 //
-//   命令                       → OsdNode 调用
-//   kOsdEnable                 → hot_apply_patch({"enable":true})
-//   kOsdColor                  → hot_apply_patch({"elements":[{"select":…,"color":"#RRGGBB"}]})
-//   kCrosshairEnable           → hot_set_element_enabled("crosshair", on)  ≡ 同形状 patch
-//   kCrosshairColor            → hot_set_element_color("crosshair", "#RRGGBB")
-//   kCrosshairSize             → hot_apply_patch({"elements":[{"select":…,"size":N}]})
-//   kOsdQuery                  → hot_dump()（不是 patch，见 IsPatchParam）
-//   kOsdSave                   → hot_save_now()
+//   命令                       → 节点入口
+//   kOsdEnable                 → OsdNode::hot_apply_patch({"enable":true})  ≡ hot_set_enabled
+//   kOsdColor                  → OsdNode::hot_apply_patch({"elements":[{"select":…,"color":"#RRGGBB"}]})
+//   kCrosshairEnable           → OsdNode::hot_set_element_enabled("crosshair", on)  ≡ 同形状 patch
+//   kCrosshairColor            → OsdNode::hot_set_element_color("crosshair", "#RRGGBB")
+//   kCrosshairSize             → OsdNode::hot_apply_patch({"elements":[{"select":…,"size":N}]})
+//   kZoomRatio                 → VpssNode::hot_apply_patch({"zoom":{"ratio":2.5}})
+//                                ≡ hot_set_zoom(2.5, cx, cy)（值 100…700 = 1.00×…7.00×）
+//   kRecordEnable              → RecordNode::hot_apply_patch({"enable":true}) ≡ hot_set_enabled
+//   kOsdQuery                  → OsdNode::hot_dump()（不是 patch，见 IsPatchParam）
+//   kOsdSave                   → OsdNode::hot_save_now()
+//
+// ★ 为什么变倍倍率走**百分比整数**而不是浮点：wire 上的 ValueType 只有
+//   none / bool / int / color / text 四种值（二进制 TLV 也只有对应的 5 个 tag），
+//   加浮点要给三种线格式各加一个 tag 与一份校验 —— 而倍率本来就只有两位有效
+//   小数（1.00…7.00）。所以线上传 250，patch 里再换成 2.5（唯一的换算点在本
+//   文件的 MediaParamToPatch，不在节点里）。
 //
 // ★ selector（元素寻址）的归一化规则，实现在 DecodeMediaCommand 里：
 //   · kOsdEnable            ：必须为空（元素级开关用 kOsdElementEnable）

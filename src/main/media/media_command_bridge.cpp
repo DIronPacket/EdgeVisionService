@@ -11,8 +11,10 @@
 #include "comm_manager.h"
 #include "comm_types.h"
 #include "media_protocol.h"
-#include "module_ai.h"   // P3：AiNode::drain_reports（上报源头）
+#include "module_ai.h"       // P3：AiNode::drain_reports（上报源头）
 #include "module_osd.h"
+#include "module_record.h"   // 2026-12-09：record.enable 的落点
+#include "module_vpss.h"     // 2026-12-09：zoom.ratio 的落点
 #include "pipeline_builder.h"
 
 namespace evs
@@ -67,6 +69,55 @@ long long NowEpochMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+// 按 channel + 节点类型收集（collect_osd / collect_vpss / collect_record 共用一份）。
+// 为什么用模板而不是三份循环：channel 过滤的口径（kChannelAll = 全部；否则精确匹配）
+// 只能有一份 —— 复制三遍之后，改口径时漏掉一处就是"某类命令只作用于一路"的怪 bug。
+template <typename NodeT>
+void CollectNodes(const std::vector<PipelineSet> &sets, unsigned int channel,
+                  std::vector<NodeT *> *out)
+{
+    if (out == NULL)
+        return;
+    for (size_t i = 0; i < sets.size(); ++i)
+    {
+        const PipelineSet &set = sets[i];
+        if (channel != evs::cmd::kChannelAll &&
+            static_cast<unsigned int>(set.channel) != channel)
+            continue;
+        for (size_t j = 0; j < set.nodes.size(); ++j)
+        {
+            // 按类型而不是节点名判断：命名是配置里的事，改名不该让分发失效
+            NodeT *node = dynamic_cast<NodeT *>(set.nodes[j].get());
+            if (node != NULL)
+                out->push_back(node);
+        }
+    }
+}
+
+// 把编译好的一条 patch 施到一组同类节点上（VpssNode / RecordNode 的
+// hot_apply_patch 签名一致）。返回成功数，首个失败原因写进 *first_err。
+// 为什么用模板而不是给两个节点加公共基类：两者只共享这一个方法，
+// 为此动 pipeline 的节点继承树（OsdNode / AiNode 都会跟着）代价远大于收益。
+template <typename NodeT>
+int ApplyPatchToNodes(const std::vector<NodeT *> &nodes, const std::string &patch,
+                      std::string *first_err)
+{
+    int ok_count = 0;
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        std::string node_err;
+        if (nodes[i]->hot_apply_patch(patch, &node_err))
+        {
+            ++ok_count;
+            continue;
+        }
+        if (first_err != NULL && first_err->empty())
+            *first_err = nodes[i]->get_full_name() + ": " +
+                         (node_err.empty() ? std::string("（无原因）") : node_err);
+    }
+    return ok_count;
 }
 
 } // namespace
@@ -357,14 +408,38 @@ void MediaCommandBridge::handle_one(const InboundCommand &item)
         return;
     }
 
-    // ⑤ 找目标 OSD 节点：channel 精确匹配，kChannelAll = 本进程全部
-    std::vector<OsdNode *> nodes;
-    collect_osd(mc.channel, &nodes);
-    if (nodes.empty())
+    // ④.1 这条命令落到哪一类节点？**由协议表回答**（media.json 的 commands[].node），
+    //      不在分发器里按编号段猜 —— 那是又一处"协议真源之外的知识"。
+    //      DecodeMediaCommand 已经保证 spec 非空（未知 action 在那里就被拒了）。
+    const evs::cmd::ParamSpec *spec =
+        evs::cmd::FindMediaParam(static_cast<uint16_t>(mc.param));
+    const evs::cmd::NodeTarget target = (spec != NULL) ? spec->node : evs::cmd::NodeTarget::kOsd;
+
+    // ⑤ 找目标节点：channel 精确匹配，kChannelAll = 本进程全部
+    std::vector<OsdNode *> osd_nodes;
+    std::vector<VpssNode *> vpss_nodes;
+    std::vector<RecordNode *> record_nodes;
+    size_t total = 0;
+    switch (target)
+    {
+    case evs::cmd::NodeTarget::kOsd:
+        collect_osd(mc.channel, &osd_nodes);
+        total = osd_nodes.size();
+        break;
+    case evs::cmd::NodeTarget::kVpss:
+        collect_vpss(mc.channel, &vpss_nodes);
+        total = vpss_nodes.size();
+        break;
+    case evs::cmd::NodeTarget::kRecord:
+        collect_record(mc.channel, &record_nodes);
+        total = record_nodes.size();
+        break;
+    }
+    if (total == 0)
     {
         const std::string why = "没有 channel=" +
                                 std::to_string(static_cast<unsigned int>(mc.channel)) +
-                                " 的 osd 节点";
+                                " 的 " + evs::cmd::ToString(target) + " 节点";
         std::cout << "[media/comm] 拒绝 "
                   << evs::cmd::ActionName(msg.hdr.component, msg.hdr.action) << ": " << why
                   << std::endl;
@@ -372,55 +447,83 @@ void MediaCommandBridge::handle_one(const InboundCommand &item)
         return;
     }
 
-    // ⑥ 逐节点施效（hot_* 线程安全：改参数对象，绘制线程下一帧取快照，不会读到半份配置）
+    // ⑥ 逐节点施效。三类节点的 hot_apply_patch 签名一致，OSD 额外有动作型命令
+    //    （query / save）与 dirty 概念；非 OSD 的 patch 一次编译、多处复用。
     int ok_count = 0;
     bool any_dirty = false;
     std::string first_err;
-    for (size_t i = 0; i < nodes.size(); ++i)
+
+    if (target == evs::cmd::NodeTarget::kOsd)
     {
-        OsdNode *node = nodes[i];
-        const std::string who = node->get_full_name();
-        std::string node_err;
-        bool ok = false;
-
-        if (!evs::cmd::IsPatchParam(mc.param))
+        for (size_t i = 0; i < osd_nodes.size(); ++i)
         {
-            // 动作型命令由分发器直接调，不编译成 patch（IsPatchParam 的契约）
-            if (mc.param == evs::cmd::MediaParam::kOsdQuery)
+            OsdNode *node = osd_nodes[i];
+            const std::string who = node->get_full_name();
+            std::string node_err;
+            bool ok = false;
+
+            if (!evs::cmd::IsPatchParam(mc.param))
             {
-                // ★ dump 不进回执（易超 4 KB，protocol/README.md §6 第 7 条）→ 只进日志
-                std::cout << "[media/comm] " << who << " 当前参数: " << node->hot_dump()
-                          << std::endl;
-                ok = true;
-            }
-            else if (mc.param == evs::cmd::MediaParam::kOsdSave)
-            {
-                ok = node->hot_save_now(&node_err);
-                if (!ok && node_err.empty())
-                    node_err = "hot_save_now 失败（原因见节点日志）";
+                // 动作型命令由分发器直接调，不编译成 patch（IsPatchParam 的契约）
+                if (mc.param == evs::cmd::MediaParam::kOsdQuery)
+                {
+                    // ★ dump 不进回执（易超 4 KB，protocol/README.md §6 第 7 条）→ 只进日志
+                    std::cout << "[media/comm] " << who << " 当前参数: " << node->hot_dump()
+                              << std::endl;
+                    ok = true;
+                }
+                else if (mc.param == evs::cmd::MediaParam::kOsdSave)
+                {
+                    ok = node->hot_save_now(&node_err);
+                    if (!ok && node_err.empty())
+                        node_err = "hot_save_now 失败（原因见节点日志）";
+                }
+                else
+                {
+                    node_err = "该动作型命令尚未接分发器";
+                }
             }
             else
             {
-                node_err = "该动作型命令尚未接分发器";
+                std::string patch;
+                evs::cmd::CmdError pcode = evs::cmd::CmdError::kOk;
+                if (!evs::cmd::MediaParamToPatch(mc, &patch, &pcode, &node_err))
+                    ok = false; // node_err 已带原因
+                else
+                    ok = node->hot_apply_patch(patch, &node_err);
             }
+
+            if (ok)
+                ++ok_count;
+            else if (first_err.empty())
+                first_err =
+                    who + ": " + (node_err.empty() ? std::string("（无原因）") : node_err);
+
+            if (node->hot_dirty())
+                any_dirty = true;
         }
+    }
+    else
+    {
+        // vpss / record：只有 "编译 patch → hot_apply_patch" 一条路。
+        // patch 只编译一次（与节点个数无关），节点侧失败原因原样回带。
+        std::string patch;
+        evs::cmd::CmdError pcode = evs::cmd::CmdError::kOk;
+        std::string perr;
+        if (!evs::cmd::MediaParamToPatch(mc, &patch, &pcode, &perr))
+        {
+            std::cout << "[media/comm] 拒绝 "
+                      << evs::cmd::ActionName(msg.hdr.component, msg.hdr.action) << ": "
+                      << perr << std::endl;
+            send_result(mc.channel, pcode, perr, false);
+            return;
+        }
+
+        // 两类节点用同一个模板函数施效（写法一致，避免"复制一份循环漏改一处"）
+        if (target == evs::cmd::NodeTarget::kVpss)
+            ok_count = ApplyPatchToNodes(vpss_nodes, patch, &first_err);
         else
-        {
-            std::string patch;
-            evs::cmd::CmdError pcode = evs::cmd::CmdError::kOk;
-            if (!evs::cmd::MediaParamToPatch(mc, &patch, &pcode, &node_err))
-                ok = false; // node_err 已带原因
-            else
-                ok = node->hot_apply_patch(patch, &node_err);
-        }
-
-        if (ok)
-            ++ok_count;
-        else if (first_err.empty())
-            first_err = who + ": " + (node_err.empty() ? std::string("（无原因）") : node_err);
-
-        if (node->hot_dirty())
-            any_dirty = true;
+            ok_count = ApplyPatchToNodes(record_nodes, patch, &first_err);
     }
 
     evs::cmd::CmdError code_out = evs::cmd::CmdError::kOk;
@@ -430,9 +533,9 @@ void MediaCommandBridge::handle_one(const InboundCommand &item)
         code_out = evs::cmd::CmdError::kRejected; // 全部失败：原因来自下层原文
         err_out = first_err;
     }
-    else if (ok_count < static_cast<int>(nodes.size()))
+    else if (ok_count < static_cast<int>(total))
     {
-        err_out = std::to_string(ok_count) + "/" + std::to_string(nodes.size()) +
+        err_out = std::to_string(ok_count) + "/" + std::to_string(total) +
                   " 个节点成功；首个失败 " + first_err;
     }
 
@@ -441,7 +544,8 @@ void MediaCommandBridge::handle_one(const InboundCommand &item)
               << (mc.channel == evs::cmd::kChannelAll
                       ? std::string("all")
                       : std::to_string(static_cast<unsigned int>(mc.channel)))
-              << " → " << ok_count << "/" << nodes.size() << " 个 osd 节点，"
+              << " → " << ok_count << "/" << total << " 个 "
+              << evs::cmd::ToString(target) << " 节点，"
               << evs::cmd::ToString(code_out) << std::endl;
 
     send_result(mc.channel, code_out, err_out, any_dirty);
@@ -450,22 +554,21 @@ void MediaCommandBridge::handle_one(const InboundCommand &item)
 // ---------- 按 channel 收集 OSD 节点 ----------
 void MediaCommandBridge::collect_osd(unsigned int channel, std::vector<OsdNode *> *out) const
 {
-    if (out == NULL)
-        return;
-    for (size_t i = 0; i < sets_.size(); ++i)
-    {
-        const PipelineSet &set = sets_[i];
-        if (channel != evs::cmd::kChannelAll &&
-            static_cast<unsigned int>(set.channel) != channel)
-            continue;
-        for (size_t j = 0; j < set.nodes.size(); ++j)
-        {
-            // 按类型而不是节点名判断：命名是配置里的事，改名不该让分发失效
-            OsdNode *osd = dynamic_cast<OsdNode *>(set.nodes[j].get());
-            if (osd != NULL)
-                out->push_back(osd);
-        }
-    }
+    CollectNodes(sets_, channel, out);
+}
+
+// ---------- 按 channel 收集 vpss 节点（zoom.ratio 的落点）----------
+void MediaCommandBridge::collect_vpss(unsigned int channel,
+                                      std::vector<VpssNode *> *out) const
+{
+    CollectNodes(sets_, channel, out);
+}
+
+// ---------- 按 channel 收集 record 节点（record.enable 的落点）----------
+void MediaCommandBridge::collect_record(unsigned int channel,
+                                        std::vector<RecordNode *> *out) const
+{
+    CollectNodes(sets_, channel, out);
 }
 
 // ---------- 按类型收集 AI 节点（P3：上报源头）----------

@@ -59,11 +59,21 @@
     "  消息体本身从不标注方向，因为同一条命令既走 cmd（请求）又出现在 reply（结果回带），",
     "  标在消息上根本无法表达（每条命令标两遍就自相矛盾）。",
     "  ★ 生成期强制：三张表都必须至少被一个方向引用（否则是死表 → 报错）；",
-    "    方向键必须正好是 cmd / reply / report 三个，段名互不相同。"
+    "    方向键必须正好是 cmd / reply / report 三个，段名互不相同。",
+    "",
+    "commands[].node 是什么（2026-12-09 加）：命令落到**哪一类节点**（osd / vpss / record）。",
+    "  它是分发器（src/main/media/media_command_bridge.cpp）选 collect_* 与 hot_* 入口的唯一依据：",
+    "  协议表里没有它，分发器就只能假设『所有命令都是 OSD』—— 加变倍/录像命令后这个假设必错；",
+    "  或者按编号段（0x0120 → vpss）去猜，那是又一处**协议真源之外**的知识。",
+    "  生成期白名单 = gen_protocol.py 的 NODE_TARGETS（加新节点必须三处同改：该常量、",
+    "  protocol_spec.h 的 NodeTarget、分发器的 collect_*）—— 有意保留的人工确认。",
+    "  注意它与信封头 component 不是一回事：component 回答『哪个进程』（media/comm/upgrade），",
+    "  node 回答『进程内哪个节点』；前者上 wire，后者不上 wire（设备内部实现细节）。"
   ],
   "commands": [
     {
       "id": "0x0101",
+      "node": "osd",
       "cxx": "kOsdEnable",
       "name": "osd.enable",
       "value": { "type": "bool" },
@@ -75,6 +85,7 @@
     },
     {
       "id": "0x0102",
+      "node": "osd",
       "cxx": "kOsdColor",
       "name": "osd.color",
       "value": { "type": "color" },
@@ -86,6 +97,7 @@
     },
     {
       "id": "0x0103",
+      "node": "osd",
       "cxx": "kCrosshairEnable",
       "name": "osd.crosshair.enable",
       "value": { "type": "bool" },
@@ -97,6 +109,7 @@
     },
     {
       "id": "0x0104",
+      "node": "osd",
       "cxx": "kCrosshairColor",
       "name": "osd.crosshair.color",
       "value": { "type": "color" },
@@ -108,6 +121,7 @@
     },
     {
       "id": "0x0105",
+      "node": "osd",
       "cxx": "kCrosshairSize",
       "name": "osd.crosshair.size",
       "value": { "type": "int", "min": 1, "max": 4096 },
@@ -119,6 +133,7 @@
     },
     {
       "id": "0x0110",
+      "node": "osd",
       "cxx": "kOsdElementEnable",
       "name": "osd.element.enable",
       "value": { "type": "bool" },
@@ -130,6 +145,7 @@
     },
     {
       "id": "0x0111",
+      "node": "osd",
       "cxx": "kOsdElementColor",
       "name": "osd.element.color",
       "value": { "type": "color" },
@@ -141,6 +157,7 @@
     },
     {
       "id": "0x0112",
+      "node": "osd",
       "cxx": "kOsdElementSize",
       "name": "osd.element.size",
       "value": { "type": "int", "min": 1, "max": 4096 },
@@ -152,6 +169,7 @@
     },
     {
       "id": "0x011F",
+      "node": "osd",
       "cxx": "kOsdPatch",
       "name": "osd.patch",
       "value": { "type": "text", "max_len": 4096 },
@@ -162,7 +180,32 @@
       "note": "逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）"
     },
     {
+      "id": "0x0120",
+      "node": "vpss",
+      "cxx": "kZoomRatio",
+      "name": "zoom.ratio",
+      "value": { "type": "int", "min": 100, "max": 700 },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "zoom", "field": "ratio" },
+      "action": false,
+      "since": 1,
+      "note": "电子变倍倍数，**百分比整数**：100 = 1.00×（关），250 = 2.50×，上限 700 = 7.00×（8× 被 RGA 驱动拒单）；落到 VpssNode::hot_set_zoom，运行期生效、不落盘"
+    },
+    {
+      "id": "0x0130",
+      "node": "record",
+      "cxx": "kRecordEnable",
+      "name": "record.enable",
+      "value": { "type": "bool" },
+      "selector": { "mode": "forbidden" },
+      "patch": { "shape": "top_enable" },
+      "action": false,
+      "since": 1,
+      "note": "录像开关：true = 开始录（下个 IDR 起开新段），false = 收口当前段后停；落到 RecordNode::hot_set_enabled，运行期生效、不落盘"
+    },
+    {
       "id": "0x0180",
+      "node": "osd",
       "cxx": "kOsdQuery",
       "name": "osd.query",
       "value": { "type": "none" },
@@ -174,6 +217,7 @@
     },
     {
       "id": "0x0181",
+      "node": "osd",
       "cxx": "kOsdSave",
       "name": "osd.save",
       "value": { "type": "none" },

@@ -16,7 +16,7 @@
     "app / stream        流路径：rtsp://<ip>:<port>/<app>/<stream>，播放地址由此决定。",
     "fps                 编码帧率。",
     "bitrate_kbps        编码目标码率，单位 kbps（MPP 硬编实际输出，不是 ZLM 的声明值）。",
-    "gop                 【预留】关键帧间隔，当前 EncoderInterface 未暴露该参数，配置了也不会生效。",
+    "gop                 【已接线】关键帧(IDR)间隔，单位帧；<=0 用 fps 兜底(1 秒一个 I 帧)。",
     "enable              false 时只跑采集与流水线，不启动推流（方便只调采集）。",
     "",
     "print               流水线终点打印节点（vi -> rtsp -> print）的配置段。",

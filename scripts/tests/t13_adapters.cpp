@@ -125,7 +125,7 @@ int main()
   const int H = 480;
 
   // ---- ② 打开编码器：失败 = 空后端 / 没有 VPU → 脚本按 SKIP 处理 ----
-  if (!enc->open(W, H, VIDEO_CodingH264, 30, 2048))
+  if (!enc->open(W, H, VIDEO_CodingH264, 30, 2048, 30))
   {
     std::printf("[SKIP] 5. 编码器 open 失败 —— 本平台没有硬件编码器（空后端），跳过回环\n");
     return 1;

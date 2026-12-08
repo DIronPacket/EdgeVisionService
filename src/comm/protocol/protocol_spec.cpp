@@ -81,8 +81,48 @@ const char *ToString(PatchShape s)
     return "element";
   case PatchShape::kRaw:
     return "raw";
+  case PatchShape::kZoom:
+    return "zoom";
   }
   return "unknown";
+}
+
+// 命令落到哪一类节点（2026-12-09）。值只在日志 / --emit-md / 测试里出现，
+// **不上 wire**：wire 上只有 action 编号，节点归属是设备内部的实现细节。
+const char *ToString(NodeTarget t)
+{
+  switch (t)
+  {
+  case NodeTarget::kOsd:
+    return "osd";
+  case NodeTarget::kVpss:
+    return "vpss";
+  case NodeTarget::kRecord:
+    return "record";
+  }
+  return "unknown";
+}
+
+bool ParseNodeTarget(const char *text, NodeTarget *out)
+{
+  if (text == NULL || out == NULL)
+    return false;
+  if (IEquals(text, "osd"))
+  {
+    *out = NodeTarget::kOsd;
+    return true;
+  }
+  if (IEquals(text, "vpss"))
+  {
+    *out = NodeTarget::kVpss;
+    return true;
+  }
+  if (IEquals(text, "record"))
+  {
+    *out = NodeTarget::kRecord;
+    return true;
+  }
+  return false;
 }
 
 const ParamSpec *FindSpec(const ParamSpec *table, size_t count, uint16_t cmd)

@@ -13,6 +13,11 @@
 extern "C"
 {
 #include <libswscale/swscale.h>
+// MJPG 源（2026-12-08）：相机输出 JPEG 压缩帧，用 libavcodec 软解成 NV12。
+// 为什么不是 MPP 硬解：本机 MPP 的 jpeg 解码器没起来（探针跑 mpp_init(MJPEG) 成功
+// 但 decode_get_frame 永远拿不到帧，日志 `mpp_platform: client 12 driver is not ready!`），
+// 而软解实测 1080p 299 fps（纯解码）/ 116 fps（含转 NV12），30 fps 只需 ~10% 单核。
+#include <libavcodec/avcodec.h>
 }
 
 V4l2Capture::V4l2Capture() = default;
@@ -35,10 +40,22 @@ bool V4l2Capture::parse_src_param(const std::string &src, std::string &dev_path,
     h = std::stoi(segs[2]);
     fps = std::stoi(segs[4]);
 
+    m_src_mjpeg = false;
     if (segs[3] == "NV12")
         fmt = PixelFormat::FMT_NV12;
     else if (segs[3] == "YUV420P")
         fmt = PixelFormat::FMT_YUV420P;
+    else if (segs[3] == "MJPG" || segs[3] == "MJPEG")
+    {
+        // 相机的第三种像素格式：输出 JPEG 压缩帧（UVC 的 MJPG）。
+        // 为什么需要它：USB2 带不动 1080p 的 YUYV（1920*1080*2B*30 ≈ 124 MB/s），
+        // 该相机 YUYV 1080p 只给 5 fps，而 MJPG 1080p 能给 30 fps —— 想要真 1080p30
+        // 只能走这条；否则 640x480 采集 + RGA 放大 3 倍（横向 3×、纵向 2.25×，
+        // 画幅比例还会变），运动时整幅糊成一片，看着就是「残影」。
+        // 解出来的像素布局仍是 NV12，所以 fmt 记 NV12。
+        fmt = PixelFormat::FMT_NV12;
+        m_src_mjpeg = true;
+    }
     else
         return false;
 
@@ -69,6 +86,7 @@ bool V4l2Capture::open(const std::string &src)
         std::cerr << "parse src failed: " << src << std::endl;
         return false;
     }
+    m_dup_dropped = 0; // 重复帧计数按会话统计（每次 open 重新计数）
 
     m_fd = ::open(dev_path.c_str(), O_RDWR | O_NONBLOCK, 0);
     if (m_fd < 0)
@@ -77,19 +95,45 @@ bool V4l2Capture::open(const std::string &src)
         return false;
     }
 
-    // 1. 设置格式 (强制 YUYV)
+    // 1. 设置格式
+    //    · 默认强制 YUYV（历史行为，未压缩帧 + RGA 零拷贝转 NV12）
+    //    · src 第 4 段写 MJPG 时改请求 V4L2_PIX_FMT_MJPEG（压缩帧，见 parse_src_param）
     struct v4l2_format fmt;
     memset(&fmt, 0, sizeof(fmt));
     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     fmt.fmt.pix.width = m_src_width;
     fmt.fmt.pix.height = m_src_height;
-    fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+    const unsigned int want_fourcc = m_src_mjpeg ? V4L2_PIX_FMT_MJPEG : V4L2_PIX_FMT_YUYV;
+    fmt.fmt.pix.pixelformat = want_fourcc;
     fmt.fmt.pix.field = V4L2_FIELD_ANY;
 
     if (ioctl(m_fd, VIDIOC_S_FMT, &fmt) < 0)
     {
-        perror("VIDIOC_S_FMT YUYV failed");
+        perror(m_src_mjpeg ? "VIDIOC_S_FMT MJPEG failed" : "VIDIOC_S_FMT YUYV failed");
         return false;
+    }
+
+    // 回读校验：驱动**可以静默**把请求改成它支持的格式/尺寸（README §4 第 4 条的老薄弱点）。
+    // 这里必须判死，否则会出现「配置写了 MJPG 1080p，实际给的是 YUYV 640x480」这种
+    // 最难查的静默降级 —— 画面糊，但所有日志都"成功"。
+    if (fmt.fmt.pix.pixelformat != want_fourcc)
+    {
+        fprintf(stderr,
+                "[V4l2Capture] 驱动拒绝了请求的像素格式 %c%c%c%c，实际给的是 %c%c%c%c"
+                "（该设备不支持这种格式；查 v4l2-ctl --list-formats-ext）\n",
+                (want_fourcc) & 0xff, (want_fourcc >> 8) & 0xff, (want_fourcc >> 16) & 0xff,
+                (want_fourcc >> 24) & 0xff, fmt.fmt.pix.pixelformat & 0xff,
+                (fmt.fmt.pix.pixelformat >> 8) & 0xff, (fmt.fmt.pix.pixelformat >> 16) & 0xff,
+                (fmt.fmt.pix.pixelformat >> 24) & 0xff);
+        return false;
+    }
+    // 尺寸同样以驱动给的为准（sws / RGA / 解码都按真实尺寸建）
+    if (fmt.fmt.pix.width != (unsigned)m_src_width || fmt.fmt.pix.height != (unsigned)m_src_height)
+    {
+        printf("[V4l2Capture] 驱动把采集尺寸改成 %ux%u（请求 %dx%d）\n",
+               fmt.fmt.pix.width, fmt.fmt.pix.height, m_src_width, m_src_height);
+        m_src_width = fmt.fmt.pix.width;
+        m_src_height = fmt.fmt.pix.height;
     }
 
     struct v4l2_streamparm parm;
@@ -158,8 +202,27 @@ bool V4l2Capture::open(const std::string &src)
         return false;
     }
 
-    // 4. 挑「YUYV→NV12 + 缩放」的后端：硬件 2D（RGA）优先，不可用/导出失败退 sws_scale
-    SelectConvertBackend();
+    // 4. 转换 / 解码后端
+    //    · YUYV 源：硬件 2D（RGA）零拷贝优先，不可用/导出失败退 sws_scale
+    //    · MJPG 源：libavcodec 软解 → sws 到目标尺寸。这条路径**不用 RGA**：解码
+    //      输出在 CPU 内存里（没有 dma-buf），RGA 只认 fd；而且 MJPG 采集本身
+    //      就是「源尺寸 == 目标尺寸」，没有缩放需求。
+    if (m_src_mjpeg)
+    {
+        if (!EnsureMjpegDecoder())
+        {
+            fprintf(stderr, "[V4l2Capture] MJPG 软解初始化失败，本链路放弃（不静默回落 YUYV）\n");
+            close();
+            return false;
+        }
+        printf("[V4l2Capture] MJPG %dx%d → NV12 %dx%d 解码后端: avcodec(mjpeg)%s\n",
+               m_src_width, m_src_height, m_dst_width, m_dst_height,
+               (m_src_width == m_dst_width && m_src_height == m_dst_height) ? "（不缩放）" : "+sws 缩放");
+    }
+    else
+    {
+        SelectConvertBackend();
+    }
     m_opened = true;
     return true;
 }
@@ -233,6 +296,245 @@ void V4l2Capture::SelectConvertBackend()
 }
 
 // ==========================================
+// MJPG 源（2026-12-08）：libavcodec 软解 + 重复帧去重
+//
+// 为什么加这条路径：该相机（UVC「1080P USB Camera」）的格式表里
+//   YUYV 1920x1080 → 5 fps（USB2 带宽不够：1920*1080*2B*30 ≈ 124 MB/s）
+//   MJPG 1920x1080 → 30 fps（压缩后 ~4.5 MB/s）
+// 而采集层原来把 S_FMT 写死成 YUYV，于是「1080p」一直是 640x480 经 RGA 放大来的：
+// 横向 3×、纵向 2.25×（4:3 → 16:9 连画幅比例都变了），运动画面必然糊成一片。
+// 硬解不可用（本机 MPP 的 jpeg 解码器没起来，探针见 TESTLOG 2026-12-08），
+// 软解实测 1080p 299 fps / 含转 NV12 116 fps —— 30 fps 只要 ~10% 单核。
+// ==========================================
+namespace
+{
+// JPEG（full range，0..255）→ TV/limited range（16..235）的 Y 查找表。
+// MJPEG 从相机解出来通常是 AVCOL_RANGE_JPEG（full range），而 MPP 编码器默认按
+// limited range 打 VUI —— 不转换的话播放端黑位/白位会压，对比度不对。
+struct YFullToLimited
+{
+    unsigned char v[256];
+    YFullToLimited()
+    {
+        for (int i = 0; i < 256; ++i)
+        {
+            int t = ((i * 219 + 127) / 255) + 16;
+            v[i] = static_cast<unsigned char>(t < 16 ? 16 : (t > 235 ? 235 : t));
+        }
+    }
+};
+const YFullToLimited kYFullToLimited;
+} // namespace
+
+bool V4l2Capture::ConvertYuv420ToNv12(const AVFrame *src, FrameBuffer *dst)
+{
+    if (!src || !dst)
+        return false;
+    const int w = m_dst_width;
+    const int h = m_dst_height;
+    const int dy_ls = dst->stride[0];
+    const int duv_ls = dst->stride[1];
+    if (!dst->data[0] || !dst->data[1] || !src->data[0] || !src->data[1] || !src->data[2])
+        return false;
+    if (dy_ls < w || duv_ls < w || src->linesize[0] < w || src->linesize[1] < w / 2)
+        return false;
+
+    const bool full_range = (src->color_range == AVCOL_RANGE_JPEG);
+    // Y 平面：full range 时逐像素查表（JPEG → TV range），否则等价 memcpy
+    for (int r = 0; r < h; ++r)
+    {
+        const uint8_t *s = src->data[0] + static_cast<size_t>(r) * src->linesize[0];
+        uint8_t *d = dst->data[0] + static_cast<size_t>(r) * dy_ls;
+        if (full_range)
+        {
+            const unsigned char *lut = kYFullToLimited.v;
+            for (int c = 0; c < w; ++c)
+                d[c] = lut[s[c]];
+        }
+        else
+        {
+            std::memcpy(d, s, static_cast<size_t>(w));
+        }
+    }
+    // UV：平面 → 交织（NV12 的 UV 平面每行 W 字节，U/V 交替）
+    for (int r = 0; r < h / 2; ++r)
+    {
+        const uint8_t *u = src->data[1] + static_cast<size_t>(r) * src->linesize[1];
+        const uint8_t *v = src->data[2] + static_cast<size_t>(r) * src->linesize[2];
+        uint8_t *d = dst->data[1] + static_cast<size_t>(r) * duv_ls;
+        for (int c = 0; c < w / 2; ++c)
+        {
+            d[2 * c] = u[c];
+            d[2 * c + 1] = v[c];
+        }
+    }
+    return true;
+}
+
+bool V4l2Capture::EnsureMjpegDecoder()
+{
+    if (m_jdec)
+        return true;
+
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
+    if (!codec)
+    {
+        fprintf(stderr, "[V4l2Capture] 找不到 MJPEG 解码器（libavcodec 编裁剪版？）\n");
+        return false;
+    }
+    m_jdec = avcodec_alloc_context3(codec);
+    if (!m_jdec)
+    {
+        fprintf(stderr, "[V4l2Capture] avcodec_alloc_context3 失败\n");
+        return false;
+    }
+    // 解码线程数：**不设 0（自动 = 核数）**。8 核全开时单帧确实更快，但会和
+    // 编码/OSD 抢核，实时链路上得不偿失；2 线程在 1080p30 下余量足够。
+    m_jdec->thread_count = 2;
+
+    const int ret = avcodec_open2(m_jdec, codec, nullptr);
+    if (ret < 0)
+    {
+        fprintf(stderr, "[V4l2Capture] avcodec_open2(mjpeg) 失败: %d\n", ret);
+        FreeMjpegDecoder();
+        return false;
+    }
+    m_jframe = av_frame_alloc();
+    m_jpkt = av_packet_alloc();
+    if (!m_jframe || !m_jpkt)
+    {
+        fprintf(stderr, "[V4l2Capture] av_frame_alloc/av_packet_alloc 失败\n");
+        FreeMjpegDecoder();
+        return false;
+    }
+    return true;
+}
+
+void V4l2Capture::FreeMjpegDecoder()
+{
+    if (m_sws_jpeg)
+    {
+        sws_freeContext(m_sws_jpeg);
+        m_sws_jpeg = nullptr;
+    }
+    m_sws_jpeg_src_fmt = -1;
+    m_sws_jpeg_src_w = 0;
+    m_sws_jpeg_src_h = 0;
+    if (m_jframe)
+        av_frame_free(&m_jframe);
+    if (m_jpkt)
+        av_packet_free(&m_jpkt);
+    if (m_jdec)
+        avcodec_free_context(&m_jdec);
+    m_last_jpeg.clear();
+}
+
+bool V4l2Capture::EnsureSwsJpeg(int src_fmt, int src_w, int src_h)
+{
+    if (m_sws_jpeg && m_sws_jpeg_src_fmt == src_fmt && m_sws_jpeg_src_w == src_w &&
+        m_sws_jpeg_src_h == src_h)
+        return true;
+
+    if (m_sws_jpeg)
+    {
+        sws_freeContext(m_sws_jpeg);
+        m_sws_jpeg = nullptr;
+    }
+    // 源格式由解码器给（MJPEG 通常是 YUVJ420P = 全范围 JPEG YUV），sws 会连
+    // 色彩范围一起转成目标 NV12 的 limited range；不要手写死 yuv420p。
+    m_sws_jpeg = sws_getContext(src_w, src_h, (AVPixelFormat)src_fmt, m_dst_width,
+                                m_dst_height, AV_PIX_FMT_NV12, SWS_BILINEAR, nullptr,
+                                nullptr, nullptr);
+    if (!m_sws_jpeg)
+    {
+        fprintf(stderr, "[V4l2Capture] sws_getContext 失败（MJPG %dx%d fmt=%d → NV12 %dx%d）\n",
+                src_w, src_h, src_fmt, m_dst_width, m_dst_height);
+        return false;
+    }
+    m_sws_jpeg_src_fmt = src_fmt;
+    m_sws_jpeg_src_w = src_w;
+    m_sws_jpeg_src_h = src_h;
+    return true;
+}
+
+bool V4l2Capture::DecodeMjpegFrame(const uint8_t *jpeg, size_t len, FrameBuffer *frame)
+{
+    if (!m_jdec || !m_jframe || !m_jpkt || !jpeg || len == 0 || !frame)
+        return false;
+
+    av_packet_unref(m_jpkt);
+    if (av_new_packet(m_jpkt, static_cast<int>(len)) < 0)
+    {
+        fprintf(stderr, "[V4l2Capture] av_new_packet(%zu) 失败\n", len);
+        return false;
+    }
+    std::memcpy(m_jpkt->data, jpeg, len);
+
+    int ret = avcodec_send_packet(m_jdec, m_jpkt);
+    if (ret < 0)
+    {
+        fprintf(stderr, "[V4l2Capture] avcodec_send_packet(mjpeg) 失败: %d\n", ret);
+        return false;
+    }
+    ret = avcodec_receive_frame(m_jdec, m_jframe);
+    if (ret == AVERROR(EAGAIN))
+        return false; // 需要更多数据才出帧；MJPEG 一包一帧，正常不会走到这里
+    if (ret < 0)
+    {
+        fprintf(stderr, "[V4l2Capture] avcodec_receive_frame(mjpeg) 失败: %d\n", ret);
+        return false;
+    }
+
+    // 目标视图按本链路输出分辨率重绑（与 YUYV 路径同一处约定：P0-14 的老坑，
+    // 池块是跨链路共享的「裸内存 + 视图」，视图必须按真实写入布局重算）
+    if (!frame->BindMemory(frame->data[0], m_dst_width, m_dst_height, PixelFormat::FMT_NV12))
+    {
+        fprintf(stderr, "[V4l2Capture] BindMemory failed (%dx%d), drop frame\n", m_dst_width,
+                m_dst_height);
+        return false;
+    }
+    // 快路径：MJPEG 解码输出就是平面 YUV420，且源尺寸 == 目标尺寸（本链路的常态：
+    // 相机 1080p、推流也是 1080p）→ 手写 LUT + UV 交织，2.35 ms/帧；
+    // 需要缩放或其它像素格式时才走 sws（本机 libswscale 无 NEON，1080p 要 14 ms）。
+    const bool planar420 = (m_jframe->format == AV_PIX_FMT_YUVJ420P ||
+                            m_jframe->format == AV_PIX_FMT_YUV420P);
+    if (planar420 && m_jframe->width == m_dst_width && m_jframe->height == m_dst_height)
+    {
+        if (!ConvertYuv420ToNv12(m_jframe, frame))
+        {
+            fprintf(stderr, "[V4l2Capture] YUV420→NV12 手写转换失败（%dx%d）\n", m_dst_width,
+                    m_dst_height);
+            return false;
+        }
+    }
+    else
+    {
+        if (!EnsureSwsJpeg(m_jframe->format, m_jframe->width, m_jframe->height))
+            return false;
+
+        uint8_t *dst_data[4] = {frame->data[0], frame->data[1], nullptr, nullptr};
+        int dst_linesize[4] = {frame->stride[0], frame->stride[1], 0, 0};
+        const int out_h = sws_scale(m_sws_jpeg, m_jframe->data, m_jframe->linesize, 0,
+                                    m_jframe->height, dst_data, dst_linesize);
+        if (out_h != m_dst_height)
+        {
+            fprintf(stderr, "[V4l2Capture] MJPG sws_scale 输出行数异常 %d（期望 %d）\n", out_h,
+                    m_dst_height);
+            return false;
+        }
+    }
+
+    frame->width = m_dst_width;
+    frame->height = m_dst_height;
+    frame->fmt = m_fmt;
+    frame->data_size = static_cast<size_t>(m_dst_width) * m_dst_height * 3 / 2;
+    frame->timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+    return true;
+}
+
+// ==========================================
 // 【核心】同步读取一帧
 // ==========================================
 bool V4l2Capture::read_frame(FrameBuffer *frame)
@@ -262,6 +564,42 @@ bool V4l2Capture::read_frame(FrameBuffer *frame)
     // printf(" -- 1 [ioctl Cost] %.2f ms\n", cost_ms);
     // 2. 此时拿到了图像数据，在 m_buffers[buf.index].start 里
     uint8_t *yuyv_data = (uint8_t *)m_buffers[buf.index].start;
+
+    // ---- MJPG 源：压缩帧，先判重复再软解（见 README §3.1 / §5 第 7 条）----
+    if (m_src_mjpeg)
+    {
+        const uint8_t *payload = yuyv_data;
+        const size_t max_len = m_buffers[buf.index].length;
+        // MJPEG 的 buf.length 是这块缓冲的上限，真实帧长在 bytesused 里
+        const size_t plen = (buf.bytesused > 0 && buf.bytesused <= max_len) ? buf.bytesused
+                                                                           : max_len;
+        // 重复帧判定：UVC 在弱光下拿不到标称帧率时会**重复上一帧凑数**
+        // （本机实测 640x480@30 与 1920x1080@30 都是每 ~7 帧重复 1 帧 ≈ 16%，
+        //  TESTLOG 2026-12-08）。重复帧对运动画面没有任何新信息，原样编码出去就是
+        // 「画面卡住一帧」，观感正是**残影/拖影**。压缩帧逐字节相同 → memcmp 就够
+        // （152 KB ≈ 15 µs），不必解码后再比。
+        const bool same = (plen > 0 && plen == m_last_jpeg.size() &&
+                           std::memcmp(m_last_jpeg.data(), payload, plen) == 0);
+        if (!same && plen > 0)
+            m_last_jpeg.assign(payload, payload + plen);
+
+        // 先还驱动再解码：解码 3~8 ms，早点把这块缓冲还给设备，少一次抖动
+        if (ioctl(m_fd, VIDIOC_QBUF, &buf) < 0)
+        {
+            perror("VIDIOC_QBUF failed");
+            return false;
+        }
+        if (same)
+        {
+            ++m_dup_dropped;
+            if ((m_dup_dropped % 60) == 1)
+                printf("[V4l2Capture] 已丢弃重复帧 %llu 个（相机弱光下用重复帧凑帧率，"
+                       "属正常现象；见 README §5 第 7 条）\n",
+                       (unsigned long long)m_dup_dropped);
+            return false;
+        }
+        return DecodeMjpegFrame(m_last_jpeg.data(), m_last_jpeg.size(), frame);
+    }
 
     // ==========================================
     // 【P0-14】写入前按本链路分辨率重绑视图
@@ -370,6 +708,10 @@ void V4l2Capture::close()
         sws_freeContext(m_sws_ctx);
         m_sws_ctx = nullptr;
     }
+
+    // MJPG 软解链路（解码上下文 / sws_jpeg / 复用帧包）一起还，顺序无关但必须先于 fd，
+    // 因为解码上下文里可能还引用着上一帧的缓冲。
+    FreeMjpegDecoder();
 
     // 硬件 2D 实例与它读的 dma-buf fd 都是本对象的资源：先拆 RGA 再关 fd，
     // 顺序反过来在"驱动还持有引用"时更容易掩盖泄漏（关掉 fd 后 RGA 侧不会报错）。

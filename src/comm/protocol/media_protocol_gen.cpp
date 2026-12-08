@@ -1,6 +1,6 @@
 // ============================================================
 // 本文件由脚本生成，**不要手改**
-//   源文件：src/comm/protocol/media.json（sha256 0f26d20ee0c2edc3…）
+//   源文件：src/comm/protocol/media.json（sha256 28db772f26ec1631…）
 // ============================================================
 
 #include "media_protocol_gen.h"
@@ -13,28 +13,32 @@ namespace cmd {
 
 // 字段顺序必须与 protocol_spec.h 的 ParamSpec **完全一致**（POD 静态初始化）
 const ParamSpec kMediaSpecs[] = {
-  // osd.enable：整节点开关；不接受 selector（元素级开关用 osd.element.enable）
-  {0x0101, "osd.enable", "kOsdEnable", ValueType::kBool, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kTopEnable, NULL, false, "整节点开关；不接受 selector（元素级开关用 osd.element.enable）"},
-  // osd.color：OSD 文字颜色；selector 缺省 = text（十字有专属命令）
-  {0x0102, "osd.color", "kOsdColor", ValueType::kColor, SelPolicy::kDefault, "text", 0, 0, 0, PatchShape::kElement, "color", false, "OSD 文字颜色；selector 缺省 = text（十字有专属命令）"},
-  // osd.crosshair.enable：十字光标开关；selector 缺省 = crosshair（该通道全部十字）
-  {0x0103, "osd.crosshair.enable", "kCrosshairEnable", ValueType::kBool, SelPolicy::kDefault, "crosshair", 0, 0, 0, PatchShape::kElement, "enable", false, "十字光标开关；selector 缺省 = crosshair（该通道全部十字）"},
-  // osd.crosshair.color：十字光标颜色；selector 缺省 = crosshair
-  {0x0104, "osd.crosshair.color", "kCrosshairColor", ValueType::kColor, SelPolicy::kDefault, "crosshair", 0, 0, 0, PatchShape::kElement, "color", false, "十字光标颜色；selector 缺省 = crosshair"},
-  // osd.crosshair.size：十字光标单侧臂长（总跨度 2N+1）；与 osd_params.cpp 的 kMaxCrosshairSize 对齐
-  {0x0105, "osd.crosshair.size", "kCrosshairSize", ValueType::kInt, SelPolicy::kDefault, "crosshair", 1, 4096, 0, PatchShape::kElement, "size", false, "十字光标单侧臂长（总跨度 2N+1）；与 osd_params.cpp 的 kMaxCrosshairSize 对齐"},
-  // osd.element.enable：任意元素开关，selector 必填（元素 id 或类型名）
-  {0x0110, "osd.element.enable", "kOsdElementEnable", ValueType::kBool, SelPolicy::kRequired, NULL, 0, 0, 0, PatchShape::kElement, "enable", false, "任意元素开关，selector 必填（元素 id 或类型名）"},
-  // osd.element.color：任意元素颜色，selector 必填
-  {0x0111, "osd.element.color", "kOsdElementColor", ValueType::kColor, SelPolicy::kRequired, NULL, 0, 0, 0, PatchShape::kElement, "color", false, "任意元素颜色，selector 必填"},
-  // osd.element.size：任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略
-  {0x0112, "osd.element.size", "kOsdElementSize", ValueType::kInt, SelPolicy::kRequired, NULL, 1, 4096, 0, PatchShape::kElement, "size", false, "任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略"},
-  // osd.patch：逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）
-  {0x011F, "osd.patch", "kOsdPatch", ValueType::kText, SelPolicy::kForbidden, NULL, 0, 0, 4096, PatchShape::kRaw, NULL, false, "逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）"},
-  // osd.query：查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB
-  {0x0180, "osd.query", "kOsdQuery", ValueType::kNone, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kNone, NULL, true, "查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB"},
-  // osd.save：立刻回写 config/osd.json（动作型，调 hot_save_now）
-  {0x0181, "osd.save", "kOsdSave", ValueType::kNone, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kNone, NULL, true, "立刻回写 config/osd.json（动作型，调 hot_save_now）"},
+  // osd.enable：整节点开关；不接受 selector（元素级开关用 osd.element.enable）（落到 osd）
+  {0x0101, "osd.enable", "kOsdEnable", ValueType::kBool, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kTopEnable, NULL, false, "整节点开关；不接受 selector（元素级开关用 osd.element.enable）", NodeTarget::kOsd},
+  // osd.color：OSD 文字颜色；selector 缺省 = text（十字有专属命令）（落到 osd）
+  {0x0102, "osd.color", "kOsdColor", ValueType::kColor, SelPolicy::kDefault, "text", 0, 0, 0, PatchShape::kElement, "color", false, "OSD 文字颜色；selector 缺省 = text（十字有专属命令）", NodeTarget::kOsd},
+  // osd.crosshair.enable：十字光标开关；selector 缺省 = crosshair（该通道全部十字）（落到 osd）
+  {0x0103, "osd.crosshair.enable", "kCrosshairEnable", ValueType::kBool, SelPolicy::kDefault, "crosshair", 0, 0, 0, PatchShape::kElement, "enable", false, "十字光标开关；selector 缺省 = crosshair（该通道全部十字）", NodeTarget::kOsd},
+  // osd.crosshair.color：十字光标颜色；selector 缺省 = crosshair（落到 osd）
+  {0x0104, "osd.crosshair.color", "kCrosshairColor", ValueType::kColor, SelPolicy::kDefault, "crosshair", 0, 0, 0, PatchShape::kElement, "color", false, "十字光标颜色；selector 缺省 = crosshair", NodeTarget::kOsd},
+  // osd.crosshair.size：十字光标单侧臂长（总跨度 2N+1）；与 osd_params.cpp 的 kMaxCrosshairSize 对齐（落到 osd）
+  {0x0105, "osd.crosshair.size", "kCrosshairSize", ValueType::kInt, SelPolicy::kDefault, "crosshair", 1, 4096, 0, PatchShape::kElement, "size", false, "十字光标单侧臂长（总跨度 2N+1）；与 osd_params.cpp 的 kMaxCrosshairSize 对齐", NodeTarget::kOsd},
+  // osd.element.enable：任意元素开关，selector 必填（元素 id 或类型名）（落到 osd）
+  {0x0110, "osd.element.enable", "kOsdElementEnable", ValueType::kBool, SelPolicy::kRequired, NULL, 0, 0, 0, PatchShape::kElement, "enable", false, "任意元素开关，selector 必填（元素 id 或类型名）", NodeTarget::kOsd},
+  // osd.element.color：任意元素颜色，selector 必填（落到 osd）
+  {0x0111, "osd.element.color", "kOsdElementColor", ValueType::kColor, SelPolicy::kRequired, NULL, 0, 0, 0, PatchShape::kElement, "color", false, "任意元素颜色，selector 必填", NodeTarget::kOsd},
+  // osd.element.size：任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略（落到 osd）
+  {0x0112, "osd.element.size", "kOsdElementSize", ValueType::kInt, SelPolicy::kRequired, NULL, 1, 4096, 0, PatchShape::kElement, "size", false, "任意元素尺寸，selector 必填；配置里只有 crosshair 认 size，其它类型静默忽略", NodeTarget::kOsd},
+  // osd.patch：逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）（落到 osd）
+  {0x011F, "osd.patch", "kOsdPatch", ValueType::kText, SelPolicy::kForbidden, NULL, 0, 0, 4096, PatchShape::kRaw, NULL, false, "逃生口：直接给完整 patch JSON（走 hot_apply_patch，原样透出）", NodeTarget::kOsd},
+  // zoom.ratio：电子变倍倍数，**百分比整数**：100 = 1.00×（关），250 = 2.50×，上限 700 = 7.00×（8× 被 RGA 驱动拒单）；落到 VpssNode::hot_set_zoom，运行期生效、不落盘（落到 vpss）
+  {0x0120, "zoom.ratio", "kZoomRatio", ValueType::kInt, SelPolicy::kForbidden, NULL, 100, 700, 0, PatchShape::kZoom, "ratio", false, "电子变倍倍数，**百分比整数**：100 = 1.00×（关），250 = 2.50×，上限 700 = 7.00×（8× 被 RGA 驱动拒单）；落到 VpssNode::hot_set_zoom，运行期生效、不落盘", NodeTarget::kVpss},
+  // record.enable：录像开关：true = 开始录（下个 IDR 起开新段），false = 收口当前段后停；落到 RecordNode::hot_set_enabled，运行期生效、不落盘（落到 record）
+  {0x0130, "record.enable", "kRecordEnable", ValueType::kBool, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kTopEnable, NULL, false, "录像开关：true = 开始录（下个 IDR 起开新段），false = 收口当前段后停；落到 RecordNode::hot_set_enabled，运行期生效、不落盘", NodeTarget::kRecord},
+  // osd.query：查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB（落到 osd）
+  {0x0180, "osd.query", "kOsdQuery", ValueType::kNone, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kNone, NULL, true, "查询当前参数（动作型）；回执默认不放 hot_dump()，易超 4 KB", NodeTarget::kOsd},
+  // osd.save：立刻回写 config/osd.json（动作型，调 hot_save_now）（落到 osd）
+  {0x0181, "osd.save", "kOsdSave", ValueType::kNone, SelPolicy::kForbidden, NULL, 0, 0, 0, PatchShape::kNone, NULL, true, "立刻回写 config/osd.json（动作型，调 hot_save_now）", NodeTarget::kOsd},
 };
 
 const size_t kMediaSpecsCount = sizeof(kMediaSpecs) / sizeof(kMediaSpecs[0]);
@@ -98,7 +102,7 @@ bool ValidateMediaParamTable(std::string *err)
   if (!ValidateSpecTable(kMediaSpecs, kMediaSpecsCount, err))
     return false;
   // 表项数必须等于生成时 json 里的命令数（防手改生成物造成漏项/多项）
-  const size_t kDeclared = 11;
+  const size_t kDeclared = 13;
   if (kMediaSpecsCount != kDeclared)
   {
     if (err != NULL)
