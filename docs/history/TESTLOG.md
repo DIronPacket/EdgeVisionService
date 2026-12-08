@@ -115,6 +115,8 @@
 | 2026-12-06 | **AI P4：抽帧 deadline 累加（7.5→8.0 fps）+ `run_t11_ai.sh` 落地** | 旧判据 `now - last >= 0.9*interval` + `last = now` 在 30 fps 栅格上把 125 ms 量化成 133 ms → 稳定 7.5 fps（§5.67 当时记为"接受"）。改 `AiNode::ShouldSubmit()`（纯函数，`next_due += interval`，落后 >1 间隔时重新对齐、不补跑）；新增 `scripts/tests/t11_ai.cpp`（76 项：配置 36 / 亮度 6 / 画框 15 / 调度 11 / 节点 8）+ `run_t11_ai.sh`（5 步：编译 → 离线断言 → 构建开关 → 配置自检 → `--run` 实跑）；T8 加 3 条 RKNN 边界断言（17/18/19）。证据：模拟 600 帧栅格 **新 160 / 旧 150**；实跑 `[ai] run=80 / 10 s = 8.0 fps` + `[ai0] draw=3`；`run_t11_ai.sh --run 10` **93 PASS / 0 FAIL / 0 SKIP**；T8 **20 PASS**；构建 0 warning | ✅ 通过（判 **L-C**：改抽帧基线行为 + 新构建 target；档案 `INTERVIEW` §4.53，明细 §5.71） |
 | 2026-12-07 | **全项审计后的批量修复**：① T3 断言漂移（`elements.size()==3` 而 `config/osd.json` 的 ch0 段自 `b683b69` 起是 4 个元素）② T5 根本没有 target（`src/main/test` 被注释掉，`test_builder` 不在构建图里）③ `config/node.json` ch1~3 与 `config/ai.json` 写死本机绝对路径 ④ `run_t1/t5` 写死 `build/` 与 `make` 的 `out/` 分叉 | `make` RC=0 / 0 warning；**`make test` RC=0 全绿**（T11 101+19 / T1 / T2 / **T3 116-0-0** / **T5 65-0-2** / T6 / T7 / T8 20-0 / T9 ALL PASS）；相对路径生效证据 `[configmgr] pipelines[1].nodes[0].config.src: 相对路径按配置目录解析 "file:2.mp4" -> "config/2.mp4"`；`ffprobe config/2.mp4` = `h264 1920x1080 @30`；4 路冒烟 fps/内存见 §5.76 | ✅ 通过（判 **L-C**：改配置基线（素材源 + 三路宽高 fps）+ 构建开关 + 测试构建树；档案 `BUG_CASES` §2.45·§2.46 / `INTERVIEW` §4.55·§4.56，明细 §5.76） |
 | 2026-12-07 | **交付文档集 `docs/delivery/`（纯文档）**：总览 `DELIVERY_OVERVIEW.md` + 三个技术专题 `TOPIC_PIPELINE.md` / `TOPIC_AI.md` / `TOPIC_UPGRADE.md` + 外场手册 `FIELD_DEBUG.md` + 验收边界 `ACCEPTANCE.md` + 索引 `README.md`（7 文件 / 1194 行）；同步 `docs/README.md`（§1 导航 / §2 目录树 + 分区判据 / §3 阅读顺序）、`docs/HANDOFF.md` §1.9 一行、`WORKLOG` 一条 | 文档自检：相对链接体检 **31 条 / 0 broken**（`python3` 正则扫 `](…)` 并 `os.path.exists`）；行尾空白 **0**；全文数字均取自已入库实测（§5.40 / §5.51–§5.76 / §5.63–§5.73），未实测项显式标"未实测"；`grep -rn '/mnt/nvme' docs/delivery/` 只剩 1 处（是"该 bug 的复验命令"原文），**无本机路径被当作可执行前提**。**未改代码 / 配置 / CMake，未重新编译、未重跑 `make test`** | ✅ 文档一致（判 **L-B**：新能力文档集，无运行验证需求） |
+| 2026-12-08 | **RGA 电子变倍探针**（评估「VpssNode 直接调 RGA 做电子变倍」，用户提出的方向） | 仓库外探针 `/tmp/probe/zoom_bench.cpp`（`g++ -std=c++14`，链 `out/lib` 的 `libframe_pool_api` + `librga_api`，帧内存走**真实后端** `FrameMemIsMpp=1` / dma-buf `fd=8,9`，N=20）：一条 `blit(srect=ROI, drect=1920×1080)` 实测 **1.21 / 1.94 / 1.69 / 1.67 / 1.72 / 1.71 / 1.72 / 1.74 ms**（倍率 1.0 / 1.5 / 2 / 3 / 4 / 5 / 6 / 7），**8 倍 = `IM_STATUS_FAILED(EIO)`**（ROI 240×134→1080p，`rga_task_submit` 拒单）；对照 same-size blit **1.24 ms**、`crop_to_origin(960×540)` **0.37 ms** ⇒ 缩放本身几乎免费，成本主要是写满 1080p。正确性：1.0× 采样点 **0/4 失配**（纯拷贝通路无误）、UV 交织填充（U=100/V=150）在 1.0~7× **全部 OK**（不交换）；1.5~7× 的 3/4 "失配" 是双线性插值 ±1~3 的正常差（探针图案是 8 px 斜条纹），非错误 | ✅ 通过（**未改仓库代码 / 配置 / CMake**，探针与日志在 `/tmp/probe`、`/tmp/zoombench*.log`；按 §2.10 判 **L-A**）。结论：`plat::RgaInterface` **不需要新增"变倍"函数** —— `blit()` 的 `srect.w/h ≠ drect.w/h` 就是变倍；代价 ≈ **1.7 ms/帧 @1080p**；单次放大**上限 7×** |
+
 
 
 
@@ -4072,7 +4074,428 @@ padding 填「标准黑」（Y=16/UV=128）。原理 → `BUG_CASES §2.51` / `I
 
 
 
-## 6. 记录规矩（分工 / 折叠 / 订正）
+### 5.85 L2 · 「延迟好几秒」= 起播落后：`push.gop` 从未接线（IDR 5 s → 1 s）+ 延迟测量方法自身作废两轮（2026-12-08）
+
+**起因**：§2.51 修完推流时间戳后，用户报「延迟非常高，几乎好几秒钟」。先要分清「本来就有的落后」
+和「这次引入的退化」，所以第一步不是改代码，而是**建立可信的延迟量法**。
+
+**量法（三轮，前两轮自我作废）**
+
+| 量法 | 读数 | 判定 |
+| --- | --- | --- |
+| `ffprobe format=duration` | +3.00 s / +2.57 s | **作废**：两次实例日志都有 `rtsp server create fail code:-99`（8550 被残留 `evs_media` 占着）→ 拉到的是**别人进程的流**（690 帧 / 22.99 s 媒体只用 20.04 s 墙钟 = 34.4 fps，配置写的是 30） |
+| `ffmpeg -progress pipe:1` 采样 | +0.6 ~ 1.8 s | **作废**：管道采样有缓冲，采样点与真实进度不同步 |
+| `ffmpeg -t 5 -c copy -f null -` + 墙钟 | 见下表 | **采用**（但要限定能得出什么结论） |
+
+**4 分钟长跑（干净实例，`gop=30`，每 ~1 min 一次 `-t 5` 拉流）**
+
+| 进程已跑 | 收 5 s 媒体用时 | 落后量 |
+| --- | --- | --- |
+| ~0.3 min | 5.139 s | −0.139 s |
+| ~1 min | 4.357 s | +0.643 s |
+| ~2 min | 4.596 s | +0.404 s |
+| ~3 min | 4.234 s | +0.766 s |
+| ~4 min | 4.447 s | +0.553 s |
+
+**不随运行时长增长** ⇒ 证伪"媒体时钟越来越快"。同期 `[print0]`：`vi0=1.9~3.6 ms`、`rtsp0=7.3~8.1 ms`、
+节点合计 12.2~15.1 ms、`实测=29.81~29.85 fps`、`首尾跨度≈44~45 ms`（≈1.4 帧，管线内无积压）。
+
+**干净 A/B（`gop=150` vs `gop=30`，各用独立端口 8560 / 8570，起服务前 `ss -lnt` 自证端口空闲，
+起服务后 `grep 'server create fail'` 自证没被占坑）**
+
+| 腿 | #1 | #2 | #3 | #4 | I 帧间隔直方图 |
+| --- | --- | --- | --- | --- | --- |
+| gop=150 | +0.788 s | +0.012 s | −0.023 s | −0.048 s | `150 ×3`（+ 半截 GOP `30 ×1`） |
+| gop=30 | +0.662 s | +0.011 s | −0.050 s | −0.003 s | `30 ×14`（+ 首段 `26 ×1`） |
+
+两条腿**几乎一样** ⇒ `-t 5` 这个量算的是**媒体时钟斜率**，不是"接上那一刻落后多少"
+（`-t N` 从客户端收到的第一帧起算，而第一帧是流里的第几秒它不知道）。第一条的 ~0.7 s 是
+「服务端补缓存 + TCP 建链」的一次性开销，与 gop 无关。`-copyts` 也救不回来：实测首包 `pts=0.023`
+（ffmpeg 仍重定基到 0）。
+
+**同时拿到的两条正面证据**（`-copyts` 抓 20 s → `/tmp/ts.mkv`）
+
+- **首包就是关键帧**（`0.023,K_`）⇒ 服务端确实是"从 IDR 起发"，起播偏移 = 自该 IDR 起的时长 ≤ 一个 GOP；
+- 关键帧 `pts` = `0.023 / 1.023 / 2.023` ⇒ **间隔精确 1.000 s**，配置 `gop=30` 真的生效了。
+
+**代码改动（4 处 + 1 个测试）**
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/platform/include/encoder_interface.h` | `open()` 增第 6 参 `gop`（帧，`<=0` → `fps` 兜底）；注释写明"GOP 界是直播起播落后的上界" |
+| `src/platform/encoder/rk_mpp_encoder.{h,cpp}` | 新增 `m_gop`；`rc:gop` 由写死 `fps*5` 改为 `m_gop`；`open success` 日志加 `gop=%d(帧, %.1fs)` |
+| `src/platform/encoder/{ffmpeg_encoder,null_encoder}` | 同步签名；`gop_size = gop>0?gop:fps` |
+| `src/pipeline/module_push/module_push.{h,cpp}` | `gop_`（缺省 30）真正传进 `open()`；`encoder opened` 日志加 `gop=30(1000ms)`；删"预留未生效"注释 |
+| `scripts/tests/t13_adapters.cpp` | 6 参调用 |
+| 文档 | `config/README.md`（gop 行 + segment_seconds 行 + 排障行）、`config/push.json` 注释、`module_push/README.md` ×2、`platform/encoder/README.md` |
+
+**验收**
+
+| 项 | 命令 / 结果 |
+| --- | --- |
+| 构建 | `make -j$(nproc)` → **RC=0** |
+| 配置 → 编码器生效 | 两腿日志分别为 `gop=150(帧, 5.0s)` / `gop=30(帧, 1.0s)`、`[rtsp*] encoder opened: … gop=150(5000ms)` / `gop=30(1000ms)` |
+| 码流侧生效 | I 帧间隔直方图 **150 ×3 → 30 ×14**；客户端视角关键帧间隔 **1.000 s** 精确、首包即 IDR |
+| 长跑稳定性 | 4 分钟 `29.81~29.85 fps`、节点合计 12~15 ms、无堆积；落后量不随时间增长（斜率 1.01×） |
+| 进程收尾 | 每腿结束 `pgrep -af bin/evs_media` → 无残留；临时配置 `config/.tmp_*` 已删 |
+| 全量回归 | `make test` → **RC=0**，跑了 **12 个脚本**（T1/T2/T3/T5/T6/T7/T8/T9/T11/T12/T13/T14），
+日志内 **0 条 `[FAIL]`**；末尾 `T9 OSD: ALL PASS`，`T8/T11/T12/T13/T14` 汇总行均 `ALL PASS` |
+
+**未做 / 未证（写明）**
+
+- **客户端"绝对晚几秒"没量出来**：本链路画面里没有时间基准，`-t N`/`-copyts` 两种办法都被 ffmpeg 重定基挡住。
+  要量请把**手机秒表放进镜头**，截图对比"秒表读数 vs 系统时间"，改 gop 前后各一次 —— 这一步同时包含播放器
+  jitter buffer（VLC / 网页 / ZLM 自带播放页），不在本仓库范围。
+- A/B 显示服务端补缓存两种 gop 下都是 ~0.7 s（一次性）⇒ **服务端侧没有"好几秒"的来源**；
+  若用户侧仍看到好几秒，嫌疑应转向播放器缓存 / 网络，而不是编码参数（这是本轮最重要的一个"方向纠正"）。
+- gop 只接到 1 s（30 帧）就停，没继续压到 0.5 s（码率会上升，需按带宽预算单独定）。
+- `rec.mp4`（用户提供的现象素材）本轮只做了抽帧确认，未据此复现延迟。
+
+原理 → `BUG_CASES §2.52` / `INTERVIEW §4.63`。
+
+### 5.86 L2 · 「运动时才有横条纹」：编码器输入缓冲是 MPP 默认组（可能 cached）且从不 sync → 改 DRM 组 + `sync_end`（2026-12-08）
+
+**起因**：§5.85 把延迟修好后，用户报「**只要镜头移动、场景变的地方就有横条纹**」，并猜「硬解没对齐」。
+
+**第一步：证伪「解码没对齐」（三条独立证据，都不需要改代码）**
+
+| 证据 | 做法 | 结果 |
+| --- | --- | --- |
+| 编码器输出干净 | `config/2.mp4`（1080p30 含运动）→ 同一编码器（h265/gop30/qp33）→ `record` 落 fmp4 → **软解**抽帧 | 运动的手部/瓶身边缘**无横条** ⇒ 编码/封装这一层没问题 |
+| 池块不会读到旧行 | 查 `src/common/frame_mem.cpp:32`：池块显式 `MPP_BUFFER_TYPE_DRM`（**非** cacheable） | 编码器从 CPU 读池块不存在缓存陈旧 |
+| 采集不会边写边读 | 查 `v4l2_capture.cpp`：RGA 走 `improcess(..., IM_SYNC)`，`VIDIOC_QBUF` 在转换**之后**（`:299`/`:352`） | 相机不会覆盖正在转换的缓冲 |
+
+补充判据（物理上）：pitch/stride 错是整幅斜切或固定位置错行，**与"画面动没动"无关**。
+
+**第二步：复现（必须先有运动，静态场景拍不出来）**
+
+| 采集 | 段大小（2 s/段） | 观察 |
+| --- | --- | --- |
+| 静态场景 20 s | 59~79 KB（P 帧仅 100~250 B，帧间差分≈0） | 什么都看不出 |
+| 用户平移镜头 15 s | **719~805 KB**（涨 10 倍，`/tmp/recB`） | 抽出 1~2 px 高、几十 px 宽的**暗色横条**；平坦墙面/天花板最明显 |
+| 同上，抽 **I 帧**（第 30 帧，帧内编码） | — | **I 帧也有横条** ⇒ 与运动补偿/参考帧/解码器 DPB 无关 |
+
+**第三步：客观指标 A/B（`crop=700:400:1150:150` 固定墙面，逐帧 `signalstats` 的 `YMIN`）**
+
+| 采集 | 墙面 `YMIN`（连续 20 帧） | 判定 |
+| --- | --- | --- |
+| 改前 `/tmp/recB` | `82 82 90 90 89 89 89 94 99 99 96 99 98 94 85 86 84 85 83 78` / 另一段 `77 71 71 59 55 54 56 72 …` | 抖动 **17 级**（凭空冒出暗像素） |
+| 改后 `/tmp/recD` | `84 84 84 … 84` / 另一段 `83 83 … 83` | **一帧都不抖** |
+
+**根因**：`rk_mpp_encoder.cpp::encode()` 用 `mpp_buffer_get(NULL, …)`，MPP 按内核默认优先级自建组
+（`mpp_buffer.h`：kernel ≥5.10 = `DMA_HEAP > DRM > ION`）→ dma-heap 可能 cached；CPU `memcpy` 的 3 MB
+还在 D-cache 里标脏，VPU 走 DMA 读到**上一帧的旧行** ⇒ 码流里「旧行+新行」= 横条。
+静态画面里新旧相同所以看不出来。改前**从未调用** `mpp_buffer_sync_end()`。
+
+**代码改动（2 文件）**
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/platform/encoder/rk_mpp_encoder.h` | 新增 `MppBufferGroup m_frm_grp`（+ `#include "rockchip/mpp_buffer.h"`），注释写清为何必须显式 DRM |
+| `src/platform/encoder/rk_mpp_encoder.cpp` | `open()` 建 DRM 组（失败回退默认组并告警）；`encode()` 从该组取块 + 拷完 `mpp_buffer_sync_end(buf)`；`close()` 与 `open()` 两条失败分支 `mpp_buffer_group_put()` |
+
+**验收**
+
+| 项 | 结果 |
+| --- | --- |
+| 构建 | `make -j$(nproc)` → **RC=0** |
+| 主证据 | 同工况 A/B 墙面 `YMIN` 抖动 17 级 → **恒定**（见上表） |
+| 采集健康度 | 29.81 fps、`vi8≈1.8 ms`、`rtsp8≈7.1~7.9 ms`（与改前同量级） |
+| 全量回归 | `make test` → **RC=0**，12 脚本，日志 `/tmp/mt_after_fix2.log` 内 **0 条 `[FAIL]`**（T1/T2/T3/T5/T11/T12/T13/T14 汇总 `ALL PASS`，T9 OSD `ALL PASS`） |
+| 进程收尾 | 每腿 `pgrep -af bin/evs_media` → 无残留；临时配置只在 `/tmp/{camA,camB}`，**未动 `config/node.json`**（`git status` 确认） |
+
+**未做 / 未证（写明）**
+
+- **未单独归因**「换 DRM 组」与「加 `sync_end`」各自的作用量（两处一起上，均为 MPP 官方 `mpi_enc_test` 写法）。
+- `test_osd` 里的 `mpp_buffer: mpp_buffer_service_deinit cleaning leaked group` 是**改前就有**的噪音
+  （改前全量日志 4 处、改后 1 处），与本轮改动无关，未处理。
+- 快速平移 + 高细节内容（笔记本屏幕里的电影画面）仍有横向拖影 = FIXQP `qp=33` 的运动补偿/量化损失，
+  **不是** cache 陈旧：判据是看**平坦区**（cache 陈旧在纯色墙面造暗条，量化损失只在纹理/边缘）。
+- 顺带发现但**未改**（避免顺手修）：① ch0 实际 `YUYV 640x480` 采集 + RGA 放大 3 倍到 1080p
+  （`dev:/dev/video0` 单段 → `ViNode::ResolveSrc()` 补默认 `:640:480:30`；该机 `YUYV 1080p` 仅 5 fps、
+  `MJPG` 才 1080p30，而采集层硬编码 YUYV）；② `prep:split_sps_pps` 键在当前 MPP 版本不存在，
+  每次 `open()` 都报 `failed ret -1`，从未生效。
+
+原理 → `BUG_CASES §2.53` / `INTERVIEW §4.64`。
+
+### 5.87 L2 · 「残影」不是编码器：真 1080p30 = MJPG 采集 + 软解，附「相机 16% 重复帧」与「libswscale 无 NEON」（2026-12-08）
+
+**需求口径**（用户 2026-12-08）：横条纹修完后**首要解决残影**（镜头移动时画面拖影/糊）。
+
+**取证顺序（先证伪，再定量）**
+
+| 步 | 做法 | 结论 |
+| --- | --- | --- |
+| 1 | 取 `/tmp/recD`（修好横条后录的平移段）n=29 P 帧 vs n=30 IDR | 两帧画面**完全同款**（差 `YAVG=2.3`）⇒ 没有「帧混了/混入别的帧」 |
+| 2 | 全段 `tblend` 帧间差 | 8 段 `avg 0.17~0.61`、**无 near-zero 重复帧**；且整轮录制其实没怎么动（没有可用平移素材） |
+| 3 | 文件源 `config/2.mp4`（h264 1080p30 真值）→ 同一条编码链 → 录 fmp4 → 逐帧比 | **PSNR Y 36.2 dB / SSIM 0.972**（qp=33）⇒ **编码器不是残影主因**，不必先动 QP |
+| 4 | `ffprobe` 段内 pts 间隔 | 33/34 ms 二值分布（无抖动）⇒ 不是时间戳导致播放器重复帧 |
+| 5 | 相机直接抓帧（绕过全部代码）`ffmpeg -f v4l2 YUYV 640x480@30` 6 s | **178 帧里 29 帧与前一帧逐字节相同（16%，每 ~7 帧一次）** ⇒ UVC 在弱光下用重复帧凑帧率 |
+| 6 | 同上换 `MJPG 1920x1080`（`-c copy` 不转码） | 同样 1/7 重复 ⇒ 与格式/分辨率无关，是相机/驱动行为 |
+| 7 | `v4l2-ctl --list-formats-ext` | `YUYV 1080p` 只有 **5 fps**（USB2：1920*1080*2B*30 ≈ 124 MB/s 带不动）；`MJPG 1080p` = 30 fps；`NV12 1080p` = 5 fps |
+| 8 | 现状采集参数 | ch0 实际是 **`YUYV 640x480` 采集 + RGA 放大 3 倍**（横向 3×、纵向 2.25×，4:3→16:9 画幅也变） |
+
+**根因**（三条叠加，都被「静止场景」掩盖）
+
+1. **假 1080p**：`v4l2_capture.cpp` 把 `S_FMT` 写死 `V4L2_PIX_FMT_YUYV`，配置只写 `dev:/dev/video0` → 默认 `640:480` ⇒ 整幅没有细节，只能靠放大，运动时糊成一片。
+2. **16% 重复帧**：相同画面被编码两次 ⇒ 运动时「画面卡住一帧」，观感正是残影/拖影。
+3. **转换链被拖慢**：本机 `libswscale.so`（`install/rk3588/lib` 与 `3rdparty/rk3588/ffmpeg/lib` **md5 相同**）**不含 NEON**（416 KB、0 个 neon 符号）⇒ 1080p 同尺寸 YUVJ420P→NV12 实测 **14.3 ms/帧**。
+
+**改动**（`src/platform/capture/v4l2_source/v4l2_capture.{h,cpp}`）
+
+- `src` 第 4 段新增 `MJPG`/`MJPEG` 令牌 → 请求 `V4L2_PIX_FMT_MJPEG`，并用 **libavcodec 软解**成 NV12（MPP 硬解不可用，见下）；
+- **S_FMT 回读校验**：驱动静默改格式/尺寸一律判死（旧 README 已记的薄弱点，现在变成硬失败 + 明确日志）；
+- **重复帧去重**：压缩帧逐字节比较（152 KB `memcmp` ≈ 15 µs），相同则 QBUF 后丢弃、不落池不编码；
+- **手写 YUV420→NV12 快路径**（同尺寸 + 平面 420）：Y 走「full→limited」256 项 LUT、UV 交织，**2.35 ms**；缩放/其它格式才回 sws。
+
+**客观数据（同机同相机）**
+
+| 项 | 改前（YUYV 640x480 → RGA 放大） | 改后（MJPG 1920x1080 + 软解） |
+| --- | --- | --- |
+| 采集单帧耗时 `vi0` | 1.8 ms（放大本身便宜，但源只有 640x480） | **8.1~8.3 ms**（解码 ~7 ms + 转换 ~1.2 ms） |
+| 输出分辨率 | 1920x1080（**内容仅 640x480**） | 1920x1080（**真 1080p**，画幅比例正确） |
+| 逐字节重复帧 | 16% 直通到码流 | 丢掉（18 s 丢 61 帧） |
+| 单帧总耗时 | 13.4 ms | **15.2 ms**（`vi0 8.1 + ai0 0.04 + osd0 3.0~3.6 + rtsp0 6.9`） |
+| 出帧率 | 29.8 fps（其中 16% 是重复帧） | **24.9~25.5 fps**（= 相机真实唯一帧率） |
+
+- 解码/转换分离测量（`/tmp/probe`，不进仓库）：纯解码 **7.0 ms**（`thread_count` 1/2/4/8 无差别）、sws→DRM 14.2 ms、sws→malloc 14.4 ms（⇒ **不是非 cacheable 写导致**，是 sws 本身）、手写 LUT 2.35 ms、纯拷 1.17 ms。
+- MPP 硬解 MJPEG **不可用**：`mpp_init(MPP_VIDEO_CodingMJPEG)` 返回 0，但 `decode_get_frame` 2000 次轮询一帧不出，且 `mpp_platform: client 12 driver is not ready!`。
+- 软解吞吐（ffmpeg CLI 同库）：纯解码 **299 fps** / 含转 NV12 **116 fps**。
+
+**验收**
+
+| 项 | 结果 |
+| --- | --- |
+| 构建 | `make -j4` → **RC=0** |
+| 冒烟（MJPG 单路） | `[V4l2Capture] MJPG 1920x1080 → NV12 1920x1080 解码后端: avcodec(mjpeg)（不缩放）`；`vi8=8.08 ms`、`节点合计=15.16 ms`、`实测=24.90fps`；段 `ffprobe` = `1920x1080` |
+| 冒烟（默认 `config/node.json` 4 路） | `[builder] 建成 4 条`；ch0 走 MJPG，`vi0=8.335 ai0=0.044 osd0=3.551 rtsp0=6.949`、`实测=25.54fps`；`[ai] infer=22.6ms dropped=0 rga_fail=0`；无残留进程 |
+| 画面 | 抽帧对比：改前终端文字/窗框/盒子全糊（是 640x480 放大），改后**文字清晰、比例正确**（`/tmp/gt/new1080.jpg` vs `/tmp/gt/enc1080.jpg`） |
+| 全量回归 | `make test` → **RC=0**，0 条 `[FAIL]`（T3 新增 2 条断言「ch0 必须显式五段 + MJPG」） |
+
+**未做 / 未证（写明）**
+
+- **相机侧运动模糊（曝光 ~1/30 s）无法消除**：该 UVC 相机只暴露 `brightness/contrast/saturation/hue/WB`，**没有曝光控件**；要再降拖影只能上更高帧率（实测 MJPG 1080p 可跑到 60 fps，但软解+编码 CPU 与码率都会翻倍，本轮未开）。
+- 3 路都切 MJPG 1080p 的余量**没验**（单路 `vi=8 ms`；软解是 CPU 活，3 路约 24 ms 解码 + 编码 21 ms，超过 33 ms 预算的风险已写在 README §5）。
+- 未做「重复帧检测」的单元测试：`memcmp` 判重只在真机冒烟里验证（需要在跑道上才有重复帧）。
+- `prep:split_sps_pps` 每次 `open()` 仍报 `failed ret -1`（当前 MPP 版本没这个键），仍未处理。
+
+原理 → `BUG_CASES §2.54` / `INTERVIEW §4.65`。
+
+### 5.88 L2 · 电子变倍落进 `VpssNode`：`blit()` 就是变倍（RGA 探针 → 节点 E2E → T15，2026-12-08）
+
+**背景**：用户问「RGA 里有变倍的函数吗？直接在 VpssNode 调用，评估」。
+结论：**不需要新原语** —— `plat::RgaInterface::blit(src, srect, dst, drect)` 在
+`srect` 与 `drect` 尺寸不同时即为缩放，一条 `improcess` 同时完成 裁 ROI + 放大 + 色转。
+
+**① 探针（仓库外 `/tmp/probe/zoom_bench.cpp`，真实 MPP DRM dma-buf，N=20）**
+
+| 倍率 | ROI | avg / min | Y 采样 | UV 交织 |
+| --- | --- | --- | --- | --- |
+| 1.0× | 1920×1080@(0,0) | 1.21 / 1.10 ms | **0/4 失配** | U=100 V=150 OK |
+| 1.5× | 1280×720@(320,180) | 1.94 / 1.85 | 3/4（±3 插值） | OK |
+| 2.0× | 960×540@(480,270) | 1.69 / 1.64 | 3/4 | OK |
+| 3.0× | 640×360@(640,360) | 1.67 / 1.65 | 3/4 | OK |
+| 4.0× | 480×270@(720,404) | 1.72 / 1.68 | 3/4 | OK |
+| 5–7× | 384×216 … 274×154 | 1.71–1.74 | 3/4 | OK |
+| **8.0×** | 240×134 | **`IM_STATUS_FAILED`** | — | — |
+| 对照 | same-size blit 1080p | 1.24 | — | — |
+| 对照 | `crop_to_origin` 960×540 | 0.37 | — | — |
+
+读法：缩放动作几乎免费（2× 只比 same-size 多 0.45 ms），成本主要是写满 1080p 目标；
+1.0× 的 0/4 证明通路与对齐正确；1.5~7× 的"失配"是双线性正常差（探针图案 8 px 斜条纹）；
+**单次放大上限 = 7×**（8× 被驱动拒单）。→ `kMaxZoomRatio = 7.0`，>4× 告警画质。
+
+**② 节点实现（`module_vpss`）**
+
+- `zoom {ratio,cx,cy}` 解析（ratio 1.0~7.0、cx/cy 0~1，逐字段回退不整段作废）；
+- `ZoomRoi()` 纯函数算 ROI（偶数对齐 + 帧内夹紧 + ≥2×2）；
+- `process_frame()` = 一条 `rga_->blit(RgaImageOf(*src), roi, RgaImageOf(*dst), 整幅)`；
+- 输出帧从「每块一份」改成 **节点自持 12 帧环**（`out_frames`，2~32）：
+  老方案在池 64 块上会撑出 **190 MiB** 常驻，新方案 **35 MiB**；
+- 环帧以 **`FrameRef` 借用视图**挂到 `out_slot`（槽位即所有权，直接挂会与
+  `MemMeta::clear()` 双重 delete），`MemMeta::frame()` 新增为「两种挂法都认」的取帧入口；
+- `PushNode` 新增可配 **`src_slot`**（默认 `nv12`，老配置零变化），取不到则该槽位
+  回退 `nv12` + 告警一次（否则配错槽位 = 黑屏，比"没变倍"难查得多）。
+
+**③ E2E（真机 UVC + MJPG 1080p，`/tmp/zon` 单通道配置，12 s）**
+
+| 项 | 结果 |
+| --- | --- |
+| 启动 | `[vpss0] 电子变倍已就绪: ratio=2 中心=(0.5,0.5) 后端=rga 输出帧=12(环形，约 35 MiB@1080p)` |
+| 环 | `[vpss0] 输出帧环: 12 x 1920x1080 nv12(stride=1920 stride1=1920) 槽位=vpss_out fd=78` |
+| 首帧 | `[vpss0] 变倍首帧: 源 1920x1080 ROI=(480,270) 960x540 → 1920x1080 ratio=2` |
+| 耗时 | `vpss0 = 1.776 ~ 1.981 ms`（与探针 1.69 ms 一致） |
+| 链路 | `vi0=7.8~11.1 osd0=2.8~3.8 rtsp0=6.8~7.4`，`实测=24.87~25.68 fps`（与关变倍时同档） |
+| 内存 | `VmHWM 43,744 kB`（开变倍）vs `43,832 kB`（关）—— MPP DRM 缓冲 CPU 不落笔，**不进 RSS** |
+| 退出 | `media_rc=0`、无残留进程 |
+| 像素判据 | 同一场景连拍两帧做 PSNR：**on≈off 中心 960×540 放大 2× = 24.0 dB** ＞ 未变倍 11.6 dB ＞ 3× 13.9 dB ⇒ 画面确实是"中心 2× 放大" |
+
+**④ T15 单测（新）**：`scripts/tests/t15_vpss.cpp`（29 项：关闭档/几何/夹紧/奇数源/
+极小源/幂等）+ `run_t15_vpss.sh`（+配置口径 4 项 +源码守卫 3 项）→ **39 PASS / 0 FAIL**。
+源码守卫专治本项目最贵的两类错误：`need_process_` 漏算变倍（配了没反应）、
+`run()` 透传判据只看 `pre_opened_`（只配变倍时预处理门面本来就不开）。
+
+**⑤ 回归**：`make -j4` **RC=0 / 0 warning**；`make test` **RC=0**（13 个 `run_t*.sh` 全绿，
+0 条 `[FAIL]`，含新增 T15）。
+
+**未做 / 未证（写明）**
+
+- **变倍后 OSD 不在流里**（按代码路径确定，未抓帧对比）：ch0 链序是
+  `vi → vpss → ai → osd → push`，`osd` 就地画在 `nv12` 上，而 `push` 读的是
+  `vpss` 阶段产出、更早的 `vpss_out` ⇒ 变倍流是"干净画面"，文字/十字线不跟随。
+  要"带叠加的变倍流"就把 `vpss` 节点挪到 `osd` 之后（配置改一行，代价是叠加层被放大插值）。
+  默认 `enable=false`，所以基线行为未受影响。
+- AI 看的是全幅 `nv12`（不跟随变倍）；"变倍区域与检测框叠加"未做。
+- 3 路并发 MJPG 1080p **+ 变倍** 的 CPU 余量未验（单路只多 1.8 ms）。
+- `ZoomRoi` 有单测，但**像素级算法正确性只有真机 PSNR 判据**（RGA bilinear 与
+  ffmpeg `flags=bilinear` 不同算法，24 dB 已属"同内容"量级）。
+- 变倍与 `dst_fmt`/`preprocess` 组合：变倍路径恒输出 NV12 且不调 `pre_.convert_only`，
+  叠加走 `overlay_only`（失败只告警不丢帧），未做组合实测。
+
+原理 → `BUG_CASES §2.55` / `INTERVIEW §4.66`。
+
+### 5.89 L2 · 媒体进程三类控制命令：OSD 开关 / 变倍 / 录像开关（2026-12-09）
+
+**目标**：把「OSD 开关、变倍、录像开关」变成总线下发的命令（协议 `0x01xx` 段），
+运行期生效、不重启进程。开工前先核对了现状：`osd.enable`（`0x0101`）**早就有**且已接线，
+缺的是**变倍**与**录像开关**，以及分发器「所有命令都落到 OSD」这个隐含假设。
+
+**改了什么**（4 层，一动全动）
+
+| 层 | 文件 | 要点 |
+| --- | --- | --- |
+| 协议真源 | `src/comm/protocol/media.json` | 新增 `0x0120 zoom.ratio`（int **100…700** = 百分比倍数）、`0x0130 record.enable`（bool）；**每条命令加 `node`**（osd/vpss/record） |
+| 表契约 | `protocol_spec.{h,cpp}` / `scripts/protocol/gen_protocol.py` | `NodeTarget` 枚举 + `PatchShape::kZoom`；生成器白名单校验 + `--emit-md` 多一列；生成物 11 → **13** 条 |
+| 节点 | `module_vpss` / `module_record` / `module_push` | `VpssNode::hot_set_zoom` + run 线程 `reconcile_zoom()`；`RecordNode::hot_set_enabled` + `live_enable_` + **参数集探针**；`PushNode` 每帧重算下游是否要码流 |
+| 分发器 | `src/main/media/media_command_bridge.cpp` | 按 `spec->node` 分流到 osd / vpss / record；`CollectNodes<>` / `ApplyPatchToNodes<>` 模板去重 |
+
+**验收 ① 离线单测（新 T16）**：`scripts/tests/t16_cmd.cpp` + `run_t16_cmd.sh` →
+**63 PASS / 0 FAIL**（其中 test_cmd 52 项：patch 形状、范围 99/700/800、类型错、selector 被拒、
+二进制 TLV 与 JSON 编出同一个 patch、`node` 归属、0x0140 未知命令；守卫 11 条：分发器分流 /
+push 每帧重算 / record 用 live 开关 + 探针 / vpss 帧边界落地 / media.json 全条有 node / `--check` 无漂移）。
+
+**验收 ② 真机 E2E**（broker + `install/rk3588/bin/mosquitto_pub`，ch0 = `/dev/video0` MJPG 1080p，
+vpss 配置 `enable=true ratio=2.0`、push `src_slot=vpss_out`，`record.enable=false` 起步）：
+
+| seq | 命令 | 回执（`evs/v1/media/rpy` 原文节选） | 节点日志 |
+| --- | --- | --- | --- |
+| 11 | `osd.enable=false` | `{"code":"ok","dirty":true}`（257） | `[osd0] 热更: patch {"enable":false} → enable=false 生效元素=1/4` |
+| 12 | `zoom.ratio=300` | `{"code":"ok","dirty":false}`（288） | `[vpss0] 热更: zoom ratio=3 … 已生效（后端=rga）` |
+| 13 | `zoom.ratio=800` | `{"code":"bad_value","err":"value: zoom.ratio 必须在 100..700（当前 800）"}` | （控制面拦下，没到节点） |
+| 14 | `zoom.ratio=200` ch=3 | `{"code":"no_channel","err":"没有 channel=3 的 vpss 节点"}` | — |
+| 15 | `record.enable=true` | `{"code":"ok"}`（304） | `[rec0] 录制已按命令开始（下一个 IDR起开新段）` → `[rec0] 开始录像: recordings/ch0_20261208_145428.mp4 (1920x1080, h265, 30fps)` |
+| 16 | `record.enable=false` | `{"code":"ok"}` | `[rec0] 录制已按命令停止（当前段已收口，累计 1 段）` |
+| 17 | `osd.enable=true` | `{"code":"ok","dirty":true}` | `[osd0] 热更: … enable=true 生效元素=1/4` |
+| 18 | `zoom.ratio=100` | `{"code":"ok"}` | `[vpss0] 热更: zoom.ratio=1 → 变倍已关闭（本节点不再产出 "vpss_out"…）` |
+
+- 落盘文件实测可播：`ffprobe` → `hevc 1920x1080 duration=13.834 s size=137843`（运行期开录 → 13.8 s → 命令关闭 → 段收口成 `.mp4`）。
+- 帧率与耗时不受影响：`实测=24.4~26.1 fps`、`vpss0≈1.7~2.0 ms`、`rec0=0.001 ms（未录）/ 0.008~0.046 ms（在录）`。
+- 收尾干净：`pgrep -a evs_media` / `mosquitto` 均为空；`media_rc=0`。
+
+**验收 ③ 构建**：`cmake --build out -j8` → **RC=0 / 0 warning**（含新 `test_cmd` target）。
+
+**验收 ④ `make test`**：T16 绿；`T3` 出现 **1 FAIL**，原因是**工作树配置**（`config/node.json`
+的 `vpss.enable=true` + `push.src_slot=vpss_out`，本会话之前就在的变倍实验改动）与 T3 断言的
+「基线 `vpss.enable=false`」不一致，与本次代码改动无关 —— 用 `git show HEAD:config/node.json`
+复跑 T3 得 `115 pass / 2 fail`（那两条是 MJPG 五段式断言，属上一轮未提交的采集改动）。
+两条断言互相矛盾（一边要 vpss 开、一边要 vpss 关），**基线取哪种由用户定**，本轮不动配置。
+
+**踩到的坑（本轮修掉，写进 INTERVIEW §4.67）**：第一次 E2E 里 `record.enable=true` 回执 `ok`，
+但一段都没录到 —— `[Mp4Muxer] 参数集不完整（h265 需要 VPS+SPS+PPS）`。
+根因是 **MPP 只在流启动后的头几个 IDR 里带参数集**，而默认 `record.enable=false` 时录制节点
+根本不接触码流 → 参数集永远是空的。修法：`observe_packet()` 在**关闭期也攒参数集**
+（只读、不写盘），并且 `wants_encoded_packet()` 在「参数集没齐」时仍然索取码流，
+攒齐即停（回到零开销）+ 600 帧放弃兜底。
+
+**未做 / 未证**
+
+- 命令**不落盘**：`zoom.ratio` / `record.enable` 重启后回到 `config/node.json` 的值
+  （要持久化得改 `NodeConfigManager`，另一个任务）。
+- `zoom.center`（平移取景）没有命令：本轮只做了倍率；节点侧 `hot_apply_patch` 已支持
+  `{"zoom":{"cx":…,"cy":…}}`，加命令只需在 `media.json` 加一条。
+- 变倍倍率**平滑过渡**（ramp）未做：命令是阶跃，肉眼可见一次跳变。
+- 3 路并发 + 变倍 + 录像的 CPU/磁盘余量未压测（单路实测：变倍 1.8 ms、录制 0.008~0.046 ms/帧）。
+- 只验了 MQTT 通道；UDP 侧命令编解码有单测（T16 A12/A13），但传输层仍未实现（见 protocol/README §6）。
+
+原理 → `INTERVIEW §4.67`。
+
+**补记（同日）**：`src/comm/protocol/README.md` 新增 **§11 附录：全部命令的发送示例**（13 条命令
+逐条 `mosquitto_pub` + 回执 + 9 种失败 `code` 对号入座 + 连发脚本 + 「不覆盖什么」）。
+文档里的 24 个 payload 用一次性脚本对着 `media.json` 核过一遍（`action` 可解析 / `value` 类型与
+范围 / `selector` 策略 / 13 条命令全覆盖），结果 `24 payload / 0 不符 / 全覆盖`；
+脚本是 `/tmp/check_doc_examples.py`（**未入库**，要长期防漂移应并进 T16 守卫）。
+
+**补记（同日 · 逐脚本复跑 + 文档全量同步后的最终回归）**
+
+跑法：逐个 `bash scripts/tests/run_t*.sh`（等价 `make test` 的循环，差别只是不让 `set -e` 在前面红掉后面）：
+
+| 脚本 | 结果 |
+| --- | --- |
+| T11 | `PASS=115 FAIL=0 SKIP=2`（离线 101 + `--run` 14） |
+| T12 | `PASS=7 FAIL=0` |
+| T13 | `PASS=6 FAIL=0` |
+| T14 | `PASS=4 FAIL=0` |
+| T15 | `39 PASS / 0 FAIL / 0 SKIP` |
+| T16 | `63 PASS / 0 FAIL / 0 SKIP` |
+| T1 | `ALL PASS (fails=0)`（18 项） |
+| T2 | `ALL PASS (fails=0)`（53 项） |
+| **T3** | **`passes=118 fails=0 skips=0`**（收口后重跑，见下方 §5.90） |
+| T5 | `passes=65 fails=0 skips=2` |
+| T6 | `全部通过（fail=0）`，**但 MQTT 段 14 条 SKIP**（本轮没起 broker → 29/43） |
+| T7 | `全部 PASS`（264 项） |
+| T8 | `PASS=20 FAIL=0` |
+| T9 | `ALL PASS`（307 项） |
+
+- **T3 那 1 条失败曾判为"基线冲突"**（`scripts/tests/t3_node_json.cpp:258` 断言 ch0 `vpss.enable == false`，
+  而工作树为实测电子变倍已置 `true` + `zoom.ratio=2.0` + push `src_slot=vpss_out`）。**已收口**：
+  默认基线取「`enable=true` + `zoom.ratio=2.0` + push `src_slot=vpss_out`」（= 真机 E2E 验证过的那个状态），
+  断言从"钉死某个 bool"改成**校验两侧口径一致**（`push_src_slot == "vpss_out"` ⟺ `enable && ratio>1`），
+  T3 **118 PASS / 0 FAIL**。取证与动机见 §5.90。
+- 其余 13 套 RC=0（T3 收口后 **14 套全绿**，见 §5.90）；`gen_protocol.py --check` RC=0（13 条命令）；`git diff --check` CLEAN。
+- 本轮**只改文档**（含 `config/node.json` 的 `_comment` 一处文字），未改 C++ / CMake，
+  故未重新编译 —— 上面结果对当前工作树的源码有效。
+
+---
+
+### 5.90 L2 · T3 的"基线冲突"收口：断言不该钉死配置取值，只该钉死两侧不变式（2026-12-09）
+
+**背景**：§5.89 补记里 T3 唯一的红项是 `FAIL : ch0 的 vpss 当前为 enable=false`
+（`t3_node_json.cpp:258`）。它红的不是代码，而是**断言把"某个时刻的配置取值"当成了契约**：
+`VpssNode` 刚出生时是桩，所以当年写下「断言 `enable=false`（不在链路上）」是对的；
+2026-12-08 它变成能用的电子变倍节点、2026-12-09 真机 E2E 又把 ch0 打开 ⇒ 这条断言必然过期。
+
+**改法**（`scripts/tests/t3_node_json.cpp`，B2 段之后）：删掉 `enable == false` 这一条，换成三条
+**不变式**（任何基线都成立，换默认值不用再改测试）：
+
+| 断言 | 守的是什么 |
+| --- | --- |
+| `zoom.ratio ∈ [1.0, 7.0]` | 8× 会被 RGA 驱动拒单（`kMaxZoomRatio` 的实测上限），写超了是**运行期**才炸 |
+| `(push.src_slot == "vpss_out") == (vpss.enable && ratio > 1)` | 两边口径必须一致：`ratio>1` 却仍取 `nv12` ⇒ 变倍白配（画面没变，人眼分不清是配置错还是代码没生效）；`ratio=1` 却取 `vpss_out` ⇒ 每帧一次"取不到槽位"回退告警 |
+| （保留）`ch0 第 2 个节点是 vpss` | 拓扑位置（v1 起就在这，没动） |
+
+**为什么不是"把断言改成 `enable==true`"**：那只是把同一个坑换一个方向踩 —— 下次谁把变倍关掉
+（比如排障）测试又红，而代码一行没错。**测试要钉的是"两侧关系"，不是"某一侧的取值"**；
+这与 T15 第 3 步（配置口径：`ratio` 与 `push.src_slot` 必须一致）是同一条不变式，两处从不同角度守。
+
+**结果**：
+
+```
+./scripts/tests/run_t3_node_json.sh
+==== T3 node.json 自检结果: passes=118 fails=0 skips=0 ====
+RC=0
+```
+
+（断言净变化：删 1 条、加 3 条 ⇒ 116 + 3 − 1 = **118**；`fails` 由 1 → **0**，14 套脚本自此全绿。）
+
+**没变的部分**：`config/node.json` 的取值一个字没改（默认基线 = `enable=true` / `zoom.ratio=2.0` /
+push `src_slot=vpss_out`，即真机 E2E 验证过的状态）；`config/node.json` 里 vpss 段的 `_comment`
+只把"基线待定"改成"这就是基线 + 怎么关"。
+
+**原理与面试说法** → `BUG_CASES §2.57`、`INTERVIEW §4.68`。
+
+
+
+
 
 1. 本文只写**测试证据**；方案写 `DESIGN_MULTI_PIPELINE.md`，现状写 `STATUS.md`，规矩写 `HANDOFF.md`，**已定案 bug 的原理剖析与面试要点写 `BUG_CASES.md`**（分工见 HANDOFF R5）。
 2. 本文超过 ~400 行时，把最早的 L1 行折叠成一行汇总（"2026-11 共 N 次构建通过"），L2/L3 明细保留。

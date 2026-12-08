@@ -22,8 +22,11 @@
 同机 且 单包 > 1 KB 或 > 1 MB/s  → 共享内存 / fd 传递，绝不进 MQTT
 ```
 
-> **2026-12-03 起媒体进程已接一条总线**（`evs_media` 订阅 `evs/v1/media/cmd/#` → `OsdNode::hot_*` → 回执 `/rpy`，见 [src/comm/protocol/README.md](../../src/comm/protocol/README.md) §5），
-> 但**只有控制面的一条 MQTT 命令下行**；下表里 UDP / shm 环 / fd 传递**全部仍是目标态**，不是现状。
+> **2026-12-03 起媒体进程已接一条总线**（`evs_media` 订阅 `evs/v1/media/cmd/#` → 按 `media.json`
+> 的 `node` 分流到 `OsdNode` / `VpssNode` / `RecordNode` 的 `hot_*` → 回执 `/rpy`，见
+> [src/comm/protocol/README.md](../../src/comm/protocol/README.md) §5），
+> 但**只有控制面的一条 MQTT 命令下行**（13 条命令：OSD 开关与元素参数、`zoom.ratio`、`record.enable`；
+> 逐条可复制示例见该 README **§11**）；下表里 UDP / shm 环 / fd 传递**全部仍是目标态**，不是现状。
 > （`media_service.cpp` 现在会建通道，此前"不建通道"的表述已失效。）
 
 ## 2. 事实前提（全部来自仓库已有结论）
@@ -174,6 +177,10 @@
 （2026-12-03 之前这里是 `evt.heartbeat` / `events[]` / `/evt/`，与 media 的 evt 通道一起删掉了。）
 早先版本这里写的是"裸 JSON、无信封"（`{"uptime_s":…}` 直接挂在顶层），那样**同一个 topic 上的
 两种消息没有共同的解析入口**，云端得按 topic 猜格式；现在头统一、体各异，一个 `Decode` 就能分流。
+
+> 上面只是**一封命令长什么样**。13 条媒体命令（OSD 开关 / 元素参数 / `zoom.ratio` / `record.enable`）
+> 的逐条可复制报文、回执原文与失败码，见 [src/comm/protocol/README.md](../../src/comm/protocol/README.md) **§11**；
+> 本文不重复维护那份清单（一处一份，避免漂移）。
 
 ### 5.4 连接参数与三条硬约束
 

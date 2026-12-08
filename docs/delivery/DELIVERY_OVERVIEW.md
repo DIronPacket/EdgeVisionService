@@ -20,7 +20,7 @@
 | N4 | 本地留存可回溯 | 录像节点（fMP4 / ES / NV12 三格式，断电安全） |
 | N5 | 远程受控 + 状态上报 | MQTT 命令通道 + `report/*` 上报（事件化，不刷屏） |
 | N6 | 现场可升级、可回滚，不能一台台拆机 | 应用层 A/B + 组件级升级 + ABI 门禁 + 自动回滚 |
-| N7 | 一手证据可交付、可复验 | 9 套脚本 / ~986 项断言，`make test` 一条命令回归 |
+| N7 | 一手证据可交付、可复验 | 14 套脚本 / ~1122 项断言，`make test` 一条命令回归 |
 
 **本仓库在项目中的位置**：边缘侧的**应用软件与部署/升级体系**（不含内核、驱动、bootloader、算法训练）。
 硬件平台 RK3588S；视觉加速用板端已有的 MPP / RGA / RKNN 运行时，**未引入任何新第三方库**。
@@ -52,7 +52,7 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
    **配置里没有本机绝对路径**（相对路径按主配置文件目录解析，换机免补环境）。
 2. **能力可关**：编译期开关（`BUILD_AI_RKNN` 等）与运行期开关（`ai.enable`、`osd.enable`、
    `EVS_MEDIA_COMM=0`）双层可关，关掉即回到"纯透传零开销"，用于问题隔离与降级。
-3. **验收脚本化**：`make test` 一条命令跑 9 套脚本（不需要人工点页面、不需要真机素材）。
+3. **验收脚本化**：`make test` 一条命令跑 14 套脚本（不需要人工点页面、不需要真机素材）。
 
 ## 3. 指标对照（实测）
 
@@ -75,11 +75,13 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | 升级包体积 | 越界可控 | 组件闭包 **59 MB**（media 8 个 .so / comm 2 / upgrade 3） | §5.51 |
 | 升级幂等 | 同版本不重复下 | 判重命中 `duration_ms=18`、零下载、不切链 | §5.60 |
 | 远程控制 | 命令 + 终态 + 上报 | 4 条命令（check/download/apply/rollback）+ `evt/done|failed`；16 s 收 36 条 detect，结构 0 错 | §5.53 / §5.73 |
-| 可回归性 | 一条命令 | `make test` **RC=0**，9 套脚本 / **~986** 断言 | §5.76 |
+| 媒体控制（运行期热更） | 不重启改行为 | **13 条媒体命令**（OSD 开关/元素参数、`zoom.ratio`、`record.enable`）；真机 E2E：`record.enable=true` → 落盘 `hevc 1920x1080` 可解码、`zoom.ratio=300` → `vpss0` 帧边界生效 | §5.89 |
+| 可回归性 | 一条命令 | `make test` 14 套脚本 / **~1122** 断言（**2026-12-09：14 套 RC=0 全绿**；T3 的旧"vpss 必须 `enable=false`"断言已改成"vpss ↔ push.src_slot 口径一致"，T3 **118/0/0**） | §5.90 |
 | 构建质量 | 0 告警 | `make -j8` RC=0，改动文件重编 **0 warning** | §5.76 |
 
 **"没做到"的话要当场说清**（详见 `ACCEPTANCE.md` §4）：单组件升级的**真机全流程**、4 路并发录像、
-掉电轮转恢复、x86 开发构建、`VpssNode` 的缩放/裁剪逻辑 —— 这些**不在本次交付范围**或**未实测**。
+掉电轮转恢复、x86 开发构建、`VpssNode` 的**任意分辨率缩放/裁剪**（电子变倍已落地，但"链内改分辨率"未做）
+—— 这些**不在本次交付范围**或**未实测**。
 
 ## 4. 三条技术主线（交付的重点）
 
@@ -100,7 +102,7 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | 应用源码 | 三进程 + 7 个库（`common_api` / `frame_pool_api` / `osd_api` / `platform_api` / `pipeline_api` / `comm_api` / `upgrade_api`） | `src/` |
 | 配置 | 链路 / 叠加 / 检测 / 通信 / 升级 / broker 六份 | `config/*.json`、`config/mosquitto.conf` |
 | 部署 | 6 个 unit + `install.sh`（`install` / `layout` / `status` / `uninstall` / `--dry-run`） | `scripts/deploy/` |
-| 验收 | 9 套脚本（T1/T2/T3/T5/T6/T7/T8/T9/T11）+ 单元测试程序 | `scripts/tests/`、`make test` |
+| 验收 | 14 套脚本（T1/T2/T3/T5/T6/T7/T8/T9/T11/T12/T13/T14/T15/T16）+ 单元测试程序 | `scripts/tests/`、`make test` |
 | 诊断 | 崩溃现场采集（信号 handler → 报告 → core）+ 符号化/解析/gcore 脚本 | `src/common/crash/`、`scripts/coredump/` |
 | OTA 工具 | 造包（整包 + 单组件包 + 签名）、沙箱演练、远程 MQTT 升级 | `src/upgrade/toolkit/` |
 | 运行脚本 | `make run-media/comm/upgrade/broker/all`、`make logs`、`make delete-record` | `Makefile`、`scripts/run/` |
@@ -117,16 +119,17 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | P0–P4 | AI 检测：实测预算 → 骨架 → 推理 → 结果消费 → 硬化（deadline 抽帧） | ✅ 已落地（T11 101+19 项） |
 | M2-1 / M2-2 | 跟踪补帧（IOU + 匀速外推）；OSD 动态检测框元素 | ✅ 已落地 |
 | M0–M3 | 升级：解包/校验/停起/帧率 → 组件闭包部署 → 单组件 + ABI 门禁 | ✅ 已落地（T7 264 项） |
-| T1–T11 | 9 套验收脚本，~986 断言 | ✅ 全部绿（`make test` RC=0） |
-| 产品化收尾 | 统一日志级别、指标导出、CI、`VpssNode` 缩放裁剪、扇出/tap、掉电轮转恢复、真机 `/opt` 安装 | ⏳ 见 `ACCEPTANCE.md` §4 |
+| T1–T16 | 14 套验收脚本，~1122 断言 | ✅ **14 套全绿**（T3 断言改为"vpss ↔ push.src_slot 口径一致"后 118/0/0；T6 的 MQTT 段需 broker，否则 14 条 skip） |
+| 运行期控制 | 13 条媒体命令（OSD 开关/元素参数、`zoom.ratio`、`record.enable`），不重启生效 | ✅ 已落地（T16 63 项 + 真机 E2E） |
+| 产品化收尾 | 统一日志级别、指标导出、CI、`VpssNode` 任意分辨率缩放、扇出/tap、掉电轮转恢复、真机 `/opt` 安装 | ⏳ 见 `ACCEPTANCE.md` §4 |
 
 ## 7. 与"量产交付"的差距（一次说清，不藏在角落）
 
 | # | 差距 | 影响 | 现状 / 应对 |
 | --- | --- | --- | --- |
 | G1 | 日志无级别（`printf`/`cout` 混用），无 metrics 导出 | 现场排障靠 grep 关键字 | 关键路径已统一 `[模块名]` 前缀与固定指纹（便于 grep），见 `FIELD_DEBUG.md` §2 |
-| G2 | 无 CI（本地 `make test` 为准） | 回归靠人执行 | 9 套脚本幂等、无需素材，可直接接 CI |
-| G3 | `VpssNode` 缩放/裁剪仍是桩（`return true`） | 非 1080p 源不做缩放 | 采集侧配置 `width/height` 已能覆盖主流场景；缩放列后续任务 |
+| G2 | 无 CI（本地 `make test` 为准） | 回归靠人执行 | 14 套脚本幂等、无需素材，可直接接 CI |
+| G3 | `VpssNode` 只做**电子变倍**（`zoom.ratio`），"链内改分辨率/裁剪拼接"仍是桩 | 非目标分辨率不缩放 | 采集侧 `vi` 的 `width/height` 已覆盖主流场景；变倍用 RGA `blit` 一条指令（1.7 ms/帧），任意缩放列后续任务 |
 | G4 | 扇出拓扑不可达（builder 只连 `i→i+1`） | AI 无法做成"零提交"的旁路 tap | 现为链内异步（主链增量 ≤0.5 ms），业务上够用 |
 | G5 | 掉电轮转恢复未做 | 升级中断在 `ACTIVATING` 需人工 `--rollback` | `evs-rollback.service` + `--status` 可判定并回滚（手工）；自动自愈待做 |
 | G6 | 单组件升级仅沙箱演练 | 真机 `/opt/edgevision` 全流程未跑 | 沙箱已验证切链/回滚/门禁；上真机需 root，属交付实施动作 |
@@ -142,7 +145,7 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | 需要灰度/回滚 | `evs_upgrade --rollback`（或 MQTT `cmd/rollback`）→ `--status` 确认 `phase` 与 `current/previous` |
 | 需要临时降级 | `ai.enable=false` / `osd` 去掉 `enable` / `EVS_MEDIA_COMM=0`（三档，见 `ACCEPTANCE.md` §5） |
 | 需要换素材/换模型 | 只改 `config/*.json`（重编不需要）；改模型注意 `librknnrt` 版本必须与转换端一致（2.3.0） |
-| 需要复验 | `make test`（9 套脚本）；单测口径与新断言见 `ACCEPTANCE.md` §1 |
+| 需要复验 | `make test`（14 套脚本）；单测口径与新断言见 `ACCEPTANCE.md` §1 |
 
 [返回交付文档索引](README.md) · [文档总索引](../README.md)
 

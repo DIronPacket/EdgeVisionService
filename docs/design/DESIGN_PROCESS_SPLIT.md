@@ -152,7 +152,7 @@ target_link_libraries(media_domain INTERFACE pipeline_api platform_api)
 
 | 进程 | 目录（计划 → 实际） | 产物 | 配置 | 主要依赖 | 职责 |
 | --- | --- | --- | --- | --- | --- |
-| 媒体处理 | `src/media/` → **`src/main/media/`** | `evs_media`（+ 兼容壳 `EdgeVisionService`） | `config/node.json` | common + comm + pipeline + platform | 采集/编码/推流；收 `media/cmd`（**2026-12-03 已接**：`media_command_bridge` → `OsdNode::hot_*` → 回执 `/rpy`，`seq=0` 不回执）；发 `media/report/*`（**仍未接**） |
+| 媒体处理 | `src/media/` → **`src/main/media/`** | `evs_media`（+ 兼容壳 `EdgeVisionService`） | `config/node.json` | common + comm + pipeline + platform | 采集/编码/推流；收 `media/cmd`（**2026-12-03 已接**：`media_command_bridge` → **按 `node` 分流到 `OsdNode`/`VpssNode`/`RecordNode` 的 `hot_*`**（2026-12-09）→ 回执 `/rpy`，`seq=0` 不回执）；发 `media/report/*`（**仍未接**，除 `detect`） |
 | 通信服务 | `src/comm/` → **`src/main/comm/`**（`src/comm/` 是库 `comm_api`） | `evs_comm` | `config/comm.json` | common + comm | 命令路由、状态汇聚、心跳超时判定；broker 拉起/守护**尚未实现** |
 | 升级服务 | `src/upgrade/`（库）→ **`src/upgrade/` + `src/main/upgrade/`（骨架 2026-11-15 → 运行时 M0–M3 2026-12-04）** | `evs_upgrade` | `config/upgrade.json` | common + comm + upgrade | 收 `upgrade/cmd/*`、上报 `upgrade/evt/*`、版本/包校验与切换（解包/逐文件校验/原子晋升/多服务停起/健康检查/单组件升级**均已实现**） |
 

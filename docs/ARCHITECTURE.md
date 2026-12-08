@@ -48,7 +48,7 @@ EdgeVisionService/
 │   │   ├── pipeline_builder.{h,cpp}  # T5：拓扑校验 + 装配 + 批量启停
 │   │   ├── encoded_packet.h          # EncodedPacket / AnnexBHasIdr（录像节点的码流载体）
 │   │   ├── module_vi/                # 采集源节点 ViNode
-│   │   ├── module_vpss/              # 预处理节点 VpssNode（转码 + 叠加，处理逻辑待实现）
+│   │   ├── module_vpss/              # 预处理节点 VpssNode（电子变倍：一条 RGA blit 裁 ROI+放大，可总线热更 zoom.ratio）
 │   │   ├── module_push/              # 编码推流节点 PushNode（并向 MemMeta 发布 "encoded"）
 │   │   ├── module_record/            # 录像节点 RecordNode + Mp4Muxer（fmp4 / es / nv12）
 │   │   ├── module_osd/               # 叠加节点 OsdNode（text/box/crosshair/track/pip）+ OsdParams（热更/回写）

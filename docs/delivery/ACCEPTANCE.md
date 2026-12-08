@@ -7,26 +7,36 @@
 
 ```bash
 make -j8          # 构建：RC=0、0 warning
-make test         # 9 套脚本串行；RC=0 表示全部通过
+make test         # 14 套脚本串行；RC=0 表示全部通过
 ```
 
 | 脚本 | 断言数 | 覆盖什么 | 需要真机/硬件？ |
 | --- | --- | --- | --- |
 | `run_t1_zlm_rtsp_key.sh` | 18 | RTSP 服务/流的 key 唯一性、引用计数归零、空指针防护 | 否 |
 | `run_t2_node_config.sh` | 53 | `node.json` 解析 / 校验 / `${global.*}` 展开 / 错误路径可定位 | 否 |
-| `run_t3_node_json.sh` | 116 | 4 路配置契约：拓扑顺序、节点数、OSD 元素（text/crosshair/pip/ai）与顺序 | 否（`ffprobe` 探测素材，缺则 skip） |
+| `run_t3_node_json.sh` | 118 | 4 路配置契约：拓扑顺序、节点数、OSD 元素（text/crosshair/pip/ai）与顺序、`vpss`↔`push.src_slot` 口径一致 | 否（`ffprobe` 探测素材，缺则 skip） |
 | `run_t5_builder.sh` | 65（+2 skip） | `NodeFactory` / `PipelineBuilder`：拓扑校验 R1–R5、装配、连线、批量启停 | 否 |
 | `run_t6_comm.sh` | 43 | UDP/MQTT 通道、pub/sub 回环、重连（真起 broker） | 否 |
 | `run_t7_upgrade.sh` | 264 | 清单/验签/解包/校验/晋升/清理/停起顺序/ABI 门禁/下载自愈/CLI | 否（假 `systemctl`，不碰真实 unit） |
 | `run_t8_deps.sh` | 20 | 库边界：`readelf -d` / `nm -D` / `ldd` 断言（谁不许带 MPP/freetype/RGA/RKNN） | 否 |
 | `run_t9_osd.sh` | 307 | OSD 六类元素、严格校验、RGA PiP 后端与回退、参数对象/热更/回写、`ai` 元素 | 否（RGA 部分条件跳过） |
 | `run_t11_ai.sh` | 101（`--run` 再加 19） | 后处理/抽帧/跟踪/上报结构、构建开关、配置自检、实跑 `draw>0` | 否 |
+| `run_t12_rga.sh` | 7 | `librga_api` SONAME/依赖边界 + 像素级 `crop_to_origin` / `blit`（NV12→NV12、NV12→RGB888、越界拒绝）+ V4L2 采集色转后端 | 是（RGA） |
+| `run_t13_adapters.sh` | 6 | 编解码工厂边界（pipeline 不含 RK 实现头）+ 编码→Annex-B→解码回环 | 是（MPP） |
+| `run_t14_demux_mpp.sh` | 4 | mp4 只 demux 的编码包通路 + 逐包喂硬解（参数集预热 / 旧软解回归） | 是（MPP） |
+| `run_t15_vpss.sh` | 39 | 电子变倍：`ZoomRoi` 纯函数（偶数对齐/帧内/≥2×2）+ 配置口径自洽 + 传输/所有权源码守卫 | 否（纯 CPU 断言） |
+| `run_t16_cmd.sh` | 63 | 媒体命令：patch 形状、范围（`zoom.ratio` 99/700/800）、二进制 TLV 与 JSON 同 patch、`node` 归属、13 条命令与生成物一致 | 否 |
 
-合计 **~986 项离线断言**（T11 实跑口径加 19 项）。约定：
+合计 **~1122 项断言**。约定：
 
 - 全部脚本用 `BUILD="${BUILD:-out}"`，与 `make` 用**同一棵构建树**（曾经有脚本写死 `build/` 链到几周前的旧库，出现"源码改了、自检仍绿"的假绿灯）；
 - `T5` 需要的 `test_builder` 由脚本自己传 `-DBUILD_LEGACY_TEST=ON`，正常构建默认 **OFF**（不污染交付构建）；
 - `skip` 不是失败：条件不满足（缺素材/缺硬件/缺 320 模型）时跳过并打印原因，**判失败只看 `fail`**。
+- **14 套当前全绿（2026-12-09）**：T3 原有的一条红项「ch0 的 vpss 当前为 enable=false」是**断言过期**而非回归
+  —— 当年 `VpssNode` 是桩才断言"不在链路上"，现在它是能用的电子变倍节点、默认配置也确实开着
+  （`enable=true` / `zoom.ratio=2.0` / push `src_slot=vpss_out`）。断言已改成校验**两侧口径一致**
+  （`push.src_slot=="vpss_out"` ⟺ `enable && ratio>1`），T3 **118/0/0**；取证 TESTLOG §5.90、原理 BUG_CASES §2.57。
+- `run_t6_comm.sh` 的 MQTT 段需要 broker 在跑（`make run-broker`），否则 14 条断言 skip（29/43）。
 
 ## 2. 怎么复验（现场/评审照做）
 
@@ -70,7 +80,7 @@ make test         # 9 套脚本串行；RC=0 表示全部通过
 | R1 | 单组件升级**真机全流程**未跑（仅沙箱 + 假 `systemctl`） | 单组件是现场最常用路径 | 验收时在**一台备用机**上做一次 `single comm` + `rollback` 演练 |
 | R2 | 掉电轮转恢复未做（停在 `ACTIVATING`/`HEALTH_CHECKING` 需人工） | 升级中断电是现场现实 | 约定"断电后按 `--status` 判定 → `--rollback`"，写进运维手册（`FIELD_DEBUG.md` §2.6） |
 | R3 | 4 路并发**录像**未实测（单路 + 三格式已实测） | 录像占 I/O 与内存水位 | 验收时按实际码率与保留天数确认磁盘余量 |
-| R4 | `VpssNode` 缩放/裁剪是桩 | 非目标分辨率不缩放 | 交付口径：分辨率由采集侧配置决定，不做链内缩放 |
+| R4 | `VpssNode` 只做电子变倍，"链内改分辨率 / 裁剪拼接"未做 | 非目标分辨率不缩放（变倍已可用：`zoom.ratio` 100…700） | 交付口径：分辨率由采集侧配置决定，变倍用 RGA 一条 `blit`；任意缩放列后续任务 |
 
 ### 4.2 影响运维效率的（可交付，但要配套流程）
 
@@ -78,7 +88,7 @@ make test         # 9 套脚本串行；RC=0 表示全部通过
 | --- | --- | --- | --- |
 | R5 | 日志无级别、无 metrics 导出 | 排障靠 grep 关键字 | 关键路径已有固定指纹（`[print0]`/`[ai0]`/`[configmgr]`/`[crash]`），手册 §2 按指纹查 |
 | R6 | 崩溃报告缺 `dladdr` / `/proc/self/maps` | 共享 `.so` 内崩溃定位不到模块 | 用 `scripts/coredump/` 的 gcore + gdb 全线程；产品化补齐 |
-| R7 | 无 CI | 回归靠人跑 | 9 套脚本幂等、无需素材，可直接接流水线 |
+| R7 | 无 CI | 回归靠人跑 | 14 套脚本幂等、无需素材，可直接接流水线 |
 | R8 | 配置未外置到 `data_root/config` | 现场改配置要动发布目录 | 改前备份；后续把 `config/` 纳入 release 的 `config/` 子目录 |
 
 ### 4.3 技术债（不影响本次交付）
@@ -110,7 +120,7 @@ make test         # 9 套脚本串行；RC=0 表示全部通过
 ## 6. 交付确认清单（可勾选）
 
 - [ ] `make -j8` RC=0、0 warning
-- [ ] `make test` RC=0，9 个脚本全跑、`fails=0`（并核对 `passes` 数与本文 §1 一致）
+- [ ] `make test` RC=0，14 个脚本全跑、`fails=0`（并核对 `passes` 数与本文 §1 一致）
 - [ ] `grep -rn /mnt/ config/` 为空（无本机绝对路径）
 - [ ] 4 路冒烟 ≥25 s：`[print0]` fps ≥29，`[ai0] out` 取放相等、`rga_fail=0`
 - [ ] 退出码 0、`FreeMem` 打印 `50 块 / 150 槽位`

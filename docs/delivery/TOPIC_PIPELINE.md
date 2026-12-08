@@ -56,7 +56,7 @@ MemQueue(OWNER | USER)      ← 节点间唯一通道，深度 20，drop-oldest
 | 编排 | `src/main/media/media_service.cpp` | 崩溃 handler → 配置 → `MemInit` → `build_all` → 信号 → 有序停止 → `FreeMem` |
 
 **收益**：加一路 = 复制一段 JSON；加一个节点类型 = 1 个头 + 1 个 cpp + `register_type` 一行；
-拓扑写错在**装配期**就报错，而不是跑到现场才崩。`T3` 的 116 项断言就是拿这套配置做契约测试。
+拓扑写错在**装配期**就报错，而不是跑到现场才崩。`T3` 的 118 项断言就是拿这套配置做契约测试。
 
 ## 4. 关得掉：零开销透传（Q3 的运行期保险）
 
@@ -68,6 +68,18 @@ MemQueue(OWNER | USER)      ← 节点间唯一通道，深度 20，drop-oldest
 | `EVS_MEDIA_COMM=0` | 不起通信通道，命令/上报全部丢弃（只计数） | 冒烟日志 |
 
 这条纪律的价值在**现场**：怀疑"是不是 AI 拖的" → 关掉 `ai.enable` 再跑一次，5 秒内二分掉。
+
+**运行期还能"远程关"**：OSD 总开关、变倍倍率、录像开关都有总线命令（`0x01xx` 段，共 13 条），
+不重启进程、不碰配置文件：
+
+```bash
+# 关 OSD（ch0）：日志出现 [osd0] 热更: … → enable=false
+mosquitto_pub -h 127.0.0.1 -t evs/v1/media/cmd -q 1 -m \
+'{"v":1,"component":"media","action":"osd.enable","seq":11,"msg":{"channel":0,"value":false}}'
+```
+
+13 条命令的逐条报文与失败码 → `../../src/comm/protocol/README.md` §11；验收 T16（63 项）守"表 ↔ 分发器
+↔ 节点归属"一致，真机 E2E 见 TESTLOG §5.89。**边界**：命令不落盘（重启回配置值）、改链路拓扑仍要重启。
 
 ## 5. 量得准：节点耗时可观测（Q3 的判据）
 
@@ -135,7 +147,7 @@ MemQueue(OWNER | USER)      ← 节点间唯一通道，深度 20，drop-oldest
 
 | 项 | 现状 | 影响 / 应对 |
 | --- | --- | --- |
-| `VpssNode` 处理逻辑 | 仍是桩（透传），缩放/裁剪未实现 | 分辨率由采集侧 `vi` 的 `width/height` 决定；非目标分辨率不缩放 |
+| `VpssNode` 能力 | 已有**电子变倍**（`zoom.ratio` 100…700，一条 RGA `blit` 裁 ROI+放大+色转，输出仍 1920×1080）；"链内改分辨率 / 裁剪拼接"未做 | 分辨率由采集侧 `vi` 的 `width/height` 决定；变倍可通过总线热更（`0x0120`），`vpss.enable` 本身仍需改配置重启 |
 | 扇出（一个源接多条链） | `PipelineBuilder` 只连 `i→i+1`，**不可达** | AI 走"链内异步"而非旁路 tap（见 `TOPIC_AI.md` §3） |
 | 背压 | 只有 drop-oldest，**丢帧无计数指标** | 用"实测 fps + 跨度"间接判断；指标导出列产品化项 |
 | 池容量 | `global.pool.blocks` 仍未接线（固定 50 块） | 1920×1080 NV12 × 50 ≈ 155 MB；多于 4 路需先做 T10a |

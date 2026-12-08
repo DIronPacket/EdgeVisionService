@@ -13,6 +13,7 @@
 - [1. 构建](#1-构建)
 - [1.2 打包发版（版本号 = 语义版本 + 编译戳）](#12-打包发版版本号--语义版本--编译戳)
 - [2. 运行程序与优雅退出](#2-运行程序与优雅退出)
+- [2.8 总线下发媒体控制命令（OSD / 变倍 / 录像开关）](#28-总线下发媒体控制命令osd--变倍--录像开关)
 - [3. 看内存（进程级 / 堆级 / 泄漏）](#3-看内存进程级--堆级--泄漏)
 - [4. 临时探针：写文件、编译、运行（不污染仓库）](#4-临时探针写文件编译运行不污染仓库)
 - [5. 进程 / 端口 / 线程 / 设备](#5-进程--端口--线程--设备)
@@ -335,6 +336,45 @@ tail -f out/logs/comm.log                                     # 期望：收包 
 
 ✅ 实测（2026-11-30）：`make run-broker` → `0.0.0.0:1883` 实听、`RC=0`；`make run-all` → `broker pid=… 端口=1883 已就绪` → `media` → `comm`（`状态 → running`）→ `upgrade`，SIGTERM 后逐个 `rc=0`、`1883 已释放`；broker 日志 `New client connected … evs-comm-<pid>-1`。
 
+### 2.8 总线下发媒体控制命令（OSD / 变倍 / 录像开关）
+
+> **完整清单不在这里**：13 条命令的逐条示例（topic / JSON 原文 / 回执 / 失败码）在
+> [`src/comm/protocol/README.md`](../../src/comm/protocol/README.md) **§11**；本节只放最常用的三条，
+> 用来确认"通道通不通"。
+
+```bash
+# 0) 前置：broker 与媒体进程都在跑
+make run-broker &                 # 或用已有的 1883
+make run-media                    # 另开一个终端；日志要出现「[media/comm] 命令通道已启动: 订阅 …」
+
+PUB=./install/rk3588/bin/mosquitto_pub; SUB=$PUB
+# 1) 订阅回执（另开一个终端，先订阅再发命令，否则 QoS1 也看不到）
+$SUB -h 127.0.0.1 -t 'evs/v1/media/rpy' -q 1 -v
+```
+
+```bash
+# 2) OSD 总开关（ch0）—— 回执 {"code":"ok","dirty":true}
+$PUB -h 127.0.0.1 -t 'evs/v1/media/cmd' -q 1 -m \
+'{"v":1,"component":"media","action":"osd.enable","seq":11,"msg":{"channel":0,"value":false}}'
+
+# 3) 电子变倍（线上是百分比整数 100…700 = 1.00×…7.00×）—— dirty=false（不落盘）
+$PUB -h 127.0.0.1 -t 'evs/v1/media/cmd' -q 1 -m \
+'{"v":1,"component":"media","action":"zoom.ratio","seq":12,"msg":{"channel":0,"value":300}}'
+
+# 4) 录像开关（运行期生效，不重启）
+$PUB -h 127.0.0.1 -t 'evs/v1/media/cmd' -q 1 -m \
+'{"v":1,"component":"media","action":"record.enable","seq":13,"msg":{"channel":0,"value":true}}'
+```
+
+**判读**：
+
+- 命令**落没落地看节点日志**：`[osd0] 热更: …` / `[vpss0] 热更: zoom ratio=3 … 已生效（后端=rga）` /
+  `[rec0] 热更: record.enable=true`；只有回执没有节点日志 = 命令被控制面拦下（回执里 `code` 是失败码）。
+- **`dirty` 的含义**是"变了要不要落盘"：OSD 参数改了 → `true`（关机回写 `config/osd.json`）；
+  `zoom.ratio` / `record.enable` **不落盘** → `false`，重启回到配置文件的值。
+- 失败码 `bad_value` / `unknown_cmd` / `no_channel` / `rejected` 的判读表 → protocol README §11.14。
+- 想用脚本批量发（含超时与回执关联）：protocol README §11.15 的 paho 小脚本。
+
 ---
 
 ## 3. 看内存（进程级 / 堆级 / 泄漏）
@@ -625,7 +665,7 @@ FF=3rdparty/rk3588/ffmpeg/bin
 
 ```bash
 bash scripts/tests/run_t5_builder.sh     | tail -3   # 拓扑/装配校验，期望 passes=64 fails=0 skips=2
-bash scripts/tests/run_t3_node_json.sh   | tail -3   # config/node.json 结构，期望 passes=116 fails=0 skips=0
+bash scripts/tests/run_t3_node_json.sh   | tail -3   # config/node.json 结构，期望 passes=118 fails=0 skips=0
 bash scripts/tests/run_t2_node_config.sh | tail -3   # v1 解析 / v0 适配，期望 ALL PASS (fails=0)
 bash scripts/tests/run_t6_comm.sh        | tail -3   # 通信层：CommManager / UDP 回环 / MQTT 回环，期望「全部通过（fail=0）」
 bash scripts/tests/run_t7_upgrade.sh     | tail -3   # 升级库 + CLI 共 264 项，期望 ALL PASS
