@@ -1477,6 +1477,14 @@ top -H -p "$(pgrep -f evs_media)"                              # 每线程占用
 | 版本戳跟着**打包**走：同一份二进制重打包就换版本号，设备判重永不命中 | `Makefile`（`stamp` target / `.build_stamp`）、`manifest.cpp::CheckManifest`、`slot_manager.cpp::CurrentVersion` | BUG_CASES §2.38（B38）+ 本文 §4.44 |
 | 头文件里有 `im_nn_t`/`imquantize`，RGA3 却做不出 int8（`improcess` 返回成功但静默丢 offset）；同期 `rknn_create_mem` 的 `virt_addr` 读到陈旧值 | `im2d_single.h:264`（`imquantize`）、`im2d_type.h:275-282`/`:303`（`im_nn_t`/`nn`）、`rknn_api.h:85`（cacheable 警告） | BUG_CASES §2.39（B39）+ 本文 §4.45 |
 | 接手文档里「HEAD = 具体 hash / 领先 N 笔未推」每次提交后都失真（自指字段 + 外部状态无法离线自证） | `docs/HANDOFF.md` §0 事实卡（只写死**代码校准点**；HEAD / 领先笔数 / 工作树改为 `git log`·`git status` 查询命令） | 本文 §4.46 |
+| 推流时间轴：时间戳单位（µs 喂给收 ms 的接口）、一帧多包按包推、`ver_stride` 没按 16 对齐 | `zlm_push_server.cpp::sendFrame()`（改按帧推 + 单位换算）、`rk_mpp_encoder.cpp::open()`（`prep:ver_stride` 取 1088） | BUG_CASES §2.51（B51）+ 本文 §4.62 |
+| `push.gop` 配了没接线 → I 帧 5 s 一个 → 直播恒定「起播落后」 | `EncoderInterface::open()` 第 6 参 `gop`、`module_push.cpp::start()`、`rk_mpp_encoder.cpp::open()` 的 `rc:gop` | BUG_CASES §2.52（B52）+ 本文 §4.63 |
+| 编码器输入缓冲走 MPP 默认组（可能 cached）且从不 `sync` → 运动时横条 | `rk_mpp_encoder.cpp::open()`（`mpp_buffer_group_get_internal(..., MPP_BUFFER_TYPE_DRM)`）、`::encode()`（`mpp_buffer_sync_end`） | BUG_CASES §2.53（B53）+ 本文 §4.64 |
+| 假 1080p（YUYV 640×480 写死 + RGA 放大）、相机重复帧、libswscale 无 NEON | `v4l2_capture.cpp::parse_src_param()` / `EnsureMjpegDecoder()` / `DecodeMjpegFrame()` / `read_frame()` 逐字节判重 / `ConvertYuv420ToNv12()` | BUG_CASES §2.54（B54）+ 本文 §4.65 |
+| 电子变倍：`blit()` 就是缩放；节点自持输出帧怎么让下游看见（槽位 + 所有权） | `module_vpss.cpp::process_frame()` / `VpssNode::ZoomRoi()`、`MemMeta.h::frame(name)` + `FrameRef`、`module_push.h::src_slot_` | BUG_CASES §2.55（B55）+ 本文 §4.66 + TESTLOG §5.88 |
+| 运行期开关（录像）：push 的一次性快照、`wants_encoded_packet()` 用配置项、参数集只从"正在录的码流"里攒 | `module_push.cpp::publish_encoded_packet()`（每帧重算）、`module_record.cpp::wants_encoded_packet()` / `observe_packet()`、`media_command_bridge.cpp` | BUG_CASES §2.56（B56）+ 本文 §4.67 + TESTLOG §5.89 |
+| 断言钉「两侧不变式」，不钉某一时刻的配置取值（T3 长期红一条、代码没错） | `scripts/tests/t3_node_json.cpp`（vi.src 五段 / `vpss ↔ push.src_slot` 三段）、`scripts/tests/run_t15_vpss.sh` 源码守卫 | BUG_CASES §2.57（B57）+ 本文 §4.68 + TESTLOG §5.90 |
+| 输出槽位"每帧都在"契约：停止发布 ≠ 下游取不到，池化块的槽位有记忆（倍率回 1.00× 画面冻结） | `module_vpss.cpp::run()` 透传分支 + `mount_src_as_output()`（`FrameRef` 借用挂 `out_slot_`）、`MemPool.cpp::release()`（`block->reset()` 不清槽位表） | BUG_CASES §2.58（B58）+ 本文 §4.69 + TESTLOG §5.91 |
 
 
 
