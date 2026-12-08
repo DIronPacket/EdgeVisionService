@@ -24,10 +24,10 @@ make test         # 14 套脚本串行；RC=0 表示全部通过
 | `run_t12_rga.sh` | 7 | `librga_api` SONAME/依赖边界 + 像素级 `crop_to_origin` / `blit`（NV12→NV12、NV12→RGB888、越界拒绝）+ V4L2 采集色转后端 | 是（RGA） |
 | `run_t13_adapters.sh` | 6 | 编解码工厂边界（pipeline 不含 RK 实现头）+ 编码→Annex-B→解码回环 | 是（MPP） |
 | `run_t14_demux_mpp.sh` | 4 | mp4 只 demux 的编码包通路 + 逐包喂硬解（参数集预热 / 旧软解回归） | 是（MPP） |
-| `run_t15_vpss.sh` | 39 | 电子变倍：`ZoomRoi` 纯函数（偶数对齐/帧内/≥2×2）+ 配置口径自洽 + 传输/所有权源码守卫 | 否（纯 CPU 断言） |
+| `run_t15_vpss.sh` | 41 | 电子变倍：`ZoomRoi` 纯函数（偶数对齐/帧内/≥2×2）+ 配置口径自洽 + 传输/所有权/透传挂载源码守卫 | 否（纯 CPU 断言） |
 | `run_t16_cmd.sh` | 63 | 媒体命令：patch 形状、范围（`zoom.ratio` 99/700/800）、二进制 TLV 与 JSON 同 patch、`node` 归属、13 条命令与生成物一致 | 否 |
 
-合计 **~1122 项断言**。约定：
+合计 **~1124 项断言**。约定：
 
 - 全部脚本用 `BUILD="${BUILD:-out}"`，与 `make` 用**同一棵构建树**（曾经有脚本写死 `build/` 链到几周前的旧库，出现"源码改了、自检仍绿"的假绿灯）；
 - `T5` 需要的 `test_builder` 由脚本自己传 `-DBUILD_LEGACY_TEST=ON`，正常构建默认 **OFF**（不污染交付构建）；
@@ -35,7 +35,8 @@ make test         # 14 套脚本串行；RC=0 表示全部通过
 - **14 套当前全绿（2026-12-09）**：T3 原有的一条红项「ch0 的 vpss 当前为 enable=false」是**断言过期**而非回归
   —— 当年 `VpssNode` 是桩才断言"不在链路上"，现在它是能用的电子变倍节点、默认配置也确实开着
   （`enable=true` / `zoom.ratio=2.0` / push `src_slot=vpss_out`）。断言已改成校验**两侧口径一致**
-  （`push.src_slot=="vpss_out"` ⟺ `enable && ratio>1`），T3 **118/0/0**；取证 TESTLOG §5.90、原理 BUG_CASES §2.57。
+  （三段：`!enable` → 只能 `nv12`；`ratio>1` → 必须 `vpss_out`；`ratio=1` → 两者皆可），T3 **118/0/0**；
+  取证 TESTLOG §5.90、原理 BUG_CASES §2.57。
 - `run_t6_comm.sh` 的 MQTT 段需要 broker 在跑（`make run-broker`），否则 14 条断言 skip（29/43）。
 
 ## 2. 怎么复验（现场/评审照做）

@@ -69,7 +69,7 @@
 | B54 | 用户报「**镜头一动就拖影/糊**」（横条纹修好后剩下的） | 三条叠加，全被「静止画面」掩盖：① 采集层 `S_FMT` **写死 YUYV**，配置只写 `dev:/dev/video0` → 实际 `YUYV 640x480` 再被 RGA 放大 3 倍（横向 3×、纵向 2.25×，画幅比例都变）⇒「假 1080p」；② 该 UVC 相机弱光下**每 ~7 帧重复 1 帧（16%）**，重复帧被编码两次 = 「画面卡住一帧」；③ 本机 `libswscale` **无 NEON**，1080p YUVJ→NV12 要 14.3 ms（真 1080p 一来就成瓶颈） | 工作树（2026-12-08，采集层新增 `MJPG` 格式段 → `V4L2_PIX_FMT_MJPEG` + libavcodec 软解 + 帧字节级去重 + 手写 LUT 转换 2.35 ms；`config/node.json` ch0 改 `dev:/dev/video0:1920:1080:MJPG:30`；`vi0` 8.1 ms、画面文字清晰、重复帧丢弃、`实测=24.9 fps`（相机真实唯一帧率）；见 §2.54） | §2.54 |
 | B55 | 「配了电子变倍画面没变」：日志说 `电子变倍已就绪`、`变倍首帧 ROI=(480,270) 960x540`、耗时还更好看，RTSP 流却和没开一样 | 变倍本身没错（`blit` 的 `srect≠drect` 就是缩放），错在**改内存方案时丢了下游找帧的契约**：为了省 190 MiB 把输出帧从"每块一份（挂块槽位）"改成"节点自持 12 帧环"，帧就不再出现在槽位里 ⇒ `PushNode` 取到 `nullptr` ⇒ 静默回退全幅 `nv12`（只有一行告警）。想挂回槽位又撞上 `MemMeta` 的**槽位即所有权**：`clear()`（`FreeMem()`）会 delete 槽位里的对象，与节点自己的 `release_out_frames()` 双重 delete；改用借用视图 `FrameRef` 后，下游若仍用 `data<FrameBuffer*>()` 会命中类型校验并**每帧刷一行 stderr** | 工作树（2026-12-08，`MemMeta` 新增 `FrameRef` + `slot_free<FrameRef*>` + `frame(name)`（两种挂法都认）；`VpssNode::next_out_frame()` 每帧 `set_ptr(out_slot_, new FrameRef(dst))`、`release_out_frames()` 独家负责释放；`ZoomRoi()` 纯函数保证 4:2:0 偶数/帧内/≥2×2；`PushNode` 新增 `src_slot` + 取不到时回退 `nv12` 并**告警一次**；`need_process_`/`run()` 判据都算上 `zoom_enabled_`；T15 新增 3 条 grep 源码守卫。实测 `vpss0=1.78~1.98 ms`、24.9~25.7 fps、PSNR 中心 2× 假设 **24.0 dB** ≫ 未变倍 11.6 dB、`make test` RC=0；见 §2.55） | §2.55 |
 | B56 | 远程发 `record.enable=true`，回执是 `{"code":"ok"}`、控制面日志也打「热更: record.enable=true」，**盘上一个文件都没有** | 运行期开关要穿过**三层各自的快照/判据**，而三层都"按自己的规则正确地"把录制关掉了：① `PushNode::start()` 只在启动时扫一次下游 `wants_encoded_packet()`，配置里 `record.enable=false` ⇒ `publish_encoded_=false` 焊死，命令打开录制后块上**永远没有 `"encoded"` 槽位**；② `RecordNode` 用配置项 `enable_` 判"要不要写盘"，而命令改的是运行期开关 ⇒ 判据仍为假；③ 即便写盘，MPP 只在**第一个 IDR** 里带 VPS/SPS/PPS，开录那一刻参数集早已过去 ⇒ `mp4_muxer` 开段失败（"参数集不完整"） | 工作树（2026-12-09，`publish_encoded_packet()` **每帧重算**下游是否要码流；`RecordNode` 增 `std::atomic<bool> live_enable_`，`wants_encoded_packet()` 改成「非 nv12 且（运行期开关为真 或 参数集还没齐）」；关闭期也跑 `observe_packet()` 只读攒参数集（攒齐即停发、回到零开销）；T16 加 9 条源码守卫；真机 E2E `record.enable=true` → 落盘 `hevc 1920x1080`/ffprobe 可解码；见 §2.56） | §2.56 |
-| B57 | 「`make test` 里 T3 永远红一条，但代码一行没错」：`FAIL : ch0 的 vpss 当前为 enable=false` | 断言把**某个时刻的配置取值**当成了契约：`scripts/tests/t3_node_json.cpp:258` 写着 `enable == false`，因为当年 `VpssNode` 是桩、"不在链路上"；2026-12-08 它变成能用的电子变倍节点、默认配置随之 `true` ⇒ 断言必然过期。**同一类坑第二次**（B45 是 `elements.size()==3` 追不上 `pip`/`ai`），说明毛病不在"数值没跟着改"，而在**断言对象选错了**：钉的是"某一侧的取值"而不是"两侧的关系" | 去掉 `enable == false`，换成三条不随基线变化的不变式：`zoom.ratio ∈ [1,7]`、`(push.src_slot=="vpss_out") == (vpss.enable && ratio>1)`、（保留）拓扑位置 `nodes[1].type=="vpss"`。T3 116→**118 / 0 fail**；默认配置取值一个字没改 | §2.57 |
+| B58 | 「倍率发回 100（1.00×）画面就死住了」：RTSP 推流停在最后一帧，客户端不报错、服务端不崩；再把倍率发到 ≥2.0，画面立刻恢复运动 —— 中间没有任何日志异常 | `VpssNode` 在 ratio≤1 时正确切回透传，但**漏掉了"已经承诺过的输出槽位"**：`run()` 透传分支只是 `push_input_pipe(block)`，没有再挂 `out_slot_`。而槽位是挂在**池化块**上的，`MemPool::release()` 只做 `block->reset()`（**不回收槽位**），块回到空闲链后被 `ViNode` 重新 `set_ptr("nv12", …)`、再流到 vpss —— 于是这块上仍留着**上一轮**挂的 `FrameRef`（指向变倍输出帧环里的某一帧）。`PushNode` 按 `src_slot_="vpss_out"` 每帧都能**取到帧**（因此一条告警都不打），只是取到的那张图**永远不变** ⇒ 编码器每帧编同一张图 ⇒ 客户端看到的是"卡住的画面"。这就是"**发布方停止发布 ≠ 下游取不到**"：池化块的槽位有记忆 | 工作树（2026-12-09，`VpssNode::run()` 透传分支加 `mount_src_as_output(block)` —— 变倍关闭时把**本帧源帧**以 `FrameRef` 借用方式挂到 `out_slot_`（零拷贝零额外内存，`src_slot_==out_slot_` 时跳过），reconcile 日志改成"切回透传"；`push.src_slot="vpss_out"` 从此全倍率常驻不用改；T15 加 4d/4e 两条源码守卫、T3/T15 的配置口径放宽为三段；实测 2.0×→1.00× PSNR 从"冻结"的 46.6 dB 掉到 13.5 dB（帧内容确实换了），见 §2.58） | §2.58 |
 
 
 
@@ -3309,4 +3309,106 @@ RTSP 画面正常、变倍功能确实在用 —— 说明不是代码回归，�
 
 
 
+
+## 2.58 B58 · 「倍率发回 100 画面就死住」：**停止发布 ≠ 下游取不到** —— 池化块的槽位有记忆（2026-12-09）
+
+**现象**（真机 E2E，RTSP 客户端 `ffplay` + 定点抓帧）：
+
+```
+基线 zoom.ratio=2.0（push.src_slot="vpss_out"）→ 画面正常，2 秒间隔两张截图 PSNR 47.1 dB（场景静止，正常）
+总线下发 zoom.ratio=100（=1.00×，回执 ok）→ 画面**停在最后一帧**：
+    2 秒间隔两张截图 PSNR 46.6 dB 且**完全相同**（去重后只剩 1 张 hash），客户端无报错、服务端无异常日志
+再下发 zoom.ratio=250 → 画面立刻恢复运动（PSNR 12.4 dB，帧内容换了）
+```
+
+关键迷惑点：**没有任何告警**。`PushNode` 那句"块上没有 `vpss_out` 槽位，已回退编码 `nv12`"
+一次都没打 —— 因为它**每帧都成功取到了帧**。
+
+**根因（函数级）**
+
+```
+VpssNode::run()                       module_vpss.cpp
+  for (;;) {
+    if (zoom_pending_) reconcile_zoom();          ← ratio≤1 ⇒ zoom_enabled_=false
+    block = m_queue.getBlock(100);
+    if (!enable_ || !need_process_ || (!pre_opened_ && !zoom_enabled_)) {
+        push_input_pipe(block);                   ← ★ 修复前：就此放过，out_slot_ 一帧都没挂
+        m_queue.release(block);  continue;
+    }
+    dst = next_out_frame(block, src);             ← 变倍路径：set_ptr(out_slot_, new FrameRef(dst))
+    …
+  }
+
+MemPool::release(block)               MemPool.cpp
+  block->reset();                                 ← 只清"使用中"标志，**不动槽位表**
+
+ViNode::run()                         module_vi.cpp
+  block->_memMeta->set_ptr("nv12", new FrameBuffer(…))   ← 只覆盖 nv12，vpss_out 原封不动留着
+```
+
+于是同一个池块第二次流到 `PushNode` 时，`_memMeta->frame("vpss_out")` 仍然返回**上一轮**那个
+`FrameRef` → 指向变倍输出帧环里的第 k 帧 → **内容永远相同**。编码器逐帧编同一张图，
+H.265 的 P 帧全部是"无变化"，客户端解码出来就是一张静止画面（时间戳还在走，所以播放器
+不觉得断流，也不会重连 —— 这正是"看起来像卡死、但协议层一切正常"的来源）。
+
+**为什么配置期测试没抓到**
+
+T3/T15 守的是**配置口径**（`ratio>1 ⟺ src_slot=vpss_out`），而这是个**运行期状态迁移**缺陷：
+配置一直自洽（`enable=true` / `src_slot="vpss_out"` 一个字没改），只是倍率在跑的过程中跨过了
+1.0。任何"读配置做断言"的测试都不可能看见它 —— 必须要么跑真机链路，要么守源码形状。
+`module_vpss/README.md` 当年还写着"ratio 回到 1.0 会回退编码全幅 nv12 并告警一次，别当 bug 报"，
+把缺陷**写成了规格**（最贵的一类文档债：它让下一个人主动放弃排查）。
+
+**解决措施**
+
+1. `VpssNode::run()` 透传分支 → `mount_src_as_output(block)`：变倍关闭时把**本帧源帧**
+   以 `FrameRef` 借用方式挂到 `out_slot_`（零拷贝、零额外内存，与变倍路径同一套借用语义）。
+   于是 `out_slot_` 的契约变成 **"只要 `enable_` 为真，每帧都指向本帧"**：
+   处理过 → 输出帧环里的帧；没处理 → 源帧本身。
+2. 两条边界写在函数注释里：`src_slot_ == out_slot_`（原地叠加）时跳过（否则把源槽位改成借用型
+   → 源帧失去所有者）；`enable_=false`（节点本身关了）时**不**挂（下游按既有语义回退 `nv12`，
+   这是配置者显式选择，不是缺陷）。
+3. 文档全面改口径：`module_vpss/README.md` §5、`comm/protocol/README.md` §3.1/§9/§11.11、
+   `config/README.md` §5.2、`config/node.json` 的 `_comment` —— 从"会回退、会卡"改成
+   "**切回透传，槽位仍每帧挂着源帧，`push.src_slot` 不用改**"。
+4. 回归守卫（T15 41 项、T3 118 项，2026-12-09 实跑 `0 FAIL`）：
+   - T15 §4d `mount_src_as_output(block)` 必须出现在源码里；
+   - T15 §4e 挂载必须是 `set_ptr(out_slot_, new FrameRef(src))`（借用，不是转移所有权）；
+   - T3/T15 的配置口径放宽成三段（`!enable`→`nv12`；`ratio>1`→`vpss_out`；`ratio=1`→皆可），
+     因为 `ratio=1` 从此不再产生"白回退"。
+
+**验证（真机，2026-12-09）**
+
+```
+2.0× 两张（2 s 间隔）           PSNR 47.07 dB
+下发 100 → 1.00× 两张           PSNR 43.58 dB（场景静止的正常量级）
+2.0× vs 1.00× 相邻两帧          PSNR 13.49 dB  ← 修复前是 46.6（= 没换帧），现在是真换了
+下发 250 → 2.50× vs 前一张      PSNR 12.42 dB
+日志：[vpss0] 热更: zoom.ratio=1 → 变倍已关闭（本节点切回透传："vpss_out" 每帧借用源帧…）
+截图人工确认：1.00× 是**全幅实时画面**（OSD 文字与整幅桌面都在），不再是 2× 的裁切区域
+```
+
+**可复用教训**
+
+- **池化对象的槽位是"粘的"**：谁在某块上挂过槽位，这块回到池里再被捞出来时槽位可能还在。
+  因此"发布"是一条**每帧都要履行**的契约，不是"这次没有就不挂"。
+- **下游的兜底不能替代上游的契约**：`PushNode` 的"取不到就回退 `nv12`"只挡得住 `nullptr`，
+  挡不住"取到一个**旧的**非空指针"。二者的日志表现相反（前者告警一次，后者完全安静），
+  而后者更难查。
+- **"文档把缺陷写成规格"要优先修**：`README` 里那句"别当 bug 报"直接让人跳过了唯一线索。
+
+**面试怎么讲**
+
+一句话 —— "**这是'发布方停止发布，不等于下游取不到'的经典变体**：槽位挂在池化块上，
+块被复用时槽位不会被清，于是下游每帧都拿到了**同一个非空的旧指针**，画面冻结但零报错。"
+
+展开：现象是"推流卡住"，第一反应都会去查编码器/网络/ZLM。我的定位办法是**用数据否掉分支**：
+连抓两张截图算 PSNR —— 冻结的话两帧会几乎完全相同（46.6 dB）；再把倍率升到 2.5 立刻恢复，
+说明编码器和链路都是好的，问题只可能在"每帧送去编码的那张图"。于是问题收窄成"这张图的来源
+为什么不变"，顺着 `push.src_slot="vpss_out"` 往上找 `VpssNode`：它明明收到了新帧
+（`nv12` 槽位每帧都被 `ViNode` 覆盖），但 ratio≤1 的分支没有履行"挂 `out_slot`"的契约。
+修法不是给下游加"检测旧帧"，而是**让上游把契约补齐**（透传时挂源帧本身，借用 + 零拷贝），
+顺带把 `push.src_slot` 变成"全倍率常驻"的配置，用户再也不用跟着倍率改链路。
+测试上加了两条**源码形状守卫**（因为这是运行期状态迁移，配置断言天然看不见），
+并把文档里"这是预期行为"的错误结论一起改掉 —— 这条比代码更重要。
 

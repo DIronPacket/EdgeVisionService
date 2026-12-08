@@ -80,7 +80,7 @@
         {
           "type": "vpss",
           "name": "vpss",
-          "_comment": "图像处理节点（电子变倍 + 格式转换）。enable=false = 纯透传（零拷贝、零额外内存，接进链路与不接等价）。★ 默认基线（2026-12-09 起）= enable=true + zoom.ratio=2.0 + 下游 push.src_slot=\"vpss_out\"（= 真机 E2E 验证过的状态；T3 不再断言 enable 的取值，只校验「vpss ↔ push.src_slot 口径一致」，见 TESTLOG §5.90）。要回到全幅：把 zoom.ratio 改成 1.0（要么走总线命令 0x0120 发 100，要么手改本文件后重启——ratio<=1 时本节点不发 vpss_out，push 会回退 nv12 并告警一次，所以两者要一起改）。开电子变倍三步：① 本段 enable=true、zoom.ratio 设 1.0~7.0（>4 会告警画质，8 被 RGA 驱动拒单）；② push 段 src_slot 改成 \"vpss_out\"（否则推流仍编码全幅）；③ 输出分辨率不变（1920x1080），push/record 的 width/height 不用动。倍率可总线下发热更（命令 0x0120 = int 100…700，帧边界生效、不落盘），enable 本身不支持运行期改。实现 = 一条 RGA blit（裁 ROI + 放大 + 色转），1.7 ms/帧，CPU 不碰像素；字段全集见 src/pipeline/module_vpss/README.md §2 与 config/README.md §5.2。",
+          "_comment": "图像处理节点（电子变倍 + 格式转换）。enable=false = 纯透传（零拷贝、零额外内存，接进链路与不接等价）。★ 默认基线（2026-12-09 起）= enable=true + zoom.ratio=2.0 + 下游 push.src_slot=\"vpss_out\"（= 真机 E2E 验证过的状态；T3 不再断言 enable 的取值，只校验「vpss ↔ push.src_slot 口径一致」，见 TESTLOG §5.90）。要回到全幅：把 zoom.ratio 改成 1.0（要么走总线命令 0x0120 发 100，要么手改本文件后重启）—— 2026-12-09 起 ratio<=1 只是切回透传，vpss_out 槽位仍每帧挂着源帧（全幅实时画面），push 段一行都不用改（此前会读到残留旧帧而卡帧，见 BUG_CASES §2.58）。开电子变倍三步：① 本段 enable=true、zoom.ratio 设 1.0~7.0（>4 会告警画质，8 被 RGA 驱动拒单）；② push 段 src_slot 改成 \"vpss_out\"（否则推流仍编码全幅）；③ 输出分辨率不变（1920x1080），push/record 的 width/height 不用动。倍率可总线下发热更（命令 0x0120 = int 100…700，帧边界生效、不落盘），enable 本身不支持运行期改。实现 = 一条 RGA blit（裁 ROI + 放大 + 色转），1.7 ms/帧，CPU 不碰像素；字段全集见 src/pipeline/module_vpss/README.md §2 与 config/README.md §5.2。",
           "config": {
             "enable": true,
             "src_slot": "nv12",
@@ -200,7 +200,7 @@
           "type": "print",
           "name": "print",
           "config": {
-            "enable": true,
+            "enable": false,
             "interval": 30
           }
         }
@@ -243,8 +243,8 @@
           "type": "print",
           "name": "print",
           "config": {
-            "enable": true,
-            "interval": 30
+            "enable": false,
+            "interval": 60
           }
         }
       ]
@@ -286,8 +286,8 @@
           "type": "print",
           "name": "print",
           "config": {
-            "enable": true,
-            "interval": 30
+            "enable": false,
+            "interval": 60
           }
         }
       ]

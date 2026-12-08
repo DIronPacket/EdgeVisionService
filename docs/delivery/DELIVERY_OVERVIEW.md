@@ -20,7 +20,7 @@
 | N4 | 本地留存可回溯 | 录像节点（fMP4 / ES / NV12 三格式，断电安全） |
 | N5 | 远程受控 + 状态上报 | MQTT 命令通道 + `report/*` 上报（事件化，不刷屏） |
 | N6 | 现场可升级、可回滚，不能一台台拆机 | 应用层 A/B + 组件级升级 + ABI 门禁 + 自动回滚 |
-| N7 | 一手证据可交付、可复验 | 14 套脚本 / ~1122 项断言，`make test` 一条命令回归 |
+| N7 | 一手证据可交付、可复验 | 14 套脚本 / ~1124 项断言，`make test` 一条命令回归 |
 
 **本仓库在项目中的位置**：边缘侧的**应用软件与部署/升级体系**（不含内核、驱动、bootloader、算法训练）。
 硬件平台 RK3588S；视觉加速用板端已有的 MPP / RGA / RKNN 运行时，**未引入任何新第三方库**。
@@ -76,7 +76,7 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | 升级幂等 | 同版本不重复下 | 判重命中 `duration_ms=18`、零下载、不切链 | §5.60 |
 | 远程控制 | 命令 + 终态 + 上报 | 4 条命令（check/download/apply/rollback）+ `evt/done|failed`；16 s 收 36 条 detect，结构 0 错 | §5.53 / §5.73 |
 | 媒体控制（运行期热更） | 不重启改行为 | **13 条媒体命令**（OSD 开关/元素参数、`zoom.ratio`、`record.enable`）；真机 E2E：`record.enable=true` → 落盘 `hevc 1920x1080` 可解码、`zoom.ratio=300` → `vpss0` 帧边界生效 | §5.89 |
-| 可回归性 | 一条命令 | `make test` 14 套脚本 / **~1122** 断言（**2026-12-09：14 套 RC=0 全绿**；T3 的旧"vpss 必须 `enable=false`"断言已改成"vpss ↔ push.src_slot 口径一致"，T3 **118/0/0**） | §5.90 |
+| 可回归性 | 一条命令 | `make test` 14 套脚本 / **~1124** 断言（**2026-12-09：14 套 RC=0 全绿**；T3 的旧"vpss 必须 `enable=false`"断言已改成"vpss ↔ push.src_slot 口径一致"，T3 **118/0/0**） | §5.90 |
 | 构建质量 | 0 告警 | `make -j8` RC=0，改动文件重编 **0 warning** | §5.76 |
 
 **"没做到"的话要当场说清**（详见 `ACCEPTANCE.md` §4）：单组件升级的**真机全流程**、4 路并发录像、
@@ -119,7 +119,7 @@ current → releases/<ver>      previous → releases/<ver>   ← 一次 rename 
 | P0–P4 | AI 检测：实测预算 → 骨架 → 推理 → 结果消费 → 硬化（deadline 抽帧） | ✅ 已落地（T11 101+19 项） |
 | M2-1 / M2-2 | 跟踪补帧（IOU + 匀速外推）；OSD 动态检测框元素 | ✅ 已落地 |
 | M0–M3 | 升级：解包/校验/停起/帧率 → 组件闭包部署 → 单组件 + ABI 门禁 | ✅ 已落地（T7 264 项） |
-| T1–T16 | 14 套验收脚本，~1122 断言 | ✅ **14 套全绿**（T3 断言改为"vpss ↔ push.src_slot 口径一致"后 118/0/0；T6 的 MQTT 段需 broker，否则 14 条 skip） |
+| T1–T16 | 14 套验收脚本，~1124 断言 | ✅ **14 套全绿**（T3 断言改为"vpss ↔ push.src_slot 口径一致"后 118/0/0；T6 的 MQTT 段需 broker，否则 14 条 skip） |
 | 运行期控制 | 13 条媒体命令（OSD 开关/元素参数、`zoom.ratio`、`record.enable`），不重启生效 | ✅ 已落地（T16 63 项 + 真机 E2E） |
 | 产品化收尾 | 统一日志级别、指标导出、CI、`VpssNode` 任意分辨率缩放、扇出/tap、掉电轮转恢复、真机 `/opt` 安装 | ⏳ 见 `ACCEPTANCE.md` §4 |
 

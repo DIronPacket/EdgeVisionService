@@ -97,11 +97,11 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `enable` | bool | `false` = 纯透传（零拷贝、零额外内存）。**默认基线（2026-12-09 起）= `true`**（ch0 在线电子变倍，真机 E2E 验证过的状态）；T3 不再断言这个取值，只校验「`vpss.enable && ratio>1` ⟺ `push.src_slot=="vpss_out"`」的口径一致（TESTLOG §5.90） |
+| `enable` | bool | `false` = 纯透传（零拷贝、零额外内存）。**默认基线（2026-12-09 起）= `true`**（ch0 在线电子变倍，真机 E2E 验证过的状态）；T3 不再断言这个取值，只校验「`vpss ↔ push.src_slot`」的口径一致（三段：`enable=false` → 只能 `nv12`；`ratio>1` → 必须 `vpss_out`；`ratio=1` → 两者皆可，因为透传分支也挂 `vpss_out`；TESTLOG §5.90/§5.91） |
 | `src_slot` / `out_slot` | string | 输入/输出槽位名（`nv12` → `vpss_out`） |
 | `dst_fmt` | string | 目标格式；空 = 不变 |
 | `align` | int | 宽高对齐（默认 16） |
-| `zoom.ratio` | float | **电子变倍倍率 1.0~7.0**（8× 被 RGA 驱动拒单，>4 只告警画质）；实现是一条 RGA `blit`（裁 ROI + 放大 + 色转），**输出分辨率不变** |
+| `zoom.ratio` | float | **电子变倍倍率 1.0~7.0**（8× 被 RGA 驱动拒单，>4 只告警画质）；实现是一条 RGA `blit`（裁 ROI + 放大 + 色转），**输出分辨率不变**。★ **`ratio=1.0` 不是"关节点"**：节点切回透传，`vpss_out` 仍每帧挂着源帧（全幅实时画面），所以 `push.src_slot="vpss_out"` 的链路可以常驻不改（2026-12-09 修，见 BUG_CASES §2.58） |
 | `zoom.cx` / `zoom.cy` | float | 取景中心（0~1，相对整幅；越界夹紧） |
 | `out_frames` | int | 节点自持输出帧环（2~32，默认 12） |
 

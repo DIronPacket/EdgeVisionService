@@ -482,7 +482,7 @@ void VpssNode::recompute_need_process()
 // 把期望值落地（只在 run 线程调用，帧边界处）。
 //
 // 三种情况：
-//   ① ratio<=1：关变倍 → 不再产出 out_slot（下游 push.src_slot 指向它会回退全幅）
+//   ① ratio<=1：关变倍 → 回到透传（out_slot 每帧借用源帧，下游取到的仍是本帧全幅）
 //   ② ratio>1 且当前没开：open_zoom() 建 RGA + 判后端，然后重算 need_process_
 //   ③ ratio>1 且已开：只换倍率/中心，下一帧的 blit 直接用新值
 void VpssNode::reconcile_zoom()
@@ -512,8 +512,8 @@ void VpssNode::reconcile_zoom()
     recompute_need_process();
     if (was_enabled)
       std::cout << "[" << get_full_name() << "] 热更: zoom.ratio=" << ratio
-                << " → 变倍已关闭（本节点不再产出 \"" << out_slot_
-                << "\"；push.src_slot 指向它时会回退编码全幅 nv12 并告警一次）"
+                << " → 变倍已关闭（本节点切回透传：\"" << out_slot_
+                << "\" 每帧借用源帧，下游照常取得到本帧的全幅画面）"
                 << std::endl;
     return;
   }
@@ -646,6 +646,13 @@ void VpssNode::run()
     //   （pre_opened_==false），只看它会把变倍帧全判成透传。
     if (!enable_ || !need_process_ || (!pre_opened_ && !zoom_enabled_))
     {
+      // 但 out_slot_ 的"每帧都在"契约不能断（BUG_CASES B58）：
+      //   变倍从 2.0 热更回 1.0 就走到这里，若这帧不挂，块上会残留上一轮的
+      //   FrameRef（指向变倍环里某一帧，内容永远停在关变倍那一刻）→ 下游逐帧
+      //   读到同一张旧图 = 推流卡在最后一帧；而下游不会告警（它取到了帧）。
+      if (enable_)
+        mount_src_as_output(block);
+
       push_input_pipe(block);
       m_queue.release(block);
       continue;
@@ -710,6 +717,30 @@ FrameBuffer *VpssNode::get_src_frame(pool::MemBlock *block)
   if (!block || !block->_memMeta)
     return nullptr;
   return block->_memMeta->data<FrameBuffer *>(src_slot_);
+}
+
+// ==========================================
+// 透传时的输出挂载：out_slot_ ← 借用本帧源帧（零拷贝）
+//
+// 只在 run() 的透传分支调用（变倍关闭 / 没配处理项 / 后端不可用）。
+// 三条约定：
+//   1. 用 FrameRef 而不是 set_ptr(src)：源帧的所有者是块的 src_slot_ 槽位，
+//      转移所有权会与它双重 delete（见 MemMeta.h 的"槽位即所有权"）；
+//   2. src_slot_ == out_slot_（配置成原地叠加）时什么都不做 —— 同一个槽位
+//      再挂一份借用视图等于把源槽位改成借用型，源帧立刻失去所有者（泄漏）；
+//   3. 每帧都挂一次（开销 = 一次 tiny new/delete，与变倍路径同款），
+//      这样下游无论何时取都拿到**本帧**，池化块上不会留下过期槽位。
+// ==========================================
+void VpssNode::mount_src_as_output(pool::MemBlock *block)
+{
+  if (!block || !block->_memMeta)
+    return;
+  if (src_slot_ == out_slot_)
+    return;
+  FrameBuffer *src = get_src_frame(block);
+  if (!src)
+    return;
+  block->_memMeta->set_ptr(out_slot_, new FrameRef(src));
 }
 
 // ==========================================

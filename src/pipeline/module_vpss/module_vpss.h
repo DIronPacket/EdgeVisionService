@@ -131,6 +131,17 @@ private:
   // （FrameRef：槽位不拥有它，节点自己 release_out_frames() 释放）。
   FrameBuffer *next_out_frame(pool::MemBlock *block, const FrameBuffer &src);
 
+  // 透传分支也要把**本帧**挂到 out_slot_ 上（借用源帧，零拷贝零额外内存）。
+  //
+  // 为什么必须有（BUG_CASES B58）：槽位挂在**池化块**上，而 MemBlock::reset()
+  // 不清槽位，所以"这帧不挂"不等于"下游取不到" —— 下游取到的是这块上一轮挂的
+  // 那张旧 FrameRef（指向变倍环里的某一帧，内容永远停在关变倍那一刻）。
+  // 表现为 ratio 降到 1.0 后推流画面卡在最后一帧，而下游一行告警都不打
+  // （它确实"取到了帧"，只是取到了旧的）。
+  // 契约：只要 enable_ 为真，out_slot_ **每帧**都指向本帧（处理过 → 输出帧环；
+  // 未处理 → 源帧本身）。enable_=false 时不挂（下游按既有语义回退 nv12）。
+  void mount_src_as_output(pool::MemBlock *block);
+
   void release_out_frames();
 
   // ===== 关键实现：本节点真正干活的地方（当前 = 电子变倍 + 可选叠加）=====

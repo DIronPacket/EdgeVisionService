@@ -1604,6 +1604,37 @@ AI 看的仍是全幅；3 路并发 MJPG + 变倍余量未验；像素级只有�
   `delivery/ACCEPTANCE`·`DELIVERY_OVERVIEW`·`TOPIC_PIPELINE`、`ops/COMMANDS §11`、`history/README`。
 - 顺带订正：`INTERVIEW.md` 目录与 §4 标题的"53 题"是过期计数（实际 4.1–4.68 连续 **68 题**）。
 
+## 2026-12-09　修 P1：`zoom.ratio` 发回 1.00× 画面冻结（`VpssNode` 透传分支漏挂 `out_slot`）
+
+**症状**：总线下发 `zoom.ratio=100` → RTSP 停在最后一帧；无客户端断流、无服务端报错、
+`push` 的"取不到 `vpss_out` 回退 `nv12`"告警一次都没打；再发 `zoom.ratio=250` 立刻恢复。
+
+**根因**（`module_vpss.cpp` / `MemPool.cpp`）：`VpssNode::run()` 的透传分支只
+`push_input_pipe(block)`，**不再挂 `out_slot_`**；而槽位挂在**池化块**上、`MemPool::release()`
+的 `block->reset()` **不清槽位表**，块被 `ViNode` 重新填了 `nv12` 后仍带着上一轮的
+`FrameRef`（指向变倍输出帧环里的某一帧）。`PushNode` 按 `src_slot="vpss_out"` 每帧都**取到非空
+旧指针** ⇒ 编码器逐帧编同一张图 ⇒ 画面冻结。即"发布方停止发布 ≠ 下游取不到"。
+
+**改了什么**
+
+| 文件 | 改动 |
+| --- | --- |
+| `module_vpss.cpp` / `.h` | 新增 `mount_src_as_output(block)`：透传分支把**本帧源帧**以 `FrameRef` 借用挂到 `out_slot_`（零拷贝；`src_slot_==out_slot_` / `enable_=false` 时跳过）；契约 = "只要 `enable_`，`out_slot_` 每帧都指向本帧"；`reconcile_zoom()` 关闭日志改成"切回透传…每帧借用源帧" |
+| `run_t15_vpss.sh` | +4d（`mount_src_as_output(block)` 必须存在）、+4e（必须 `set_ptr(out_slot_, new FrameRef(src))` 借用）；3e 配置口径放宽成三段 |
+| `t3_node_json.cpp` | 同一条不变式同步放宽成三段（项数不变，仍 118） |
+| 文档 | `module_vpss/README` §5 改口径 + 新增"发布纪律"引 B58；`comm/protocol/README` §3.1/§9/§11.11；`config/README` §5.2；`config/node.json` vpss `_comment` |
+
+**为什么改上游而不是给下游加兜底**：`push` 的"取不到才回退"只挡 `nullptr`，挡不住"取到旧指针"；
+若改成每帧校验新旧，每个下游节点都得长一份脏检测。补齐上游契约后 `push.src_slot="vpss_out"`
+可以**全倍率常驻**，用户改倍率不用再动链路配置（原来文档要求"两处一起改"）。
+
+**结果**：构建 RC=0；T15 **41/0/0**（39→41）、T3 **118/0/0**；真机 2.0×→100→250 全程连续，
+抓帧 PSNR 13.49 dB（切变前 46.6 = 没换帧）；1.00× 截图为全幅实时画面。
+断言总数 ~1122 → **~1124**，`HANDOFF §0` / `STATUS` / `delivery/*` 已同步。
+
+**记录**：`BUG_CASES §2.58` + 索引 B58、`INTERVIEW §4.69`、`TESTLOG §5.91`；
+`INTERVIEW` §4.68 补了一行"该回退告警本身就是缺陷"的后续指针。
+
 
 
 

@@ -254,9 +254,11 @@ int main(int argc, char **argv)
     }
 
     // vpss 与 push 的口径必须一致（T15 第 3 步守的是同一条不变式）：
-    //   enable=false（纯透传，不发 out_slot）或 ratio=1（关变倍）→ push 只能取 nv12；
+    //   enable=false（节点不挂 out_slot）→ push 只能取 nv12；
     //   enable=true 且 ratio>1（电子变倍在跑）→ push 必须取 vpss_out，否则推流仍编全幅
-    //     （画面不变，人眼分不清是配置写错还是变倍没生效，BUG_CASES §2.55）。
+    //     （画面不变，人眼分不清是配置写错还是变倍没生效，BUG_CASES §2.55）；
+    //   enable=true 且 ratio=1（透传）→ 两种写法都合法：2026-12-09 起透传分支也会把
+    //     源帧以 FrameRef 挂到 vpss_out（BUG_CASES B58），不再依赖"取不到就回退"。
     // 2026-12-09 起不再断言「ch0 的 vpss 一定 enable=false」—— 那时 VpssNode 还是桩，
     // 现在它是能用的电子变倍节点，断言改成校验**两侧口径一致**（换基线不用改测试）。
     json seg2;
@@ -273,8 +275,14 @@ int main(int argc, char **argv)
         const std::string push_slot = (pu0 && GetSeg(pu0->config_json, "push", puSeg))
                                           ? puSeg.value("src_slot", std::string("nv12"))
                                           : std::string("nv12");
-        const bool need_out_slot = vpss_on && ratio > 1.0;
-        check((push_slot == "vpss_out") == need_out_slot,
+        bool slot_ok = false;
+        if (!vpss_on)
+            slot_ok = (push_slot == "nv12");
+        else if (ratio > 1.0)
+            slot_ok = (push_slot == "vpss_out");
+        else
+            slot_ok = (push_slot == "vpss_out" || push_slot == "nv12");
+        check(slot_ok,
               "ch0 vpss 与 push.src_slot 口径一致（enable=" +
                   std::string(vpss_on ? "true" : "false") + ", ratio=" +
                   std::to_string(ratio) + ", src_slot=" + push_slot + "）");

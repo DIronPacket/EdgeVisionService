@@ -92,9 +92,10 @@
 
 1. **`vpss.enable` 必须是 true**（配置项，不支持运行期改）——否则变倍无处可落，命令被拒；
 2. **倍率 100…700**（1.00×…7.00×），8× 会被 RGA 驱动 `IM_STATUS_FAILED` 拒单；
-3. **ratio=100 等于关变倍**：节点不再产出 `vpss_out` 槽位，若 `push.src_slot="vpss_out"`
-   就会回退编码全幅 `nv12` 并告警一次（与"启动时就没变倍"同一行为，不是新 bug）。
-   想"只转码 / 只叠加"而不放大，请配 `dst_fmt` 而不是把 ratio 设成 1.0 后指望出帧。
+3. **ratio=100 等于关变倍**：节点切回透传，但 `vpss_out` 槽位**仍然每帧都挂**（内容 = 源帧
+   本身，`FrameRef` 借用、零拷贝），所以 `push.src_slot="vpss_out"` 的链路不用改、也不会
+   "回退告警"—— 画面就是全幅实时画面（2026-12-09 修，之前会卡在最后一帧，见 BUG_CASES §2.58）。
+   只想"只转码 / 只叠加"而不放大，请配 `dst_fmt`。
 
 `record.enable` 的前提：链路上**真的有一个 record 节点**（`config/node.json` 的 `type: "record"`），
 且 `format != nv12` 时上游 push 必须持续发布编码包 —— 这件事 `PushNode` 是**每帧**
@@ -443,9 +444,11 @@ seq >= 1  →  发到 evs/v1/media/rpy，回执里带回同一个 seq
 13. **`zoom.ratio` / `record.enable` 不落盘**（2026-12-09）：运行期生效、进程退出即失，
     重启回到 `config/node.json`。要持久化得走 `NodeConfigManager` 那条路（另一个任务）。
     `osd.*` 例外 —— `OsdParams` 有 dirty → `stop()` 回写 `config/osd.json`。
-14. **`zoom.ratio` 有"关掉就换通路"的副作用**：ratio 回到 1.0 后 `VpssNode` 不再产出
-    `vpss_out` 槽位，配了 `push.src_slot="vpss_out"` 的链路会回退编码全幅 `nv12` 并告警一次。
-    这不是 bug（与"启动时就没变倍"同一条路径），但**下发 100 之前要知道会掉一档画质**。
+14. **`zoom.ratio` 关掉时会"换内容但不换通路"**（2026-12-09 修正）：ratio 回到 1.0 后
+    `VpssNode` 切回透传，`vpss_out` 槽位仍每帧挂着源帧本身（`FrameRef` 借用），
+    所以配了 `push.src_slot="vpss_out"` 的链路**不会**回退、也**不会**卡帧 ——
+    `100 → 250` 这种来回切是安全的。旧版本文档说"会回退编码 nv12 并告警一次"，
+    那是 BUG_CASES §2.58 修掉的缺陷（下游读到池化块上残留的旧帧 = 画面冻结）。
 15. **`record.enable` 依赖三个参与者**（2026-12-09，原理见 INTERVIEW §4.67）：分发器送达、
     `PushNode` **每帧**重算 `wants_encoded_packet()`、`RecordNode` 在关闭期也攒参数集。
     任一处退回旧写法，表现都是"回执 ok、一段没录到"。T16 的源码守卫专治这三处回归。
@@ -807,7 +810,7 @@ mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
 mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
   -m '{"v":1,"component":"media","action":"zoom.ratio","seq":202,"msg":{"channel":0,"value":250}}'
 
-# 关变倍（=1.00×）：不再产出 vpss_out，push 回退编码全幅 nv12（§3.1 第 3 条）
+# 关变倍（=1.00×）：节点切回透传，vpss_out 仍每帧挂着源帧（全幅实时画面，§3.1 第 3 条）
 mosquitto_pub -h 127.0.0.1 -q 1 -t 'evs/v1/media/cmd' \
   -m '{"v":1,"component":"media","action":288,"seq":203,"msg":{"channel":0,"value":100}}'
 ```

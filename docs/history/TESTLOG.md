@@ -4493,6 +4493,54 @@ push `src_slot=vpss_out`，即真机 E2E 验证过的状态）；`config/node.js
 
 **原理与面试说法** → `BUG_CASES §2.57`、`INTERVIEW §4.68`。
 
+### 5.91 L2 · 「倍率发回 1.00× 画面卡死」：透传分支漏挂 `out_slot` → 下游读到池化块上的旧帧（2026-12-09）
+
+**现象**（真机 E2E，ch0 基线 `vpss.enable=true` / `zoom.ratio=2.0` / push `src_slot="vpss_out"`）：
+总线下发 `zoom.ratio=100` → RTSP 画面**停在最后一帧**，客户端不断流、服务端无异常日志、
+`push` 的回退告警一次都没打；再发 `zoom.ratio=250` → 立刻恢复。
+
+**取证顺序（先否掉"编码器/网络"再往上游走）**
+
+| 步 | 手段 | 结果 |
+| --- | --- | --- |
+| 1 | 2.0× 下间隔 2 s 抓两张（`ffmpeg -frames:v 1 -c:v mjpeg`） | PSNR **47.07 dB**（场景静止的正常量级 ⇒ 通路会出帧） |
+| 2 | 发 `zoom.ratio=100` 后同法抓两张 | PSNR **43.58 dB**、帧内容**完全相同**（`framemd5` 去重后只剩 1 条） ⇒ **冻结** |
+| 3 | 相邻两帧（切变前 vs 切变后） | PSNR **13.49 dB** ⇒ 帧**确实换了**（修复后）；修复前同一对比是 46.6 dB（= 没换） |
+| 4 | 再发 `zoom.ratio=250` | 与上一张 PSNR **12.42 dB** ⇒ 恢复运动 |
+| 5 | 日志 | 只有 `[vpss0] 热更: zoom.ratio=1 → 变倍已关闭…`，**没有** `push` 的"块上没有 vpss_out 槽位" |
+
+第 5 步是关键：下游**没报取不到帧**，说明它取到了帧 —— 只是取到了**同一张旧图**。
+
+**根因**：`VpssNode::run()` 的透传分支（`!enable_ || !need_process_ || (!pre_opened_ && !zoom_enabled_)`）
+只做 `push_input_pipe(block)`，**没有挂 `out_slot_`**；而 `MemPool::release()` 的 `block->reset()`
+**不清槽位表**，块被 `ViNode` 重新 `set_ptr("nv12", …)` 后仍带着上一轮的 `FrameRef`（指向变倍
+输出帧环里的某一帧）。`PushNode` 每帧 `frame("vpss_out")` 都拿到这个非空旧指针 ⇒ 编码器逐帧编
+同一张图。属于"发布方停止发布 ≠ 下游取不到"（B58）。
+
+**改了什么**
+
+| 文件 | 改动 |
+| --- | --- |
+| `module_vpss.cpp` | 透传分支加 `mount_src_as_output(block)`：把本帧源帧以 `FrameRef` 借用挂到 `out_slot_`（零拷贝；`src_slot_==out_slot_` / `enable_=false` 时跳过）；`reconcile_zoom()` 的关闭日志改成"切回透传，`vpss_out` 每帧借用源帧" |
+| `module_vpss.h` | 新增 `mount_src_as_output()` 声明 + 契约注释（只要 `enable_` 为真，`out_slot_` 每帧都指向本帧） |
+| `run_t15_vpss.sh` | 新增 4d/4e 两条源码守卫；3e 配置口径放宽成三段（`!enable`→`nv12`；`ratio>1`→`vpss_out`；`ratio=1`→皆可） |
+| `t3_node_json.cpp` | 同一条不变式同步放宽成三段（T3 项数不变） |
+| 文档口径 | `module_vpss/README` §5、`comm/protocol/README` §3.1/§9/§11.11、`config/README` §5.2、`config/node.json` 的 `_comment`：从"会回退 nv12 并告警一次、别当 bug 报"改成"切回透传、槽位仍每帧挂着源帧、`push.src_slot` 不用改" |
+
+**结果**
+
+```
+cmake --build out --target evs_media test_vpss   →  RC=0
+./scripts/tests/run_t15_vpss.sh                  →  T15 VPSS: 41 PASS / 0 FAIL / 0 SKIP   RC=0
+./scripts/tests/run_t3_node_json.sh              →  passes=118 fails=0 skips=0            RC=0
+真机：2.0× → 100 → 250 全程画面连续；1.00× 抓图为**全幅实时画面**（OSD 文字 + 整幅桌面）
+日志：[vpss0] 热更: zoom.ratio=1 → 变倍已关闭（本节点切回透传："vpss_out" 每帧借用源帧，下游照常取得到本帧的全幅画面）
+```
+
+T15 断言数 39 → **41**；全局 ~1122 → **~1124**（`STATUS` / `HANDOFF` §0 / `delivery/*` 已同步）。
+
+**原理与面试说法** → `BUG_CASES §2.58`（索引 B58）、`INTERVIEW §4.69`。
+
 
 
 
