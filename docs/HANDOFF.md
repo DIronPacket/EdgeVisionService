@@ -159,7 +159,7 @@ EdgeVisionService/
 ├── cmake/                      # 依赖查找：FindFFMPEG / FindMPP / FindZLMediaKit / FindMosquitto / FindRGA + rk3588.toolchain.cmake（说明见 cmake/README.md）
 ├── config/                     # node.json：v1 多链路（4 路，真实入口直接消费）· osd.json：ch0/ch1 的 OSD 叠加（由 `{"include":"osd.json"}` 外置，规则见 config/README.md §5.7）· comm.json / upgrade.json / mosquitto.conf：通信 / 升级 / broker · push.json：v0 单链路（T8 删除）；本机素材 2.mp4 / test.nv12（2.mp4 已入库，说明见 config/README.md）
 ├── scripts/                    # 脚本总览见 scripts/README.md
-│   ├── tests/                  # 验收：run_t1_zlm_rtsp_key.sh（18 断言）· run_t2_node_config.sh + fixtures/（53）· run_t3_node_json.sh（**118**）· run_t5_builder.sh（64）· run_t6_comm.sh（43）· run_t7_upgrade.sh（**264** 单元+CLI）· run_t8_deps.sh（**17** 条 readelf/nm/ldd 断言）· run_t9_osd.sh（**256**）
+│   ├── tests/                  # 验收：run_t1…run_t16 共 14 套（t1/t2/t3/t5/t6/t7/t8/t9/t11/t12/t13/t14/t15/t16）；**逐套断言数与总数只在 §0 主线状态记一处**；`make test` 按 glob 自动纳入，T6 需 broker 在跑
 │   ├── coredump/               # 崩溃现场：check_coredump_env（体检）· enable_coredump（root 开 core）· symbolize_report · analyze_core · collect_core（归档改名带函数名）· gcore_now
 │   ├── deploy/                 # 三进程 systemd：install.sh（渲染+装+启停+自检）+ evs.target + evs-broker.service + evs-{media,comm,upgrade,rollback}.service；evs-edgevision.service 为历史单进程单元
 │   └── run/{out,build}/start.sh# 一键启动 out/ 或 build/ 里的 EdgeVisionService（ulimit -c / LD_LIBRARY_PATH / EVS_CRASH_DIR / 前台 exec）

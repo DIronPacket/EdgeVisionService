@@ -232,7 +232,7 @@
 
 ## 6. 测试与验证现状
 
-- **可重跑验收（`scripts/tests/`）**：T1 RTSP key（18）· T2 配置解析（53）· T3 `node.json` 全量（118）· T5 builder（64）· T6 通信（43，MQTT 分支需 broker）· T7 升级（**264** 单元+CLI）· T8 库依赖边界（**20**）· T9 OSD（**307**，含 M2-2 `ai` 元素 O 段 51 项）· T11 AI（**101** 离线 + 19 脚本项）· T12 RGA 适配层（**6**，含像素级）· T13 编解码适配器（**6**，含编→解回环）· T15 电子变倍（**41**）· T16 媒体命令（**63**），共 **~1124 项**；`make test` 按 `run_t*.sh` glob 串联。
+- **可重跑验收（`scripts/tests/`）**：T1 RTSP key（18）· T2 配置解析（53）· T3 `node.json` 全量（118）· T5 builder（65）· T6 通信（43，MQTT 分支需 broker）· T7 升级（**264** 单元+CLI）· T8 库依赖边界（**20**）· T9 OSD（**307**，含 M2-2 `ai` 元素 O 段 51 项）· T11 AI（**115**）· T12 RGA 适配层（**7**，含像素级）· T13 编解码适配器（**6**，含编→解回环）· T14 mp4 直通硬解（**4**）· T15 电子变倍（**41**）· T16 媒体命令（**63**），共 **~1124 项**；`make test` 按 `run_t*.sh` glob 串联。
 - **冒烟 / 长跑**：`make run-media`（4 路出帧，SIGINT → `FreeMem` → rc 0）、`make run-all`（broker + 三进程）、`make run-comm` / `make run-upgrade ARGS="--status"`；崩溃采集链路见 TESTLOG §5.19 / §5.23。
 - 仍没有 CTest/GoogleTest 与 CI；`main_testpool.cpp` 使用旧 API，未参与编译；`run_t1/t2/t3/t5` 仍硬编码历史构建目录 `build/`（`run_t6/t7/t8` 用 `out/`，见 `scripts/tests/README.md` §3）。
 - x86 侧仍会在 CMake 配置阶段失败（P0-1，缺 `install/x86_64`）；RK 侧主链路已实测。
