@@ -1635,6 +1635,10 @@ AI 看的仍是全幅；3 路并发 MJPG + 变倍余量未验；像素级只有�
 **记录**：`BUG_CASES §2.58` + 索引 B58、`INTERVIEW §4.69`、`TESTLOG §5.91`；
 `INTERVIEW` §4.68 补了一行"该回退告警本身就是缺陷"的后续指针。
 
+### 2026-12-14 · rockit 后端设计稿 `DESIGN_ROCKIT_BACKEND.md`（纯文档，未落代码）
+
+纯文档（L-B 设计稿；**未改代码 / 未改配置 / 未跑构建**）：新增 `docs/design/DESIGN_ROCKIT_BACKEND.md` —— 第二个媒体方案（rockit 后端 VI / VPSS / VGS / RGN / VENC，编译期切换）：`make rockit` = `cmake -B out-rockit -DEVS_MEDIA_BACKEND=rockit` → `out-rockit/bin/evs_media_rockit`。**三条已拍板（用户 2026-12-14）**：① 允许 `VpssNode` / `OsdNode`（以及 `module_vi.cpp::ResolveSrc()` 的 `rk:` 前缀）加 `#if EVS_WITH_ROCKIT` 可选钩子（默认关，native 预处理后逐字节一致）；② rockit VGS 的 `backend()` 返回 `"rockit-vgs"`（t9 / t11 白名单追加）；③ 独立构建目录 `out-rockit/` + 产物 `evs_media_rockit`。**方案要点**：编译期 TU 替换（`rga_api` / `encoder` / `capture` 按宏选 TU，`*_interface.h` 零改动）；VGS、VENC 在 rockit 构建默认 ON；VI 按 `rk:` 源前缀可选；VPSS / RGN 编译期可选、默认 OFF（`GetChnFrame` / RGN 不能回写用户池块 dma-buf）；白名单外零改动（`src/pipeline/**` 仅三处 `#ifdef` 钩子；`src/common` / `src/comm` / `src/upgrade` / `config` / 协议生成物全部零改动）；通信指令 `0x0101–0x0181` / `0x0120`（必须吃满 100–700%）/ `0x0130` / `0x01A0–0x01A6` / `0x0201/0x0202` 语义不变，`evs_comm` 不在 rockit 构建；依赖 `3rdparty/rk3588/rockit-sdk`（`librockit.so` + `rk_mpi_*.h`，`DT_NEEDED librockchip_mpp.so.1`）；验收 `scripts/tests/run_t17_rockit.sh`（待建）；落地顺序 S0 探针 → S1 骨架 → S2 VENC → S3 VGS → S4 VPSS（可选）→ S5 VI（可选）→ S6 RGN（可选）→ S7 文档。**未做**：S0 探针（MB 包装 ↔ VGS 往返 / VENC 1 帧 1 回调 / VPSS 拷贝成本 / RGN 通道 / VI 的 MIPI+ISP 前提）与任何代码。文档同步：`docs/design/README.md`（七篇→八篇）、`docs/README.md` 两处、`docs/HANDOFF.md` §1.4 + §1.9、`.clinerules/00-handoff.md` 跳读表；判级 **L-B**（§0 / §1.2 / 附录 B / `STATUS.md` 不动）。
+
 
 
 

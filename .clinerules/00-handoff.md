@@ -28,6 +28,7 @@ grep -nE '^#{1,2} ' docs/HANDOFF.md     # 一次拿全部章节行号（行号�
 | 改升级 / OTA | `src/upgrade/README.md` + `docs/design/DESIGN_UPGRADE.md` + §1.9 + `config/upgrade.json`；验收 `scripts/tests/run_t7_upgrade.sh` |
 | 改录像 | `src/pipeline/module_record/` + `src/pipeline/encoded_packet.h` + §1.9；**FFmpeg 头必须 `extern "C"` 包裹**（BUG_CASES B15） |
 | **加 / 改 AI 检测节点（RKNN + YOLO）** | `docs/design/DESIGN_AI.md`（§7 P0–P4 分期 · §8 八个坑）+ §1.9「加 / 改 AI 检测节点」行 + **BUG_CASES §2.39**（RGA3 没有 int8 通路 · `rknn_create_mem` 是 cacheable 必须 sync）；依赖已在 `install/rk3588/{include/rknn,lib}`；验收 `scripts/tests/run_t11_ai.sh`（待建） |
+| **加第二个媒体方案（rockit：VI / VPSS / VGS / RGN / VENC · `make rockit`）** | `docs/design/DESIGN_ROCKIT_BACKEND.md`（§3 白名单与五条原生不变量 · §4 构建 / 生命周期 · §5 通信兼容 · §7 S0–S7 + 探针清单）+ §1.9「加 / 改第二个媒体方案」行；依赖 `3rdparty/rk3588/rockit-sdk`（不入库）；验收 `scripts/tests/run_t17_rockit.sh`（待建） |
 | 拆分进程 / 只编一个进程 | §0「两个进程」+ §1.5 + §2.5 第 7 条（`EVS_PROCESS`）+ `make info` |
 | 崩溃 / 卡死 / 看崩溃时变量 | `docs/ops/CRASH_DUMP.md` + §1.10 + `docs/ops/COMMANDS.md` §11 |
 | 开机自启 | `docs/ops/COMMANDS.md` §12（`LimitCORE=infinity` 决定 core 能否落盘） |
